@@ -24,7 +24,8 @@ internal sealed partial class HistoryStatsPage
     private StackPanel heat = null!;
     private readonly Dictionary<string, Button> tiles = new();
     private readonly Dictionary<string, HistoryHeatMap> heatMaps = new();
-    private HistoryOverview? plotted;
+    private HistoryStatsReply? plotted;
+    private HistoryModelColors? plottedColors;
     private HistoryStatsQuery? plottedQuery;
     private Part[] parts = [];
 
@@ -68,7 +69,7 @@ internal sealed partial class HistoryStatsPage
         datePlot = new();
         dateLegend = Identify(new Border(), Prefix + "legend");
         heat = new();
-        usage = Section("usage", Card(numbers, controls, datePlot, dateLegend, heat), Row(10, 1, partial, comparison));
+        usage = Section("usage", Card(numbers, controls, datePlot, dateLegend, heat), comparison, partial);
         usage.Visibility = Visibility.Collapsed;
         Body.Children.Add(usage);
     }
@@ -76,11 +77,11 @@ internal sealed partial class HistoryStatsPage
     private string MetricTitle(string metric) => metric != "quota" ? Labels.Text(metric) :
         Overview.Period == "week" ? Host.Ui.Text("overview.quota_used") : Labels.Text("quotaWeekly");
 
-    private string? Difference(string metric)
+    private string? Difference(string metric, HistoryQuotaSeries[] summary)
     {
         if (metric == "quota")
         {
-            var values = Overview.Quota.Where(q => q.Previous != null).Select(q => Format.Percent(q.Previous)).ToArray();
+            var values = summary.Where(q => q.Previous != null).Select(q => Format.Percent(q.Previous)).ToArray();
             return values.Length == 0 ? null : Labels.Text("was", string.Join(" · ", values));
         }
         var series = Overview.Metric(metric);
@@ -92,7 +93,11 @@ internal sealed partial class HistoryStatsPage
     {
         usage.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         if (!available) return;
-        var differences = Metrics.ToDictionary(key => key, Difference);
+        var summary = HistoryQuotaSeries.Summary(Overview.Quota);
+        bool compact = summary.Length > 2;
+        string Percent(HistoryQuotaSeries q) => Format.Percent(compact && q.Total is double total
+            ? Math.Round(total, MidpointRounding.AwayFromZero) : q.Total);
+        var differences = Metrics.ToDictionary(key => key, key => Difference(key, summary));
         bool compares = differences.Values.Any(value => value != null);
         comparison.Text = compares ? Labels.Text("versus." + Overview.Period) : "";
         partial.Visibility = Overview.Usage?.Partial == true ? Visibility.Visible : Visibility.Collapsed;
@@ -100,13 +105,14 @@ internal sealed partial class HistoryStatsPage
         {
             double? amount = Overview.Metric(key)?.Total;
             bool quota = key == "quota" && Overview.Quota.Length != 0;
-            tile.IsEnabled = quota || amount.HasValue;
+            tile.IsEnabled = key == "quota" ? quota : amount.HasValue;
             bool active = key == Metric && tile.IsEnabled;
             string name = MetricTitle(key);
-            string value = quota ? string.Join(", ", Overview.Quota.Select(q => ProviderName(q.Provider) + " " + Format.Percent(q.Total)))
+            string value = quota ? string.Join(", ", summary.Select(q => data!.MeterName(q.Meter) + " " + Percent(q)))
                 : Format.Metric(key, amount);
             string spoken = name + " " + value + (differences[key] is string diff ? ", " + diff : "");
-            if (tile.Tag is ValueTuple<string, bool, bool> old && old == (spoken, active, compares)) continue;
+            if (tile.Tag is ValueTuple<string, bool, bool> old && old == (spoken, active, compares) &&
+                (!quota || summary.All(q => plotted?.GroupPlace(q.Meter) == data!.GroupPlace(q.Meter)))) continue;
             tile.Tag = (spoken, active, compares);
             Selected((Grid)tile.Parent, tile, active, Host.Ui);
             AutomationProperties.SetName(tile, spoken);
@@ -115,10 +121,12 @@ internal sealed partial class HistoryStatsPage
             if (quota)
             {
                 var line = new StackPanel { Orientation = Orientation.Horizontal };
-                foreach (var q in Overview.Quota)
+                foreach (var q in summary)
                 {
-                    var part = Row(4, -1, Mark(p => p.Service(q.Provider)), Value(Format.Percent(q.Total), Overview.Quota.Length > 1 ? 16 : 20));
-                    if (line.Children.Count > 0) part.Margin = new(9, 0, 0, 0);
+                    var dot = Mark(HistoryPalette.Quota(data!, q.Meter));
+                    if (compact) dot.Width = dot.Height = 6.5;
+                    var part = Row(4, -1, dot, Value(Percent(q), compact ? 13 : summary.Length == 2 ? 16 : 20));
+                    if (line.Children.Count > 0) part.Margin = new(compact ? 7 : 9, 0, 0, 0);
                     line.Children.Add(part);
                 }
                 number = line;
@@ -150,11 +158,12 @@ internal sealed partial class HistoryStatsPage
         }
         finally { updating = false; }
 
-        var before = plotted;
+        var before = plotted?.Overview;
         bool sameAxis = before != null && before.Period == Overview.Period && before.Bins.SequenceEqual(Overview.Bins)
-            && new HistoryStatsAxis(before, Format).Current == axis.Current && plottedQuery == shown;
+            && new HistoryStatsAxis(before, Format).Current == axis.Current && plottedQuery == shown &&
+            (Metric != "quota" || Overview.Quota.All(q => plotted?.GroupPlace(q.Meter) == data!.GroupPlace(q.Meter)));
         plottedQuery = shown;
-        plotted = Overview;
+        plotted = data;
         datePlot.Visibility = hourly ? Visibility.Collapsed : Visibility.Visible;
         heat.Visibility = hourly ? Visibility.Visible : Visibility.Collapsed;
         if (hourly)
@@ -168,11 +177,15 @@ internal sealed partial class HistoryStatsPage
         {
             heat.Children.Clear();
             heatMaps.Clear();
-            UpdateDays(group, sameAxis && before!.ModelOrder.SequenceEqual(Overview.ModelOrder));
+            UpdateDays(group, sameAxis && (group != "model" || plottedColors == colors));
+            plottedColors = colors;
         }
     }
 
-    private sealed record Part(string Name, HistoryInk Ink, double?[] Values, double Total, string Column = "", HistoryGroup? Key = null);
+    private sealed record Part(string Name, HistoryInk Ink, double?[] Values, double Total, string Column = "",
+        HistoryGroup? Key = null, string? Short = null);
+
+    private static string Column(HistoryMeter meter) => meter.Group == null ? meter.Provider : meter.Provider + "/" + meter.Group;
 
     private string PartName(HistoryGroup g) => g.Kind switch
     {
@@ -193,19 +206,20 @@ internal sealed partial class HistoryStatsPage
     {
         if (Metric == "quota")
         {
+            bool paired = Overview.Quota.All(q => q.Locals.Any(v => v.HasValue));
             foreach (var q in Overview.Quota)
             {
-                var name = ProviderName(q.Provider);
-                HistoryInk ink = p => p.Service(q.Provider);
+                string name = data!.MeterName(q.Meter), column = Column(q.Meter);
+                var ink = HistoryPalette.Quota(data!, q.Meter);
                 if (!q.Locals.Any(v => v.HasValue))
                 {
-                    yield return new(name, ink, q.Values, q.Total ?? 0, q.Provider);
+                    yield return new(name, ink, q.Values, q.Total ?? 0, column);
                     continue;
                 }
                 var rest = q.Values.Select((v, i) => v == null ? (double?)null : Math.Max(0, v.Value - (q.Locals.ElementAtOrDefault(i) ?? 0))).ToArray();
-                yield return new(name + " · " + Labels.Text("local"), ink, q.Locals, q.Local ?? 0, q.Provider);
+                yield return new(name + " · " + Labels.Text("local"), ink, q.Locals, q.Local ?? 0, column);
                 yield return new(name + " · " + Labels.Text("other"), p => HistoryPalette.Fade(ink(p), .42),
-                    rest, Math.Max(0, (q.Total ?? 0) - (q.Local ?? 0)), q.Provider);
+                    rest, Math.Max(0, (q.Total ?? 0) - (q.Local ?? 0)), column, Short: paired ? Labels.Text("other") : null);
             }
             yield break;
         }
@@ -232,7 +246,7 @@ internal sealed partial class HistoryStatsPage
         var rows = Parts(group, scale).ToArray();
         bool same = sameAxis && datePlot.Child is HistoryColumns prior && mean == prior.Average && rows.Length == parts.Length &&
             rows.Zip(parts).All(x => x.First.Name == x.Second.Name && x.First.Column == x.Second.Column &&
-                x.First.Key == x.Second.Key && x.First.Values.SequenceEqual(x.Second.Values));
+                x.First.Key == x.Second.Key && x.First.Short == x.Second.Short && x.First.Values.SequenceEqual(x.Second.Values));
         parts = rows;
         var bars = rows.SelectMany(r => r.Values.Select((v, i) => new HistoryBar(i, r.Name, r.Ink, v ?? 0, r.Column))).ToArray();
         if (!bars.Any(b => b.Value > 0))
@@ -248,10 +262,8 @@ internal sealed partial class HistoryStatsPage
         dateLegend.Visibility = Visibility.Visible;
         if (!same)
         {
-            var legend = new HistoryLegendGrid(Metric == "quota" ? 300 : group == "project" ? 200 : 150);
-            foreach (var r in rows)
-                legend.Children.Add(Row(6, 1, Mark(r.Ink, HistoryMark.Square), Note(r.Name), Text("", 11.5, weight: FontWeights.Medium)));
-            dateLegend.Child = legend;
+            dateLegend.Child = Legend(rows.Select(r => new HistoryLegendEntry(r.Short ?? r.Name, r.Ink, null, r.Name)),
+                Metric == "quota" ? 300 : group == "project" ? 200 : 150);
             double[] ticks = Metric == "hit" ? [0, 25, 50, 75, 100] :
                 HistoryScale.Ticks(Math.Max(HistoryColumns.Maximum(bars), mean ?? 0), hours: Metric == "time");
             var plot = new HistoryColumns(Format, MetricTitle(Metric), axis.Labels, bars, ticks, v => Format.Tick(Metric, v), 184)
@@ -286,8 +298,8 @@ internal sealed partial class HistoryStatsPage
     private void UpdateHours(bool sameAxis)
     {
         Map[] nextMaps = Metric == "quota"
-            ? Overview.Quota.Select(q => new Map(q.Provider, Overview.Quota.Length > 1 ? ProviderName(q.Provider) : null,
-                q.Heat, p => p.Service(q.Provider))).ToArray()
+            ? Overview.Quota.Select(q => new Map(Column(q.Meter), data!.MeterName(q.Meter),
+                q.Heat, HistoryPalette.Quota(data!, q.Meter))).ToArray()
             : [new("all", null, Overview.Metric(Metric)?.Heat ?? [], p => p.Amount)];
         if (sameAxis && nextMaps.Length == maps.Length && nextMaps.Zip(maps).All(x =>
             x.First.Id == x.Second.Id && x.First.Name == x.Second.Name && x.First.Values.SequenceEqual(x.Second.Values))) return;

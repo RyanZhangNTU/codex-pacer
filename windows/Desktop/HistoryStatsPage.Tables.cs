@@ -25,7 +25,7 @@ internal sealed partial class HistoryStatsPage
     private readonly Dictionary<HistoryFolder, (Button Button, Border Divider)> projectRows = new();
     private HistoryBand?[] bands = [];
     private string[] rangeLabels = [];
-    private HistoryModelChoice[] rangeOrder = [];
+    private HistoryModelColors? rangeColors;
     private (HistoryModelChoice Choice, string Measure, string Axis, int? Today, double? Before)? rangeKey;
 
     private void BuildModels()
@@ -127,11 +127,11 @@ internal sealed partial class HistoryStatsPage
             string spoken = string.Join(", ", m.Name, Labels.Text("tokens") + " " + Format.TokensCell(m.Usage.Tokens.Total),
                 Labels.Text("value") + " " + Format.Dollars(m.Usage.ApiDollars), Labels.Text("speed") + " " + Format.Rate(m.Speed?.Median),
                 Labels.Text("ttft") + " " + Format.SecondsCell(m.Ttft?.Median));
-            if (row.Pick.Tag is not ValueTuple<string, HistoryBand?, double, HistoryModelChoice[]> state ||
-                state.Item1 != spoken || state.Item2 != m.Speed || state.Item3 != top || !state.Item4.SequenceEqual(Overview.ModelOrder))
+            if (row.Pick.Tag is not ValueTuple<string, HistoryBand?, double, HistoryModelColors> state ||
+                state.Item1 != spoken || state.Item2 != m.Speed || state.Item3 != top || state.Item4 != colors)
             {
                 row.Pick.Content = ModelCells(m, top);
-                row.Pick.Tag = (spoken, m.Speed, top, Overview.ModelOrder);
+                row.Pick.Tag = (spoken, m.Speed, top, colors);
                 AutomationProperties.SetName(row.Pick, spoken);
                 AutomationProperties.SetName(row.Open, Labels.Text("openTasks") + " " + m.Name);
             }
@@ -163,13 +163,13 @@ internal sealed partial class HistoryStatsPage
         var color = colors.Color(model.Provider, model.Model);
         double? reference = !hours && measure == "speed" ? model.Previous?.Median : null;
         var key = (Choice(model), measure, shown.Axis, hours ? null : axis.Current, reference);
-        if (rangeKey != key || !values.SequenceEqual(bands) || !labels.SequenceEqual(rangeLabels) || !rangeOrder.SequenceEqual(Overview.ModelOrder))
+        if (rangeKey != key || !values.SequenceEqual(bands) || !labels.SequenceEqual(rangeLabels) || rangeColors != colors)
         {
             bool preserve = rangeKey?.Choice == Choice(model) && rangeKey?.Axis == shown.Axis;
             rangeKey = key;
             bands = values;
             rangeLabels = labels;
-            rangeOrder = Overview.ModelOrder;
+            rangeColors = colors;
             if (values.Any(b => b != null))
             {
                 var chart = new HistoryRangeChart(Format, model.Name + " · " + Labels.Text(measure), labels, values, color,
@@ -216,7 +216,7 @@ internal sealed partial class HistoryStatsPage
         }
         if (rangePlot.Child is HistoryRangeChart current)
         {
-            AutomationProperties.SetName(current, model.Name + " ? " + Labels.Text(measure));
+            AutomationProperties.SetName(current, model.Name + " · " + Labels.Text(measure));
             current.FocusChanged = Update;
             Update(current.FocusedIndex);
         }
@@ -274,7 +274,12 @@ internal sealed partial class HistoryStatsPage
         if (!Equals(projectHeader.Tag, (Metric, shares)))
         {
             projectHeader.Tag = (Metric, shares);
-            projectHeader.Child = Row(10, -1, columns.Select(k => Cell(Title(k), WidthOf(k), k != Metric)).ToArray());
+            projectHeader.Child = Row(10, -1, columns.Select(k =>
+            {
+                var title = Cell(Title(k), WidthOf(k), k != Metric);
+                title.FontSize = 11.5;
+                return title;
+            }).ToArray());
         }
 
         List<FrameworkElement> rows = [];
@@ -308,7 +313,7 @@ internal sealed partial class HistoryStatsPage
                 dot.Margin = new(3, 0, 0, 0);
                 dots.Children.Add(dot);
             }
-            var label = Text(name, TableFont);
+            var label = Text(name, 12.5);
             var title = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left, LastChildFill = true };
             DockPanel.SetDock(dots, Dock.Right);
             dots.Margin = new(4, 0, 0, 0);

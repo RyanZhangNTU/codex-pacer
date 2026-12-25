@@ -84,7 +84,7 @@ internal sealed class HistoryControls(HistoryFormat format)
     }
 
     internal StackPanel Section(string title, FrameworkElement content, string? note = null, FrameworkElement? trailing = null,
-        string? info = null, Action? open = null, string? id = null)
+        string? info = null, Action? open = null, string? id = null, TextBlock? caption = null)
     {
         var label = Text(title, 12, true, FontWeights.SemiBold);
         AutomationProperties.SetHeadingLevel(label, AutomationHeadingLevel.Level2);
@@ -105,7 +105,7 @@ internal sealed class HistoryControls(HistoryFormat format)
             items.Add(SettingsWindow.InfoButton(Labels.Catalog, title, box, id));
         }
         int flexible = items.Count;
-        items.Add(Text(note ?? "", 12, true));
+        items.Add(caption ?? Text(note ?? "", 12, true));
         if (trailing != null) items.Add(trailing);
         var header = Row(6, flexible, items.ToArray());
         header.Margin = new(4, 0, 4, 0);
@@ -129,11 +129,13 @@ internal sealed class HistoryControls(HistoryFormat format)
         }
         return row;
     }
-    internal FrameworkElement Line(string key, string value, bool divided = true)
+    internal FrameworkElement Line(string key, string value, bool divided = true, double size = 12.5)
     {
-        var end = Text(value);
+        var end = Text(value, size);
+        end.TextWrapping = TextWrapping.Wrap;
+        end.TextTrimming = TextTrimming.None;
         end.TextAlignment = TextAlignment.Right;
-        var row = Row(8, 1, Text(Labels.Text(key)), end);
+        var row = Row(8, 1, Text(Labels.Text(key), size), end);
         return divided ? Stack(8, RowDivider(0), row) : row;
     }
 
@@ -235,14 +237,37 @@ internal sealed class HistoryControls(HistoryFormat format)
     }
     internal Button Chip(string title, string? provider, bool selected, Action pick)
     {
-        var name = Text(title, 12);
-        var surface = new Border { CornerRadius = new(12), BorderThickness = new(1), Padding = new(10, 0, 10, 0),
-            Child = provider == null ? name : Row(6, 1, Mark(p => p.Service(provider)), name) };
-        surface.SetResourceReference(Border.BorderBrushProperty, selected ? "SettingsCardBorder" : "SettingsSeparator");
-        if (selected) surface.SetResourceReference(Border.BackgroundProperty, "SettingsSelectedFill");
-        var button = Plain(title, surface, pick, 24);
-        AutomationProperties.SetItemStatus(button, selected ? Labels.Catalog.Text("main.panel.selected") : "");
+        var surface = new Border { Height = 24, CornerRadius = new(12), BorderThickness = new(1), Padding = new(9, 0, 9, 0) };
+        var button = Plain(title, surface, pick, 26);
+        UpdateChip(button, title, provider, selected);
         return button;
+    }
+    internal void UpdateChip(Button button, string title, string? provider, bool selected)
+    {
+        var name = Text(title, 12);
+        FrameworkElement content = name;
+        if (provider != null)
+        {
+            var dot = Mark(p => p.Service(provider));
+            dot.Width = dot.Height = 8;
+            content = Row(6, 1, dot, name);
+        }
+        var surface = (Border)button.Content;
+        surface.SetResourceReference(Border.BorderBrushProperty, selected ? "SettingsCardBorder" : "SettingsSeparator");
+        if (selected)
+        {
+            surface.SetResourceReference(Border.BackgroundProperty, "SettingsSelectedFill");
+            var outline = new HistoryDecoration((dc, p, bounds) =>
+            {
+                if (p.HighContrast) dc.DrawRoundedRectangle(null, HistoryDrawing.Stroke(p.Highlight, 2), bounds, 11, 11);
+            }) { Margin = new(-9, 0, -9, 0), IsHitTestVisible = false };
+            content = new Grid { Children = { outline, content } };
+        }
+        else surface.ClearValue(Border.BackgroundProperty);
+        surface.Child = content;
+        button.Tag = (title, selected);
+        AutomationProperties.SetName(button, title);
+        AutomationProperties.SetItemStatus(button, selected ? Labels.Catalog.Text("main.panel.selected") : "");
     }
     internal FrameworkElement Nothing(Action? clear = null)
     {
@@ -303,7 +328,7 @@ internal sealed class HistoryControls(HistoryFormat format)
             choice.Checked += (_, _) => pick(option.Id);
             row.Children.Add(choice);
         }
-        var track = new Border { Child = row, Padding = new(2), CornerRadius = new(8) };
+        var track = new Border { Child = row, Padding = new(2, 1, 2, 1), CornerRadius = new(8), VerticalAlignment = VerticalAlignment.Center };
         track.SetResourceReference(Border.BackgroundProperty, "SettingsFill");
         AutomationProperties.SetName(track, name);
         return track;

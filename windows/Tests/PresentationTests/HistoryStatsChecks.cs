@@ -109,6 +109,10 @@ internal static class HistoryStatsChecks
             var f = host.Format;
             var week = samples.Week.Overview;
             var tasks = host.Find<HistoryColumns>(Id + "days");
+            var period = host.Find<Border>(Id + "period");
+            Check(period.ActualHeight == host.Find<Border>(Id + "axis").ActualHeight &&
+                period.ActualHeight == host.Find<Button>(Id + "back").ActualHeight &&
+                period.VerticalAlignment == VerticalAlignment.Center, "period, axis and arrows share a height");
             var series = week.Metric("time")!;
             Check(requests[0].GetProperty("period").GetString() == "week" && week.Bins.Length == 7 &&
                 !requests[0].TryGetProperty("anchor", out _) && !host.Find<Button>(Id + "next").IsEnabled, "initial week");
@@ -211,9 +215,116 @@ internal static class HistoryStatsChecks
             if (language == "en") Check(f.Labels.Text("comparison.week") == "vs previous 7 days" &&
                 f.Labels.Text("compare.week") == "the previous 7 days", "separate comparison labels");
             page.Leave();
+            await Quotas(samples);
+            await ModelColors(samples);
         }
         await Navigation();
         if (!PresentationInput.SkipForeground("HistoryStatsChecks.RefreshFocus")) await RefreshFocus();
+    }
+
+    private static async Task Quotas(HistorySamples samples)
+    {
+        var reply = MultiQuota(samples);
+        var host = new HistoryPageSampleHost(samples) { Client = Reply(reply) };
+        var page = new HistoryStatsPage(host);
+        host.Mount(page);
+        await page.Work;
+        host.Click(Id + "metric.quota");
+        await page.Work;
+        var f = host.Format;
+        string gemini = reply.MeterName(new("antigravity", "gemini")), third = reply.MeterName(new("antigravity", "3p"));
+        var tile = host.Find<Button>(Id + "metric.quota");
+        string[] Amounts(double size) => HistoryPageSampleHost.Tree(tile).OfType<TextBlock>()
+            .Where(b => b.FontSize == size).Select(b => b.Text).ToArray();
+        string spoken = AutomationProperties.GetName(tile);
+        Check(Amounts(13).SequenceEqual(["62%", "43%", "29%"]) && spoken.Contains(third + " 29%") &&
+            !spoken.Contains(gemini) && host.Says(f.Labels.Text("was", "48% · 36% · 19%")), "one rounded value per service and its own prior");
+        Check(host.Says(third + " · " + f.Labels.Text("extra")), "cache names the meter");
+        string project = AutomationProperties.GetName(host.Find<Button>(Id + "project.0"));
+        Check(project.Contains("Antigravity 7%") && !project.Contains("2%"), "project uses the largest eligible share per service");
+        var chart = host.Find<HistoryColumns>(Id + "days");
+        chart.SetFocus(0);
+        string other = f.Labels.Text("other");
+        Check(chart.AccessibleValue.Contains(gemini + " · " + other) && chart.AccessibleValue.Contains(third + " · " + other),
+            "each quota has its own bar reading");
+        var legend = host.Find<Border>(Id + "legend");
+        var names = HistoryPageSampleHost.Tree(legend).OfType<TextBlock>().Where(b => b.Text == other).ToArray();
+        Check(names.Length == 4 && AutomationProperties.GetName(names[^1]) == third + " · " + other, "short legend, full spoken name");
+        host.Layout();
+        var palette = new HistoryPalette(chart);
+        var ink = HistoryPalette.Quota(reply, new("antigravity", "3p"))(palette);
+        var bars = HistoryGallery.Drawings(VisualTreeHelper.GetDrawing(chart)!).OfType<GeometryDrawing>()
+            .Where(d => d.Brush is SolidColorBrush b && b.Color == ink.Color && Math.Abs(b.Opacity - .42) < .001).ToArray();
+        Check(bars.Length >= 7, "second quota has a translucent other-devices segment per day");
+        double firstDay = chart.Plot.Left + chart.Plot.Width / reply.Overview.Bins.Length;
+        int columns = HistoryGallery.Drawings(VisualTreeHelper.GetDrawing(chart)!).OfType<GeometryDrawing>()
+            .Where(d => d.Brush is SolidColorBrush b && Math.Abs(b.Opacity - .42) < .001 && d.Bounds.Left < firstDay)
+            .Select(d => d.Bounds.Left).Distinct().Count();
+        Check(columns == 4, "four meters have distinct columns on the first day");
+        host.Find<RadioButton>(Id + "axis.hour").IsChecked = true;
+        var first = host.Find<HistoryHeatMap>(Id + "hours.antigravity/gemini");
+        var second = host.Find<HistoryHeatMap>(Id + "hours.antigravity/3p");
+        first.SetFocus(32);
+        Check(second.FocusedIndex == 32 && host.Says(gemini) && host.Says(third) &&
+            AutomationProperties.GetName(second).Contains(third) && first.AccessibleValue.EndsWith("6%") &&
+            second.AccessibleValue.EndsWith("9%"), "one named heat map per meter, sharing a slot");
+        var own = reply.Overview.Quota[2..];
+        host.Client = Reply(reply with { Overview = reply.Overview with { Quota = [own[0] with { Locals = [], Local = null }, own[1]] } });
+        host.Find<RadioButton>(Id + "axis.date").IsChecked = true;
+        await page.Work;
+        host.Layout();
+        Check(Amounts(16).SequenceEqual(["12.3%", "28.5%"]) && host.Says(third + " · " + other) &&
+            host.Says(gemini), "one service shows both quotas and unpaired legends keep the name");
+        host.Client = Reply(reply with { Overview = reply.Overview with { Quota = [own[0] with { Previous = null }] } });
+        page.Refresh();
+        await page.Work;
+        host.Layout();
+        Check(Amounts(20).SequenceEqual(["12.3%"]) && !AutomationProperties.GetName(tile).Contains(f.Labels.Text("was", "")),
+            "single quota without a prior");
+        page.Leave();
+    }
+
+    private static async Task ModelColors(HistorySamples samples)
+    {
+        var week = samples.Week.Overview;
+        var models = week.Models.Select(m => m with { Provider = "antigravity" }).ToArray();
+        var metric = week.Metric("time")!;
+        var groups = new Dictionary<string, HistorySeries[]>(metric.Groups)
+        {
+            ["model"] = metric.Groups["model"].Select(s => s with { Group = s.Group with { Provider = "antigravity" } }).ToArray()
+        };
+        var overview = week with
+        {
+            Models = models, ModelOrder = models.Select(m => new HistoryModelChoice(m.Provider, m.Model)).ToArray(),
+            Metrics = [metric with { Groups = groups }],
+            Spending = [week.Spending[0] with { Average = null, Values = [.009, .004, null, null, null, null, null] }]
+        };
+        var reply = samples.Week with { Overview = overview };
+        var host = new HistoryPageSampleHost(samples) { Client = Reply(reply) };
+        var page = new HistoryStatsPage(host);
+        host.Mount(page);
+        await page.Work;
+        host.Find<ComboBox>(Id + "grouping").SelectedIndex = 1;
+        string id = Id + "model.antigravity." + models[1].Model;
+        host.Click(id);
+        host.Client = Reply(reply with { MixedVendors = ["antigravity"] });
+        page.Refresh();
+        await page.Work;
+        var expected = new HistoryModelColors(overview.ModelOrder, ["antigravity"]).Color("antigravity", models[1].Model);
+        bool Painted(HistoryChart chart)
+        {
+            var ink = expected(new HistoryPalette(chart));
+            return HistoryGallery.Drawings(VisualTreeHelper.GetDrawing(chart)!).OfType<GeometryDrawing>()
+                .Any(d => d.Brush is SolidColorBrush b && b.Color == ink.Color && Math.Abs(b.Opacity - ink.Opacity) < .001);
+        }
+        Check(Painted(host.Find<HistoryColumns>(Id + "days")) && Painted(host.Find<HistoryRangeChart>(Id + "range")) &&
+            Painted(HistoryPageSampleHost.Tree(host.Find<Button>(id)).OfType<HistoryRangeBar>().Single()),
+            "model columns, trend and table follow mixed vendors on refresh");
+        var spend = host.Find<HistoryColumns>(Id + "spend.new-service.days");
+        var labels = HistoryGallery.Drawings(VisualTreeHelper.GetDrawing(spend)!).OfType<GlyphRunDrawing>()
+            .Select(d => new string(d.GlyphRun.Characters.ToArray()));
+        Check(string.Concat(labels).Contains("0.005"), "spend axis keeps sub-cent ticks distinct");
+        page.Leave();
     }
 
     private static async Task RefreshFocus()
@@ -231,6 +342,29 @@ internal static class HistoryStatsChecks
             await page.Work;
             window.Activate();
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            var services = HistoryPageSampleHost.Tree(page).OfType<HistoryServiceChips>().Single();
+            var chip = HistoryPageSampleHost.Tree(services).OfType<Button>()
+                .Single(b => AutomationProperties.GetAutomationId(b) == Id + "provider.claude");
+            var picker = HistoryPageSampleHost.Tree(services).OfType<ComboBox>().Single();
+            services.Width = 400;
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(chip.IsVisible && !picker.IsVisible && chip.Focus(), "service chip takes focus");
+            services.Width = 125;
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(!chip.IsVisible && picker.IsKeyboardFocused && AutomationProperties.GetAutomationId(picker) == Id + "services.menu",
+                "focus moves to the service menu");
+            services.Width = 400;
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(chip.IsKeyboardFocused, "wide row restores the focused chip");
+            services.Width = 125;
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            picker.SelectedIndex = 1;
+            await page.Work;
+            services.Width = 400;
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(Keyboard.FocusedElement is Button selected && AutomationProperties.GetAutomationId(selected) == Id + "provider.codex",
+                "a changed selection receives focus");
+            services.ClearValue(FrameworkElement.WidthProperty);
             var menu = HistoryPageSampleHost.Tree(page).OfType<ComboBox>()
                 .Single(c => AutomationProperties.GetAutomationId(c) == Id + "grouping");
             Check(menu.Focus(), "grouping menu takes focus");
@@ -331,6 +465,29 @@ internal static class HistoryStatsChecks
         } };
     }
 
+    private static HistoryStatsReply MultiQuota(HistorySamples samples)
+    {
+        var week = samples.Week.Overview;
+        var codex = week.Quota[0];
+        HistoryQuotaSeries Meter(string id, double total, double before, double heat) => codex with
+        {
+            Provider = "antigravity", Group = id, Total = total, Previous = before, Local = total * .8,
+            Values = codex.Values.Select(v => v * total / 62).ToArray(),
+            Locals = codex.Locals.Select(v => v * total / 62).ToArray(),
+            Heat = codex.Heat.Select((v, i) => i == 32 ? heat : v).ToArray()
+        };
+        var project = week.Projects[0];
+        var usage = project.Usage with { Share = new(2, 100, Group: "gemini", Others: [new(7, 100, Group: "3p")]) };
+        return samples.Week with { QuotaGroups = samples.QuotaGroups, MixedVendors = ["antigravity"], Overview = week with
+        {
+            Providers = ["codex", "claude", "antigravity"],
+            Quota = [codex, codex with { Provider = "claude", Total = 43.4, Previous = 36, Local = 30 },
+                Meter("gemini", 12.3, 8, 6), Meter("3p", 28.5, 19, 9)],
+            Cache = week.Cache! with { Extra = [new("antigravity", .3, null, "3p")] },
+            Projects = [project with { Services = [new("antigravity", usage)] }]
+        } };
+    }
+
     private static HistoryStatsReply Empty(HistorySamples s) => new(new HistoryOverview { Period = "week", Title = s.Week.Overview.Title });
 
     internal static void Save(HistorySamples sample, bool dark, Action<string, FrameworkElement> save)
@@ -348,6 +505,17 @@ internal static class HistoryStatsChecks
         host.Find<RadioButton>(Id + "axis.date").IsChecked = true;
         host.Click(Id + "metric.quota");
         Capture("week-quota");
+        var multi = MultiQuota(sample);
+        host.Client = Reply(multi with { Overview = multi.Overview with { Quota = multi.Overview.Quota[1..] } });
+        page.Refresh();
+        Capture("week-three-quotas");
+        host.Client = Reply(multi);
+        page.Refresh();
+        Capture("week-three-services");
+        host.Find<RadioButton>(Id + "axis.hour").IsChecked = true;
+        Capture("week-meter-hours");
+        host.Client = sample.Client();
+        host.Find<RadioButton>(Id + "axis.date").IsChecked = true;
         host.Find<RadioButton>(Id + "period.month").IsChecked = true;
         host.Click(Id + "metric.tokens");
         host.Find<ComboBox>(Id + "grouping").SelectedIndex = 1;

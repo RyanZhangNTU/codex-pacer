@@ -16,9 +16,10 @@ internal sealed class HistorySamples
     internal HistoryTaskReply Finished { get; }
     internal HistoryTaskReply Running { get; }
     internal HistoryQuotaReply Quota { get; }
+    internal IReadOnlyDictionary<string, HistoryQuotaGroup[]> QuotaGroups { get; }
     internal HistoryOverviewReply Overview { get; }
     private const long Day = 86_400_000;
-    private readonly Dictionary<string, string> providers = new() { ["codex"] = "Codex", ["claude"] = "Claude Code", ["new-service"] = "Orbit" };
+    private readonly Dictionary<string, string> providers = new() { ["codex"] = "Codex", ["claude"] = "Claude Code", ["new-service"] = "Orbit", ["antigravity"] = "Antigravity" };
     private readonly Dictionary<string, string> models = new() { ["codex/astra"] = "Astra", ["claude/claude-opus-5-6"] = "Opus 5.6" };
     private readonly Dictionary<string, HistoryMachine> machines = new() { ["host01"] = new("ssh", "workbench"), ["host02"] = new("wsl", "Ubuntu") };
     private readonly HistoryFolder[] folders = [new("sample-app"), new("sample-app", "host01"), new("sandbox", "host02")];
@@ -29,6 +30,11 @@ internal sealed class HistorySamples
     internal HistorySamples(string language = "en")
     {
         Format = new(HistoryFormats.Default(language), UiText.For(language == "zh-Hans"), TimeZoneInfo.Utc);
+        QuotaGroups = new Dictionary<string, HistoryQuotaGroup[]>
+        {
+            ["antigravity"] = new[] { "gemini", "3p" }.Select(id => new HistoryQuotaGroup(id,
+                Format.Labels.Catalog.Text("antigravity.quota." + id))).ToArray()
+        };
         Week = Stats("week"); Month = Stats("month"); Year = Stats("year");
         Running = Detail(true); Finished = Detail(false);
         var live = Running.Page!.Task;
@@ -175,6 +181,16 @@ internal sealed class HistorySamples
             [new("Read", "foreground", 24, 24, 216_000, 9000)], 26, 1, 1, 88, false, live, agents, null);
         return new("24") { Page = page, Running = running, Activity = running ? "claude:sample" : null, Title = Title, Providers = providers, Models = models, Machines = machines,
             Places = [new("server", "workbench"), new("project", "sample-app")] };
+    }
+
+    internal HistoryAllowance PlanChange(int change)
+    {
+        var week = Quota.Allowances[0];
+        return week with { Cycles = week.Cycles.Select((row, i) => row with
+        {
+            PlanChanged = i == change, Ended = i + 1 == change ? "plan" : null,
+            Used = i == change ? 100 : row.Used, Projected = i == change ? null : row.Projected
+        }).ToArray() };
     }
 
     private HistoryAllowance Allowance(int minutes)

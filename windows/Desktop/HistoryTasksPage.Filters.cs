@@ -13,16 +13,13 @@ internal sealed partial class HistoryTasksPage
 {
     private TaskMenuButton range = null!, filters = null!, sort = null!;
     private TextBox search = null!;
-    private StackPanel chips = null!;
     private WrapPanel tags = null!;
-    private readonly Dictionary<string, (string Label, bool Active, Button Button)> providers = [];
     private readonly Dictionary<string, (string Title, FrameworkElement Tag)> applied = [];
     private HistoryChoices choices = null!;
-    private ScrollViewer services = null!;
+    private HistoryServiceChips services = null!;
 
     private void BuildFilters()
     {
-        providers.Clear();
         applied.Clear();
         var title = Identify(Heading(Labels.Text("tasks"), 1), "tasks.title");
         total = Identify(Text(" ", 12.5, true), "tasks.total");
@@ -31,16 +28,8 @@ internal sealed partial class HistoryTasksPage
         range = new("tasks.range", Labels.Text("timeRange"), Ranges) { MaxWidth = 260 };
         SetHeader(Row(8, 0, Stack(3, title, total), range, export));
 
-        chips = new() { Orientation = Orientation.Horizontal };
-        services = Identify(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false, Content = chips,
-            Height = 26, VerticalAlignment = VerticalAlignment.Center }, "tasks.services", Labels.Text("service"));
-        services.PreviewMouseWheel += (_, e) =>
-        {
-            if (services.ScrollableWidth <= 0) return;
-            services.ScrollToHorizontalOffset(services.HorizontalOffset - e.Delta);
-            e.Handled = true;
-        };
+        services = Identify(new HistoryServiceChips(kit, "settings.history.tasks.",
+            id => Change(Filter with { Provider = id }), chip: "service"), "tasks.services", Labels.Text("service"));
         search = Identify(new TextBox { MinWidth = 90, MaxWidth = 190, VerticalContentAlignment = VerticalAlignment.Center,
             Height = 28, Text = Filter.Text ?? "" }, "tasks.search", Labels.Text("searchTasks"));
         var placeholder = Text(Labels.Text("searchTasks"), 12.5, true);
@@ -60,10 +49,11 @@ internal sealed partial class HistoryTasksPage
         void FitSearch()
         {
             double available = tools.ActualWidth - filters.ActualWidth - sort.ActualWidth - 24;
-            field.Width = Math.Clamp(available - chips.DesiredSize.Width, 90, 190);
+            double space = available - services.ChipsWidth;
+            field.Width = space >= 90 ? Math.Min(190, space) : 190;
         }
         tools.SizeChanged += (_, _) => FitSearch();
-        chips.SizeChanged += (_, _) => FitSearch();
+        services.SizeChanged += (_, _) => FitSearch();
         sort.SizeChanged += (_, _) => FitSearch();
         tags = new() { Margin = new(0, 10, -6, -6) };
         hint = Note("");
@@ -85,6 +75,7 @@ internal sealed partial class HistoryTasksPage
 
     private void CloseMenus()
     {
+        services.CloseMenu();
         foreach (var button in new[] { filters, sort, range }) button.ContextMenu.IsOpen = false;
         foreach (var card in cards.Values)
             foreach (var line in card.Lines.Values) line.Button.ContextMenu.IsOpen = false;
@@ -176,46 +167,8 @@ internal sealed partial class HistoryTasksPage
         range.SetCaption(RangeName(Filter.Range));
         sort.SetCaption(Labels.Text("sort." + Filter.Sort));
         if (search.Text != (Filter.Text ?? "")) search.Text = Filter.Text ?? "";
-        var ids = list.ProvidersInRange.Distinct().ToList();
-        if (Filter.Provider is { } current && !ids.Contains(current)) ids.Add(current);
-        List<FrameworkElement> buttons = [];
-        if (ids.Count > 1 || Filter.Provider != null)
-        {
-            foreach (string? id in ids.Prepend<string?>(null))
-            {
-                string key = id ?? "";
-                string label = id == null ? Labels.Text("all") : list.Providers.GetValueOrDefault(id) ?? Host.ProviderName(id);
-                bool active = Filter.Provider == id;
-                if (!providers.TryGetValue(key, out var entry) || entry.Label != label || entry.Active != active)
-                {
-                    var chip = kit.Chip(label, id, active, () => Change(Filter with { Provider = id }));
-                    if (active && chip.Content is Border surface)
-                    {
-                        var marker = new HistoryDecoration((dc, p, bounds) =>
-                        {
-                            if (p.HighContrast) dc.DrawRoundedRectangle(null, HistoryDrawing.Stroke(p.Highlight, 2), bounds, 11, 11);
-                        }) { Margin = new(-10, 0, -10, 0), IsHitTestVisible = false };
-                        var text = surface.Child;
-                        surface.Child = null;
-                        surface.Child = new Grid { Children = { marker, text } };
-                    }
-                    if (entry.Button != null)
-                    {
-                        var content = chip.Content;
-                        chip.Content = null;
-                        entry.Button.Content = content;
-                        AutomationProperties.SetItemStatus(entry.Button, AutomationProperties.GetItemStatus(chip));
-                        chip = entry.Button;
-                    }
-                    providers[key] = (label, active, chip);
-                }
-                var button = Identify(providers[key].Button, "tasks.service." + (id ?? "all"), label);
-                button.Margin = new(buttons.Count > 0 ? 6 : 0, 0, 0, 0);
-                buttons.Add(button);
-            }
-        }
-        ArrangeChildren(chips, buttons);
-        Show(services, buttons.Count > 0);
+        services.Update(list.ProvidersInRange, Filter.Provider, id => list.Providers.GetValueOrDefault(id) ?? Host.ProviderName(id), true);
+
         List<FrameworkElement> views = [];
         foreach (var tag in Tags())
         {

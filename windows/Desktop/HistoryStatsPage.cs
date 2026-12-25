@@ -56,6 +56,7 @@ internal sealed partial class HistoryStatsPage : HistoryPage
 
     protected override void OnSourcesChanged()
     {
+        services.CloseMenu();
         project.IsDropDownOpen = false;
         grouping.IsDropDownOpen = false;
         if (Host.HideProjects)
@@ -65,6 +66,7 @@ internal sealed partial class HistoryStatsPage : HistoryPage
 
     protected override void OnLeave()
     {
+        services.CloseMenu();
         project.IsDropDownOpen = grouping.IsDropDownOpen = false;
     }
 
@@ -87,7 +89,7 @@ internal sealed partial class HistoryStatsPage : HistoryPage
         {
             if (IsOpen && sender == project && data != null && !Host.HideProjects) UpdateFilters();
         };
-        services = new(kit, Prefix + "provider", ChooseService);
+        services = new(kit, Prefix, ChooseService);
         var scale = Options("axis", Host.Ui.Text("main.pane.stats"), [("date", "date"), ("hour", "hour")],
             query.Axis, a => Change(query with { Axis = a }));
         filters = Row(8, 0, services, project, scale);
@@ -140,7 +142,9 @@ internal sealed partial class HistoryStatsPage : HistoryPage
             shown = request;
             axis = new(Overview, Format);
             choices = Host.HideProjects ? new(Format, new HistoryStatsReply(Overview), []) : new(Format, reply, Overview.Folders);
-            colors = new(Overview.ModelOrder);
+            if (before == null || !before.Overview.ModelOrder.SequenceEqual(Overview.ModelOrder) ||
+                !before.MixedVendors.SequenceEqual(reply.MixedVendors))
+                colors = new(Overview.ModelOrder, reply.MixedVendors);
             subtitle.Text = Overview.Title;
             back.IsEnabled = true;
             next.IsEnabled = Overview.Next != null;
@@ -216,9 +220,9 @@ internal sealed partial class HistoryStatsPage : HistoryPage
         highlights.Children.Add(Section("insights", Card(rows)));
     }
 
-    private FrameworkElement Section(string key, FrameworkElement card, FrameworkElement? trailing = null, string? note = null)
+    private FrameworkElement Section(string key, FrameworkElement card, FrameworkElement? trailing = null, TextBlock? caption = null)
     {
-        var section = kit.Section(Labels.Text(key), card, note: note, trailing: trailing);
+        var section = kit.Section(Labels.Text(key), card, trailing: trailing, caption: caption);
         section.Margin = new(0, 22, 0, 0);
         return Identify(section, Prefix + key);
     }

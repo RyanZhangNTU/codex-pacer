@@ -23,7 +23,6 @@ internal static class HistoryGallery
         var f = data.Format;
         var labels = f.Labels;
         HistoryInk blue = p => p.Read;
-        HistoryInk codex = p => p.Service("codex");
         foreach (var stats in new[] { data.Week, data.Month, data.Year })
         {
             var overview = stats.Overview;
@@ -39,9 +38,10 @@ internal static class HistoryGallery
         var month = data.Month.Overview;
         var names = new HistoryStatsAxis(month, f);
         var model = month.Models[0];
+        var color = new HistoryModelColors(month.ModelOrder, data.Month.MixedVendors).Color(model.Provider, model.Model);
         yield return ("range", new HistoryRangeChart(f, labels.Text("speed"), names.Labels, model.ByDate,
-            codex, v => f.Rate(v), band => f.Rate(band.Median), model.Previous?.Median) { Labeled = names.Labeled, Current = names.Current });
-        yield return ("range-bar", new HistoryRangeBar(f, labels.Text("speed"), model.Speed, 160, codex) { Width = 96 });
+            color, v => f.Rate(v), band => f.Rate(band.Median), model.Previous?.Median) { Labeled = names.Labeled, Current = names.Current });
+        yield return ("range-bar", new HistoryRangeBar(f, labels.Text("speed"), model.Speed, 160, color) { Width = 96 });
         yield return ("hours", new HistoryHeatMap(f, HistoryHeatMap.Rows(month, f), month.Metric("tokens")!.Heat, blue, v => f.Tokens(v)));
         yield return ("activity", new HistoryActivityGrid(f, month.Activity));
         var weekly = data.Quota.Allowances[0];
@@ -264,7 +264,7 @@ internal static class HistoryGallery
             d.Brush is SolidColorBrush b && b.Color == dark.Output.Color))
             throw new InvalidOperationException("Chart did not follow the window theme");
     }
-    private static IEnumerable<Drawing> Drawings(Drawing drawing)
+    internal static IEnumerable<Drawing> Drawings(Drawing drawing)
     {
         if (drawing is DrawingGroup group) return group.Children.SelectMany(Drawings);
         return [drawing];
