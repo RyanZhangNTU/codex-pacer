@@ -12,7 +12,8 @@ namespace CodexPacer.Windows;
 
 internal sealed class EngineClient : IAsyncDisposable
 {
-    private const int Version = 1, MaximumFrame = 1024 * 1024;
+    private const int Version = 1, MaximumSnapshot = 1024 * 1024;
+    private const int MaximumFrame = 8 * 1024 * 1024 + 1024; // Result plus its envelope.
     // These requests carry JSON inside strings. Escape quotes once so the largest bars fit the pipe.
     private static readonly JsonSerializerOptions ShellWire = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
@@ -62,6 +63,7 @@ internal sealed class EngineClient : IAsyncDisposable
     internal bool IsAddressGuarded => launched?.Guarded == true;
     internal bool IsConnectionClosed => disposing || connectionClosed;
     internal event Action<EngineSnapshot>? Snapshot;
+    internal event Action<HistoryImport>? HistoryImport;
     internal event Action? TaskAlertSound;
     internal event Action<string>? Status;
     internal event Action<EngineHostRequest>? HostRequest;
@@ -289,6 +291,12 @@ internal sealed class EngineClient : IAsyncDisposable
         if (root.GetProperty("protocolVersion").GetInt32() != Version) throw new InvalidDataException("Protocol version mismatch.");
         switch (root.GetProperty("type").GetString())
         {
+            case "historyImport":
+                if (!initialized) throw new InvalidDataException("History import before initialization.");
+                if (root.GetProperty("import").Deserialize<HistoryImport>(Json) is not { Valid: true } progress)
+                    throw new InvalidDataException("Invalid history import.");
+                Publish(() => HistoryImport?.Invoke(progress));
+                break;
             case "taskAlertSound":
                 if (!ready.Task.IsCompletedSuccessfully) throw new InvalidDataException("Task alert sound before handshake.");
                 Publish(() => TaskAlertSound?.Invoke());
@@ -340,6 +348,7 @@ internal sealed class EngineClient : IAsyncDisposable
     /// each one's notices. Renderers coalesce on their own side.
     private void ReceiveSnapshot(ReadOnlySpan<byte> frame)
     {
+        if (frame.Length > MaximumSnapshot) throw new InvalidDataException("Snapshot limit exceeded.");
         if (!ready.Task.IsCompletedSuccessfully) throw new InvalidDataException("Snapshot before handshake.");
         var snapshot = JsonSerializer.Deserialize<EngineSnapshot>(frame, Json) ?? throw new InvalidDataException("Empty snapshot.");
         if (snapshot.Tasks == null || snapshot.Requests == null || snapshot.Sources == null || snapshot.Quota == null || snapshot.Notices == null)

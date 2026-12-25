@@ -152,7 +152,7 @@ internal sealed partial class SettingsWindow
         }
     }
 
-    private static Border InfoBox(string text)
+    internal static Border InfoBox(string text)
     {
         var body = Label(text, 12); body.TextWrapping = TextWrapping.Wrap; body.LineHeight = 17;
         body.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
@@ -163,7 +163,7 @@ internal sealed partial class SettingsWindow
 
     /// The ⓘ beside a title; it shows or hides the explanation under the row.
     private Button InfoButton(string title, UIElement box, string? id) => InfoButton(ui, title, box, id);
-    private static Button InfoButton(UiText ui, string title, UIElement box, string? id)
+    internal static Button InfoButton(UiText ui, string title, UIElement box, string? id)
     {
         var glyph = new IconGlyph { Symbol = "info.circle", Width = 14, Height = 14 };
         glyph.SetResourceReference(IconGlyph.InkProperty, "SettingsSecondary");

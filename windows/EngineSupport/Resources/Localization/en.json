@@ -1,4 +1,13 @@
 {
+  "windows.history.onDevice": "This PC",
+  "windows.history.local": "This PC",
+  "windows.history.importTitle": "Import earlier records from this PC",
+  "windows.history.importIdle": "Earlier records from %@ on this PC, about %@",
+  "windows.history.privacy": "Pacer records times, services, projects, models, speed, usage and tool names. Conversations and command text stay out of History. Records stay on this PC.",
+  "windows.history.confirm": "Clear all History records on this PC?",
+  "windows.history.warmup": "There isn't enough usage on this PC yet to estimate your weekly limit.",
+  "windows.history.onlyLocal": "Likely just this PC",
+  "windows.history.shortLocal": "This PC (estimated)",
   "windows.updates.unconfigured": "The Windows update feed and trust key have not been configured.",
   "windows.updates.failed": "The update could not finish. Try again; if it timed out, restart Pacer first.",
   "windows.updates.available": "An update is available. Use the update window to install it.",
