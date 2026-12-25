@@ -52,7 +52,7 @@ internal abstract class HistoryPage : StackPanel
     internal Task Leaving { get; private set; } = Task.CompletedTask;
     private bool left, loaded, spinning;
     private int generation;
-    private CancellationTokenSource? pending;
+    private CancellationTokenSource? pending, lookups;
     private readonly StackPanel loading;
     private readonly Grid failure;
     private readonly TextBlock note;
@@ -117,6 +117,7 @@ internal abstract class HistoryPage : StackPanel
     {
         if (!IsOpen) return;
         CancelRead();
+        CancelLookups();
         loaded = false;
         foreach (UIElement item in Body.Children) PageAccessibility.Retire(item);
         Body.Children.Clear();
@@ -143,6 +144,7 @@ internal abstract class HistoryPage : StackPanel
         IsOpen = false;
         SetLive(false);
         CancelRead();
+        CancelLookups();
         OnLeave();
         if (Host.Client is { } client) Leaving = Release(client);
     }
@@ -167,6 +169,26 @@ internal abstract class HistoryPage : StackPanel
         var old = pending;
         pending = null;
         old?.Cancel();
+    }
+
+    private void CancelLookups()
+    {
+        lookups?.Cancel();
+        lookups = null;
+    }
+
+    // Titles, commands and sizes follow what is shown. They neither cancel the
+    // page's read nor show a failure, and end when the page or its sources change.
+    protected async Task<bool> Lookup<T>(Func<HistoryClient, CancellationToken, Task<T>> query, Action<T> publish)
+    {
+        if (!IsOpen || Host.Client is not { } client) return false;
+        var owner = lookups ??= new CancellationTokenSource();
+        T result;
+        try { result = await query(client, owner.Token); }
+        catch (Exception error) when (Recoverable(error)) { return false; }
+        if (!IsOpen || owner.IsCancellationRequested) return false;
+        publish(result);
+        return true;
     }
 
     // Only publish inside this callback. A replacement read can win even when
