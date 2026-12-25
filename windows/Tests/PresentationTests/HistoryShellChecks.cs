@@ -73,6 +73,11 @@ internal static class HistoryShellChecks
             {
                 await window.NavigateAsync(pane);
                 var page = await Ready(window);
+                if (slot == HistorySlot.Records && engine != null)
+                {
+                    Check(page.Visibility == Visibility.Collapsed, "An engine without a recorder hides General's History card");
+                    continue;
+                }
                 var retry = Find<Button>(page, "history." + slot.ToString().ToLowerInvariant() + ".retry");
                 Check(page.Slot == slot && retry.IsVisible && retry.IsEnabled, "Unavailable " + pane + " offers Retry");
             }
@@ -175,7 +180,7 @@ internal static class HistoryShellChecks
                     "Canned reply for " + pane);
                 if (slot == HistorySlot.Overview)
                 {
-                    Click(Find<Button>(page, "history.overview.open"));
+                    Click(Find<Button>(page, "settings.history.overview.running.0.open"));
                     Check((await Ready(window)).Slot == HistorySlot.Task && !page.Live, "Overview opens detail above itself");
                     Check(host.Back() && ReferenceEquals(page, window.CurrentHistoryPage), "Back preserves Overview");
                 }

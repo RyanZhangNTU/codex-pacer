@@ -34,6 +34,8 @@ internal static class HistoryChecks
         await HistoryShellChecks.Run();
         await HistoryTasksChecks.Run();
         await HistoryTaskDetailChecks.Run();
+        await HistoryOverviewChecks.Run();
+        await HistoryRecordsChecks.Run();
     }
     private static void Decode()
     {

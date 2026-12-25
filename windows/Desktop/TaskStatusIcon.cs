@@ -22,8 +22,8 @@ public sealed partial class TaskStatusIcon : Grid
     internal const double Diameter = 28, GlyphSide = 14, OrbSide = 20, DiscSide = 26, FillDuration = 0.42;
     private static readonly Color DarkInk = Color.FromArgb(189, 0, 0, 0);
     // A read ending is a faint disc in the island's tone.
-    private static Color ReadDisc => PacerPalette.Light ? Color.FromArgb(31, 0, 0, 0) : Color.FromArgb(38, 255, 255, 255);
-    private static Color ReadInk => PacerPalette.Light ? Color.FromArgb(158, 29, 29, 31) : Color.FromArgb(158, 255, 255, 255);
+    private Color ReadDisc => light ? Color.FromArgb(31, 0, 0, 0) : Color.FromArgb(38, 255, 255, 255);
+    private Color ReadInk => light ? Color.FromArgb(158, 29, 29, 31) : Color.FromArgb(158, 255, 255, 255);
     private static readonly KeySpline Launch = new(0.22, 1, 0.36, 1);
     /// What each task's face last showed, so a state's arrival plays once.
     private static readonly Dictionary<string, FaceMemory> Faces = new();
@@ -83,7 +83,10 @@ public sealed partial class TaskStatusIcon : Grid
         TaskGlyphArt.IsSolid(symbol) ? "solid:" + symbol + (read ? ":read" : "") : TaskGlyphArt.IsWorking(symbol) ? "working:" + symbol : "plain:moon";
 
     /// Applies one row: its ring, then its face, playing a new state's arrival once.
-    internal void Show(EngineTaskRow row, Color ink, bool animate)
+    internal void Show(EngineTaskRow row, Color ink, bool animate) => Show(row, ink, animate, PacerPalette.Light);
+
+    private Color mark = DarkInk;
+    internal void Show(EngineTaskRow row, Color ink, bool animate, bool lightTone, Color? contrastMark = null)
     {
         bool supports = TaskGlyphArt.IsWorking(row.Symbol) || row.Symbol is "checkmark.circle" or "pause.circle" or "xmark.circle";
         double? fraction = supports ? row.ContextLevel?.Fraction : null;
@@ -96,8 +99,9 @@ public sealed partial class TaskStatusIcon : Grid
             released = previous.Owner.TryGetTarget(out var owner) && owner.faceKey == Compacting && owner.id == row.Id
                 ? owner.LevelHeightShown : last.Displayed(now);
 
-        bool redraw = id != row.Id || color != ink || faceKey != next || light != PacerPalette.Light;
-        id = row.Id; color = ink; light = PacerPalette.Light; motion = animate;
+        bool redraw = id != row.Id || color != ink || faceKey != next || light != lightTone || mark != (contrastMark ?? DarkInk);
+        mark = contrastMark ?? DarkInk;
+        id = row.Id; color = ink; light = lightTone; motion = animate;
         var ring = new RingDrawing(row.Id, row.ProgressState, row.ProgressMode, row.ProgressFraction ?? 0,
             row.ProgressStale == true, ink, row.Provider == "codex", since);
         if (ring != lastRing)
@@ -193,7 +197,7 @@ public sealed partial class TaskStatusIcon : Grid
 
     private void RebuildGlyph(string face, string symbol, bool solid, bool read, bool animate, double exitDelay, double drawDelay)
     {
-        Color ink = solid ? read ? ReadInk : DarkInk : color;
+        Color ink = solid ? read ? ReadInk : mark : color;
         string key = face + "|" + ink;
         if (key == glyphKey) return;
         bool crossfade = face == Compacting || glyphKey?.StartsWith(Compacting + "|", StringComparison.Ordinal) == true;
