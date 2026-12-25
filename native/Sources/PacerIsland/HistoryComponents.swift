@@ -420,6 +420,28 @@ struct HistoryFilterTag: View {
     }
 }
 
+/// A page's services as buttons, or as a menu where those have no room.
+struct HistoryServiceChoice: View {
+    let providers: [AgentProvider]
+    @Binding var selection: AgentProvider?
+    /// Whether the page can show every service together.
+    var all = true
+    var menu = false
+    var body: some View {
+        Group {
+            if menu {
+                OutlineMenu(title: L10n.text("layout.quota_component.service"), selection: $selection,
+                            options: (all ? [(nil, historyLabel("allServices"))] : []) + providers.map { ($0, $0.displayName) })
+            } else {
+                HStack(spacing: 6) {
+                    if all { HistoryChip(provider: nil, selected: selection == nil) { selection = nil } }
+                    ForEach(providers, id: \.self) { p in HistoryChip(provider: p, selected: p == selection) { selection = p } }
+                }
+            }
+        }.frame(height: 26)
+    }
+}
+
 struct HistoryChip: View {
     let provider: AgentProvider?
     let selected: Bool
