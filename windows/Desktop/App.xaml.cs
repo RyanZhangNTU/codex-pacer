@@ -122,6 +122,15 @@ public partial class App : Application
         bool referenceFixture = e.Args.Contains("--reference-fixture");
         if (referenceFixture && !demo) throw new ArgumentException("Reference fixtures require demo mode.");
         bool kernelTimeFixture = referenceFixture && e.Args.Contains("--kernel-time-fixture");
+        string? historyFixture = null;
+        int historyIndex = Array.IndexOf(e.Args, "--history-fixture");
+        if (historyIndex >= 0)
+        {
+            // The engine refuses a folder inside a real agent home or Pacer's own data.
+            if (!referenceFixture || historyIndex + 1 >= e.Args.Length || !Path.IsPathFullyQualified(e.Args[historyIndex + 1]))
+                throw new ArgumentException("A History fixture requires reference inputs and an absolute folder.");
+            historyFixture = e.Args[historyIndex + 1];
+        }
         // Bitmap-only reference exports cannot sample another native HWND.
         // Material acceptance uses protected desktop captures in BackdropTests.
         if (referenceFixture) preferences = preferences with { IslandAppearance = "classic" };
@@ -423,7 +432,7 @@ public partial class App : Application
             }
             await engine.StartAsync(executable, demo, language, configuration: preferences.EngineConfiguration(), referenceFixture: referenceFixture,
                 claudeRuntimeRoot: runtimeRoot, codexProgressRuntimeRoot: codexProgressRuntimeRoot, crashLog: crashLog, demoSubagents: demoSubagents, demoAlert: demoAlert, demoAlertSound: demoAlertSound,
-                demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, kernelTimeFixture: kernelTimeFixture, demoCodexWindows: demoCodexWindows);
+                demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, kernelTimeFixture: kernelTimeFixture, demoCodexWindows: demoCodexWindows, historyFixture: historyFixture);
             ShellProjection.Ready();
             engineReady.TrySetResult();
             engineReadyTicks = Environment.TickCount64;
