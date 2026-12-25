@@ -139,7 +139,7 @@ struct RemoteHistoryConnection: Sendable {
                     owner.codex = state.counterpart(slot)?.codex ?? RemoteCodexCoordinator()
                 }
                 state.connections[id]?.pinned = true
-                if host.transport == .ssh { state.resume.hosts[host.alias] = host.digest }
+                state.resume.hosts[host.alias] = host.digest
                 state.owners[slot] = owner
                 state.remember(host)
                 state.revision &+= 1
