@@ -40,6 +40,40 @@ private actor HistoryQuotaClient: CodexQuotaConnection {
     }
 }
 
+private actor RecordedHarness: LocalHarnessMonitor, LocalHarnessQuotaSource {
+    struct Quota: LocalHarnessQuotaCoordinator {
+        let publish: @Sendable () async -> Void
+        func invalidateSource() {}
+        func flush() async {}
+        func refresh(expanded: Bool, force: Bool) async { await publish() }
+    }
+    private(set) var log: [String] = []
+    private(set) var history: HistorySource?
+    private let reading: @Sendable () -> QuotaSnapshot
+    init(reading: @escaping @Sendable () -> QuotaSnapshot) { self.reading = reading }
+
+    func record(in history: HistorySource?, remote: RemoteHistoryFactory?) {
+        self.history = history
+        log.append(history != nil && remote != nil ? "record" : "nothing")
+    }
+    func observeQuota(_ observer: @escaping @Sendable (LocalQuotaFactory?) async -> Void) async {
+        await observer { [reading] _, _, _, output in
+            Quota {
+                var state = LocalHarnessQuotaState()
+                state.snapshot = reading()
+                state.refreshing = true
+                await output(state, [])
+                state.refreshing = false
+                await output(state, [])
+            }
+        }
+    }
+    func start(home: URL, policy: ActivityRefreshPolicy, publish: @escaping @Sendable (HarnessActivity) async -> Void) { log.append("start") }
+    func refresh() {}
+    func updatePolicy(_ policy: ActivityRefreshPolicy) {}
+    func stop() { history = nil; log.append("stop") }
+}
+
 final class EngineHistoryTests: XCTestCase {
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-history-" + UUID().uuidString, isDirectory: true)
     private let storage = EngineHistoryFiles()
@@ -244,6 +278,15 @@ final class EngineHistoryTests: XCTestCase {
         _ = await runtime.receive(try command("configure", ["monitorSSH": true]))
         let all = try await resumes(ssh)
         XCTAssertFalse(all)
+        _ = try await resumes(wsl)
+        let before = try await resumes(wsl)
+        XCTAssertTrue(before)
+        history.setWSL(false)
+        history.setWSL(true)
+        history.bindWSL([RemoteActivityTarget(id: wsl, name: "fixture", alias: "fixture", home: "")])
+        let switched = try await resumes(wsl), later = try await resumes(wsl)
+        XCTAssertFalse(switched)
+        XCTAssertTrue(later)
     }
 
     func testWakeIgnoresSeedAndAcceptsTheFirstNewQuotaReading() async throws {
@@ -294,6 +337,58 @@ final class EngineHistoryTests: XCTestCase {
         try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
         try (frame + bytes).write(to: log)
         clock.advance(4)
+    }
+
+    func testOtherServicesAreRecordedWithTheirQuotaGroupsAndGetNewTickets() async throws {
+        let home = root.appendingPathComponent("antigravity", isDirectory: true), cli = root.appendingPathComponent("antigravity-cli", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let time: @Sendable () -> Date = { [clock, start] in start.addingTimeInterval(clock.time) }
+        let reset = start.addingTimeInterval(5 * 86_400)
+        let monitor = RecordedHarness {
+            let at = time(), used = 10 + at.timeIntervalSince(reset.addingTimeInterval(-5 * 86_400))
+            return QuotaSnapshot(buckets: ["gemini", "3p"].map { group in
+                .init(id: group, name: nil, plan: nil, windows: [.init(id: "antigravity:\(group)-weekly", usedPercent: used, durationMinutes: 10080, resetsAt: reset)], credits: nil)
+            }, capturedAt: at, accountScope: "fixture", resetCredits: nil)
+        }
+        let base = try XCTUnwrap(HarnessRegistry.localHarnesses.first { $0.descriptor.id == .antigravity })
+        let definition = LocalHarnessDefinition(descriptor: base.descriptor, platforms: base.platforms, home: base.home,
+            detectsDataDirectory: base.detectsDataDirectory, dataFile: base.dataFile, windowsExecutables: base.windowsExecutables) { _ in monitor }
+        let runtime = EngineRuntime(demo: false, now: time, dismissalStore: nil, historyStorage: storage, historyReadBackDelay: .seconds(120),
+            antigravityCLIHome: cli, localQuotaDirectory: root.appendingPathComponent("quota", isDirectory: true),
+            activityHostServices: .init(resolve: { _ in [:] }), localHarnessDefinitions: [definition],
+            installationDetection: { .init(installed: [.antigravity]) }, output: { _ in })
+        addTeardownBlock { [root] in await runtime.stop(); try? FileManager.default.removeItem(at: root) }
+        func send(_ method: String, _ params: [String: Any]) async throws {
+            let bytes = try JSONSerialization.data(withJSONObject: ["protocolVersion": 1, "id": UUID().uuidString, "method": method,
+                "supportsHarnessModules": true, "params": params])
+            _ = await runtime.receive(bytes)
+        }
+        try await send("initialize", ["enabledProviders": ["antigravity"], "monitorSSH": false, "monitorWSL": false,
+            "codexHome": EngineCodexSourceReport.path(codex), "claudeHome": EngineCodexSourceReport.path(claude),
+            "deepseekHome": EngineCodexSourceReport.path(deepseek), "harnessHomes": ["antigravity": EngineCodexSourceReport.path(home)]])
+        let started = try await TestWait.until { await monitor.log == ["record", "start"] }
+        XCTAssertTrue(started)
+        let current = await runtime.history
+        let history = try XCTUnwrap(current)
+        let read = try await TestWait.until { await history.recorder.records(in: self.interval).flatMap(\.quota).count == 2 }
+        XCTAssertTrue(read)
+        let readings = await history.recorder.records(in: interval).flatMap(\.quota)
+        XCTAssertEqual(Set(readings.map(\.meter)), [.init(.antigravity, group: "gemini"), .init(.antigravity, group: "3p")])
+        let sources = history.importSources()
+        XCTAssertEqual(sources.homes[.antigravity], [home])
+        XCTAssertEqual(sources.antigravityCLI, cli)
+
+        clock.advance(1)
+        try await send("configure", ["enabledProviders": []])
+        let off = await runtime.history
+        XCTAssertNil(off?.source(.antigravity))
+        XCTAssertTrue(off?.importSources().homes.isEmpty == true)
+        XCTAssertTrue(try storage.position(.antigravity).off)
+        try await send("configure", ["enabledProviders": ["antigravity"]])
+        let again = try await TestWait.until { await monitor.log == ["record", "start", "stop", "record", "start"] }
+        XCTAssertTrue(again)
+        let ticket = await monitor.history
+        XCTAssertNotNil(ticket)
     }
 
     func testClaudeAndDeepSeekReceiveNewTicketsAtTheSameHomes() async throws {

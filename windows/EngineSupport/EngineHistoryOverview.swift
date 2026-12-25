@@ -50,7 +50,7 @@ struct EngineHistoryOverview: Sendable {
     private var liveRevision, dayRevision: UInt64?
     private var dayRead = Date.distantPast
     private var dayDue: Date?
-    private var points: [AgentProvider: HistoryQuotaPoint] = [:]
+    private var points: [HistoryQuotaMeter: HistoryQuotaPoint] = [:]
     private var asked: [String: (count: Int, at: Date)] = [:]
     private(set) var ids: [String: String] = [:]
     private(set) var live = HistoryLiveTasks()

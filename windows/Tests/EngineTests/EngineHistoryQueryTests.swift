@@ -367,6 +367,51 @@ final class EngineHistoryQueryTests: XCTestCase {
         XCTAssertTrue(value["unchanged"] as? Bool == true)
     }
 
+    func testServicesWithSeveralQuotasNameEachOnTheWire() async throws {
+        let home = root.appendingPathComponent("antigravity", isDirectory: true), reset = now.addingTimeInterval(3 * 86_400)
+        let used = ["3p": 2.0, "gemini": 4.0]
+        let reading = QuotaSnapshot(buckets: used.map { group, used in
+            .init(id: group, name: nil, plan: nil, windows: [.init(id: group, usedPercent: 10 + used, durationMinutes: 10080, resetsAt: reset)], credits: nil)
+        }, capturedAt: now, accountScope: "sample", resetCredits: nil)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try JSONEncoder().encode(reading).write(to: home.appendingPathComponent("quota.json"))
+        let runtime = try await engine(), recorder = try await recorder(runtime)
+        let secret = await recorder.lookupKey()
+        let key = try XCTUnwrap(secret), at = now.historyMS
+        let id = key.session(.antigravity, home: home, thread: thread)
+        let scope = key.digest("quota", "antigravity", home.standardizedFileURL.path, "sample")
+        recorder.queue.sync {
+            recorder.store.edit(HistoryStore.day(at)) { day in
+                let segment = key.digest("segment", id, "turn"), request = key.digest("request", segment, "0")
+                var value = HistorySegment(id: segment, session: id, provider: .antigravity, parent: nil, project: nil,
+                                           model: "gemini-3.5-pro", start: at - 60_000, last: at - 500, partial: false,
+                                           marks: [.init(at: at - 60_000, state: .running), .init(at: at - 500, state: .completed)])
+                value.requests[request] = .init(id: request, at: at - 40_000, model: "gemini-3.5-pro", tokens: .init(input: 10, read: 0, write: 0, output: 40))
+                day.segments[segment] = value
+                // The first live reading can't tell what was used before it.
+                for (group, used) in used {
+                    for (before, level) in [(50_000, 10), (30_000, 10 + used)] {
+                        day.quota.append(HistoryQuota(provider: .antigravity, scope: scope, window: key.digest("window", group), minutes: 10080,
+                                                      reset: reset.historyMS, at: at - before, used: level, group: group))
+                    }
+                }
+            }
+        }
+        let quota = try await ask(runtime, "historyQuota")
+        XCTAssertEqual((quota["allowances"] as? [Object])?.compactMap { $0["group"] as? String }, ["gemini", "3p"])
+        XCTAssertEqual((quota["quotaGroups"] as? [String: [Object]])?["antigravity"]?.compactMap { $0["id"] as? String }, ["gemini", "3p"])
+        XCTAssertEqual(quota["mixedVendors"] as? [String], ["antigravity"])
+        let usage = try await ask(runtime, "historyStats", stats.merging(["metric": "quota", "grouping": "service"]) { _, b in b })
+        XCTAssertEqual(((usage["overview"] as? Object)?["quota"] as? [Object])?.compactMap { $0["group"] as? String }, ["gemini", "3p"])
+        let overview = try await ask(runtime, "historyOverview")
+        let today = try XCTUnwrap(overview["today"] as? Object)
+        let readings = try XCTUnwrap(today["quota"] as? [Object])
+        XCTAssertEqual(readings.compactMap { $0["name"] as? String }, ["gemini", "3p"].map { HistoryQuotaMeter(.antigravity, group: $0).name })
+        XCTAssertEqual(readings.compactMap { $0["percent"] as? Double }, [4, 2])
+        let found = try await ask(runtime, "historyTasks", list.merging(["text": L10n.text("windows.history.onDevice")]) { _, b in b })
+        XCTAssertEqual(found["total"] as? Int, 1)
+    }
+
     func testPrivacyAcrossCommandsAndClear() async throws {
         let runtime = try await engine()
         try transcript()

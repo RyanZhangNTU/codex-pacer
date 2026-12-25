@@ -71,6 +71,23 @@ internal sealed class HistoryPalette
         return ink;
     }
 
+    /// <summary>A service's quota. Its second one has a color of its own.</summary>
+    internal SolidColorBrush Quota(string provider, int place)
+    {
+        if (place <= 0) return Service(provider);
+        if (HighContrast) return Highlight;
+        return Accent == "multicolor" ? Cool[1] : Deeper(Service(provider), place);
+    }
+
+    internal static HistoryInk Quota(HistoryNames names, HistoryMeter meter)
+    {
+        int place = names.GroupPlace(meter);
+        return p => p.Quota(meter.Provider, place);
+    }
+
+    /// <summary>Beside the color of a service that offers several vendors' models.</summary>
+    internal SolidColorBrush[] Mixed => [Write, Groups[4], Output, Cool[1]];
+
     internal static HistoryInk Group(HistoryGroup group, int index, HistoryModelColors models) => group.Kind switch
     {
         "service" when group.Provider is string provider => p => p.Service(provider),
@@ -105,10 +122,23 @@ internal sealed class HistoryPalette
 internal sealed class HistoryModelColors
 {
     private readonly Dictionary<HistoryModelChoice, int> steps = [];
-    internal HistoryModelColors(IEnumerable<HistoryModelChoice>? order = null)
+    private readonly HashSet<string> mixed;
+
+    /// <summary>A model's family picks its hue and older versions take deeper
+    /// shades. In a service with several vendors' models, each takes the next hue
+    /// when it is first used. <paramref name="order"/> lists them by that day.</summary>
+    internal HistoryModelColors(IEnumerable<HistoryModelChoice>? order = null, IEnumerable<string>? mixedVendors = null)
     {
+        mixed = new(mixedVendors ?? [], StringComparer.Ordinal);
+        var choices = (order ?? []).ToArray();
+        Dictionary<string, int> places = new(StringComparer.Ordinal);
+        foreach (var choice in choices.Where(c => mixed.Contains(c.Provider)))
+        {
+            int place = places.GetValueOrDefault(choice.Provider);
+            if (steps.TryAdd(choice, place)) places[choice.Provider] = place + 1;
+        }
         Dictionary<(string, int), int> seen = [];
-        foreach (var choice in (order ?? []).Reverse())
+        foreach (var choice in choices.Where(c => !mixed.Contains(c.Provider)).Reverse())
         {
             var key = (choice.Provider, Family(choice));
             int age = seen.GetValueOrDefault(key);
@@ -118,6 +148,18 @@ internal sealed class HistoryModelColors
     internal HistoryInk Color(string provider, string model)
     {
         var choice = new HistoryModelChoice(provider, model);
+        if (mixed.Contains(provider))
+        {
+            int place = steps.GetValueOrDefault(choice);
+            return p =>
+            {
+                if (p.HighContrast) return place % 2 == 0 ? p.Primary : p.Highlight;
+                var own = p.Service(provider);
+                if (p.Accent != "multicolor") return HistoryPalette.Fade(own, (place % 4) switch { 0 => 1, 1 => .62, 2 => .4, _ => .26 });
+                SolidColorBrush[] hues = [own, .. p.Mixed];
+                return HistoryPalette.Deeper(hues[place % hues.Length], Math.Min(place / hues.Length, 2));
+            };
+        }
         int family = Family(choice), age = Math.Min(2, steps.GetValueOrDefault(choice));
         return p =>
         {

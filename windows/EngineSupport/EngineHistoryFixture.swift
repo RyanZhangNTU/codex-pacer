@@ -24,10 +24,10 @@ struct EngineHistoryFixture: Sendable {
         let storage = WindowsLocalProfileStorage()
         guard root.isFileURL, files.metadata(root)?.isDirectory == true else { throw EngineCommand.Failure.invalid }
         try storage.validate(root)
-        for child in ["store", "codex", "claude", "deepseek"] {
+        for child in ["store", "antigravity-cli"] + HarnessRegistry.ids.map(\.rawValue) {
             try storage.validate(root.appendingPathComponent(child, isDirectory: true))
         }
-        var excluded = [".codex", ".claude", ".dsh"].map { profile.appendingPathComponent($0, isDirectory: true) }
+        var excluded = [".codex", ".claude", ".dsh", ".gemini", ".workbuddy", ".workbuddy-ai"].map { profile.appendingPathComponent($0, isDirectory: true) }
         for folder in data {
             for name in ["CodexPacer", "CodexPacerIsland"] { excluded.append(folder.appendingPathComponent(name, isDirectory: true)) }
         }

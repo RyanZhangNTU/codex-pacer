@@ -10,12 +10,12 @@ namespace CodexPacer.Windows;
 internal sealed class HistoryQuotaStrip : HistoryColumns
 {
     private readonly HistoryQuotaBar[] rows;
-    internal HistoryQuotaStrip(HistoryFormat format, HistoryAllowance allowance, string providerName)
-        : this(format, allowance, Bars(format, allowance, providerName)) { }
+    internal HistoryQuotaStrip(HistoryFormat format, HistoryAllowance allowance, string providerName, HistoryInk? ink = null)
+        : this(format, allowance, Bars(format, allowance, providerName, ink: ink)) { }
 
     private HistoryQuotaStrip(HistoryFormat format, HistoryAllowance allowance, HistoryBar[] bars)
         : base(format, format.Labels.Text("recentHours"), allowance.Bars.Select(b => format.Time(b.Start)).ToArray(),
-            bars, HistoryScale.Ticks(Math.Max(1, Maximum(bars))), v => format.Percent(v), 104)
+            bars, HistoryScale.Ticks(Math.Max(4, Maximum(bars))), v => format.Percent(v), 104)
     {
         rows = allowance.Bars;
         AxisLabelWidth = 40;
@@ -23,10 +23,10 @@ internal sealed class HistoryQuotaStrip : HistoryColumns
     }
 
     internal static HistoryBar[] Bars(HistoryFormat format, HistoryAllowance allowance, string providerName,
-        bool grouped = false, string? groupId = null)
+        bool grouped = false, string? groupId = null, HistoryInk? ink = null)
     {
         string group = grouped ? groupId ?? allowance.Group ?? allowance.Provider : "";
-        HistoryInk local = p => p.Service(allowance.Provider);
+        HistoryInk local = ink ?? (p => p.Service(allowance.Provider));
         HistoryInk other = p => Fade(local(p), .32);
         List<HistoryBar> result = [];
         for (int i = 0; i < allowance.Bars.Length; i++)
@@ -48,14 +48,14 @@ internal sealed class HistoryQuotaStrip : HistoryColumns
 internal sealed class HistoryWindows : HistoryChart
 {
     private readonly HistoryWindowUse[] rows;
-    private readonly string provider;
+    private readonly HistoryInk color;
     private readonly string[] days;
     private readonly HashSet<int> firsts;
     protected override int Count => rows.Length;
-    internal HistoryWindows(HistoryFormat format, HistoryAllowance allowance)
+    internal HistoryWindows(HistoryFormat format, HistoryAllowance allowance, HistoryInk? ink = null)
         : base(format, format.Labels.Text("windows"), 132)
     {
-        rows = allowance.Windows; provider = allowance.Provider;
+        rows = allowance.Windows; color = ink ?? (p => p.Service(allowance.Provider));
         days = rows.Select(w => format.Label(w.Start, "E")).ToArray();
         firsts = Enumerable.Range(0, Count).Where(i => i == 0 ||
             format.Date(rows[i].Start).Date != format.Date(rows[i - 1].Start).Date).ToHashSet();
@@ -86,7 +86,7 @@ internal sealed class HistoryWindows : HistoryChart
         Dates(dc, days, firsts);
         if (Count == 0 || Plot.Width <= 0) return;
         double width = Math.Min(18, .62 * Plot.Width / Count);
-        var ink = Palette.Service(provider);
+        var ink = color(Palette);
         var dim = Fade(ink, .38);
         int spacing = (int)Math.Ceiling(34 * Count / Plot.Width), previous = -spacing;
         for (int i = 0; i < Count; i++)
@@ -103,11 +103,11 @@ internal sealed class HistoryWindows : HistoryChart
     }
 }
 
-internal abstract class HistoryCycleChart(HistoryFormat format, HistoryAllowance allowance, string name, double height)
+internal abstract class HistoryCycleChart(HistoryFormat format, HistoryAllowance allowance, string name, double height, HistoryInk? ink)
     : HistoryChart(format, name, height)
 {
     protected HistoryCycle[] Rows => allowance.Cycles;
-    protected SolidColorBrush Ink => Palette.Service(allowance.Provider);
+    protected SolidColorBrush Ink => ink?.Invoke(Palette) ?? Palette.Service(allowance.Provider);
     protected override int Count => Rows.Length;
     internal static long Begin(HistoryCycle[] rows, int i) => i > 0 && rows[i].Start < rows[i - 1].Reset
         ? Math.Max(rows[i].Start, rows[i - 1].Last) : rows[i].Start;
@@ -127,8 +127,8 @@ internal abstract class HistoryCycleChart(HistoryFormat format, HistoryAllowance
     }
 }
 
-internal sealed class HistoryCycles(HistoryFormat format, HistoryAllowance allowance)
-    : HistoryCycleChart(format, allowance, format.Labels.Text("pastCycles"), 160)
+internal sealed class HistoryCycles(HistoryFormat format, HistoryAllowance allowance, HistoryInk? ink = null)
+    : HistoryCycleChart(format, allowance, format.Labels.Text("pastCycles"), 160, ink)
 {
     protected override string Reading(int index)
     {
@@ -174,7 +174,8 @@ internal sealed class HistoryCycles(HistoryFormat format, HistoryAllowance allow
 internal sealed class HistoryDots : HistoryCycleChart
 {
     private readonly double[] ticks;
-    internal HistoryDots(HistoryFormat format, HistoryAllowance allowance) : base(format, allowance, format.Labels.Text("point"), 154)
+    internal HistoryDots(HistoryFormat format, HistoryAllowance allowance, HistoryInk? ink = null)
+        : base(format, allowance, format.Labels.Text("point"), 154, ink)
     {
         ticks = HistoryScale.Ticks(Rows.Select(r => Math.Max((r.ApiDollars ?? 0) / 100,
             r.Observations.Select(o => o.DollarsPerPoint).DefaultIfEmpty().Max())).DefaultIfEmpty().Max());
@@ -188,7 +189,8 @@ internal sealed class HistoryDots : HistoryCycleChart
     protected override void Draw(DrawingContext dc)
     {
         double top = ticks[^1];
-        Axes(dc, ticks, v => top >= 10 ? Format.WholeDollars(v) : "$" + Format.Number(v, 2), top: 16);
+        int decimals = HistoryScale.Decimals(ticks);
+        Axes(dc, ticks, v => top >= 10 ? Format.WholeDollars(v) : "$" + Format.Number(v, decimals), top: 16);
         PlanChanges(dc);
         if (Count == 0) return;
         double width = Plot.Width / Count;

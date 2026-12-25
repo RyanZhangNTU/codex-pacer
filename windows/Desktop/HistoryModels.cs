@@ -14,13 +14,26 @@ internal sealed record HistoryFolder(string Name, string? Host = null);
 internal sealed record HistoryModelChoice(string Provider, string Model);
 internal sealed record HistoryPlace(string Kind, string Name);
 internal sealed record HistorySpan(long Start, long End);
+internal sealed record HistoryQuotaGroup(string Id, string Name);
+/// <summary>One quota of a service. Only a service with several has groups.</summary>
+internal readonly record struct HistoryMeter(string Provider, string? Group = null);
 
 internal abstract record HistoryNames
 {
     public IReadOnlyDictionary<string, HistoryMachine> Machines { get; init; } = new Dictionary<string, HistoryMachine>();
     public IReadOnlyDictionary<string, string> Models { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> Providers { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, HistoryQuotaGroup[]> QuotaGroups { get; init; } = new Dictionary<string, HistoryQuotaGroup[]>();
+    public string[] MixedVendors { get; init; } = [];
     internal string ProviderName(string id) => Providers.GetValueOrDefault(id) ?? id;
+    internal string? GroupName(HistoryMeter meter) => meter.Group == null ? null
+        : QuotaGroups.GetValueOrDefault(meter.Provider)?.FirstOrDefault(g => g.Id == meter.Group)?.Name ?? meter.Group;
+    /// <summary>"Codex", or "Antigravity · Gemini".</summary>
+    internal string MeterName(HistoryMeter meter) => GroupName(meter) is string group
+        ? ProviderName(meter.Provider) + " · " + group : ProviderName(meter.Provider);
+    /// <summary>A quota's place among its service's own, first for a service with one.</summary>
+    internal int GroupPlace(HistoryMeter meter) => meter.Group == null ? 0
+        : Math.Max(0, Array.FindIndex(QuotaGroups.GetValueOrDefault(meter.Provider) ?? [], g => g.Id == meter.Group));
     internal string ModelName(string provider, string model) => Models.GetValueOrDefault(provider + "/" + model) ?? model;
 }
 
@@ -33,9 +46,12 @@ internal sealed record HistoryTokenBreakdown(long Read = 0, long Write = 0, long
         ? input == 0 ? 0 : read * 100.0 / input : null;
 }
 
-internal sealed record HistoryShare(double Points = 0, long Tokens = 0, long Unpriced = 0)
+/// <summary>Points of a weekly quota. Usage that drew on several of a service's
+/// quotas has one part for each, and the largest stands for them.</summary>
+internal sealed record HistoryShare(double Points = 0, long Tokens = 0, long Unpriced = 0, string? Group = null, HistoryShare[]? Others = null)
 {
-    internal double? Shown => Points > 0 && Unpriced <= Tokens / 50 ? Points : null;
+    internal IEnumerable<HistoryShare> Parts => Others == null ? [this] : Others.Prepend(this with { Others = null });
+    internal double? Shown => Parts.Max(p => p.Points > 0 && p.Unpriced <= p.Tokens / 50 ? p.Points : (double?)null);
 }
 
 internal sealed record HistoryValue(double Read = 0, double Input = 0, double Output = 0, double Saved = 0, long Unpriced = 0)
@@ -69,7 +85,17 @@ internal sealed record HistoryOverviewBin(long Start, long End, string Label, in
 internal sealed record HistoryMetricSeries(string Metric, double? Total, double? Previous, double?[] Values,
     IReadOnlyDictionary<string, HistorySeries[]> Groups, double?[] Heat, bool Partial);
 internal sealed record HistoryQuotaSeries(string Provider, double? Total, double? Previous, double? Local,
-    double?[] Values, double?[] Locals, double?[] Heat, bool Partial);
+    double?[] Values, double?[] Locals, double?[] Heat, bool Partial, string? Group = null)
+{
+    internal HistoryMeter Meter => new(Provider, Group);
+    /// <summary>What fits beside other numbers: one per service, the quota used
+    /// most. A single service shows all of its quotas.</summary>
+    internal static HistoryQuotaSeries[] Summary(HistoryQuotaSeries[] all)
+    {
+        var services = all.GroupBy(s => s.Provider).ToArray();
+        return services.Length > 1 ? services.Select(own => own.MaxBy(s => s.Total ?? -1)!).ToArray() : all;
+    }
+}
 internal sealed record HistoryActivity(long Start, long?[] Days, int ActiveDays, long[]? Highlight = null);
 internal sealed record HistoryBand(double Low, double Median, double High, int Samples);
 internal sealed record HistoryModelStat(string Provider, string Model, string Name, HistoryUsage Usage, double? Share,
@@ -80,7 +106,7 @@ internal sealed record HistoryProjectStat(string Project, string? Host, HistoryU
 internal sealed record HistorySaving(string Provider, double Saved, double? Previous);
 internal sealed record HistorySpend(string Provider, string Unit, double Total, double? Previous, double? Average,
     long? HighestAt, double?[] Values, bool Partial);
-internal sealed record HistoryCacheCost(string Provider, double? Points, double? Cny);
+internal sealed record HistoryCacheCost(string Provider, double? Points, double? Cny, string? Group = null);
 internal sealed record HistoryCache(int Automatic, string? TopProject, string? TopHost, int? TopCount,
     int Rewrites, int Eligible, HistoryCacheCost[] Extra);
 internal sealed record HistoryInsight(string Kind, string Severity, string? Provider, string? Model, int? WindowMinutes,
@@ -131,6 +157,7 @@ internal sealed record HistoryAllowance
     public required string Provider { get; init; }
     public int Minutes { get; init; }
     public string? Group { get; init; }
+    internal HistoryMeter Meter => new(Provider, Group);
     public HistoryCycle[] Cycles { get; init; } = [];
     public HistoryModelCap[] Models { get; init; } = [];
     public double? TypicalDollars { get; init; }
@@ -243,7 +270,7 @@ internal sealed record HistoryOverviewCard(string Id, string Provider, string Ti
 internal sealed record HistoryEnding(string Id, string? Activity, HistoryPageLink? Page, string Provider, string Title,
     HistoryPlace[] Places, string Model, string? Effort, HistoryIcon Icon, bool Unread, long? RunningMS,
     HistoryUsage? Usage, long Ended, bool CanOpen);
-internal sealed record HistoryTodayQuota(string Provider, double Percent);
+internal sealed record HistoryTodayQuota(string Provider, double Percent, string? Group = null, string? Name = null);
 internal sealed record HistoryToday(HistoryUsage Usage, HistoryTodayQuota[] Quota);
 internal sealed record HistoryOverviewReply(string Tag)
 {

@@ -306,9 +306,28 @@ internal static class HistoryChecks
         static double Hue(Color c) => System.Drawing.Color.FromArgb(c.R, c.G, c.B).GetHue() / 360;
         Check(Math.Abs(Hue(newest.Color) - Hue(older.Color)) < .02 && newest.Color.R - older.Color.R > 25.5 &&
             Math.Abs(Hue(newest.Color) - Hue(sonnet.Color)) > .1 && older.IsFrozen && older.Color.A == 255, "model family and age");
+        HistoryModelChoice[] order = [.. Enumerable.Range(0, 6).Select(i => new HistoryModelChoice("antigravity", "model-" + i))];
+        var mixed = new HistoryModelColors([order[0], new("claude", "claude-opus-5-5"), .. order[1..]], ["antigravity"]);
+        var inks = order.Select(c => mixed.Color(c.Provider, c.Model)(palette).Color).ToArray();
+        Check(inks.Distinct().Count() == 6 && inks[0] == palette.Service("antigravity").Color && Math.Abs(Hue(inks[5]) - Hue(inks[0])) < .02 &&
+            mixed.Color("claude", "claude-opus-5-5")(palette).Color == palette.Service("claude").Color, "a hue for each vendor's model");
+        var names = new HistoryQuotaReply([], 0)
+        {
+            Providers = new Dictionary<string, string> { ["antigravity"] = "Antigravity", ["codex"] = "Codex" },
+            QuotaGroups = new Dictionary<string, HistoryQuotaGroup[]> { ["antigravity"] = [new("gemini", "Gemini"), new("3p", "Claude and GPT")] }
+        };
+        Check(names.MeterName(new("codex")) == "Codex" && names.MeterName(new("antigravity", "3p")) == "Antigravity · Claude and GPT" &&
+            HistoryPalette.Quota(names, new("antigravity", "gemini"))(palette).Color == palette.Service("antigravity").Color &&
+            HistoryPalette.Quota(names, new("antigravity", "3p"))(palette).Color == palette.Cool[1].Color, "quota groups");
+        HistoryQuotaSeries Series(string provider, double? total, string? group = null) => new(provider, total, null, null, [], [], [], false, group);
+        HistoryQuotaSeries[] quotas = [Series("codex", 8), Series("antigravity", 3, "gemini"), Series("antigravity", 5, "3p")];
+        Check(HistoryQuotaSeries.Summary(quotas).Select(q => q.Total).SequenceEqual([8, 5]) && HistoryQuotaSeries.Summary(quotas[1..]).Length == 2 &&
+            new HistoryShare(2, 100, 0, "gemini", [new(3, 100, 0, "3p")]).Shown == 3 && new HistoryShare(2, 100, 50).Shown == null, "one number for a service with several quotas");
+        Check(HistoryScale.Decimals([0, .05, .1]) == 2 && HistoryScale.Decimals([0, .005, .01]) == 3, "small amounts of money");
         foreach (string accent in AccentPalette.Choices)
         {
             var p = new HistoryPalette(owner, accent);
+            Check(p.Quota("antigravity", 1).IsFrozen && mixed.Color("antigravity", "model-3")(p).IsFrozen, "frozen quota ink");
             Check(p.Service("future").IsFrozen && models.Color("claude", "claude-sonnet-5-5")(p).IsFrozen, "frozen service ink");
         }
     }

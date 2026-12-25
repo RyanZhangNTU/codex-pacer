@@ -50,6 +50,7 @@ The Composition bridge (`windows/Native/CompositionBackdrop`) builds with the Vi
 - `--demo-subagents` (with `--demo`) gives the Codex task three subagents, as on the Mac, to check the dots and the lines under the task.
 - `--demo --reference-fixture --activation-qa <unique-guid>` isolates a run from an existing instance. Close only the instance you started.
 - `--demo-preferences <absolute path>` (with `--reference-fixture` and a preview capture or an `--activation-qa` scope) keeps a synthetic preference file across demo launches; the production path is refused.
+- `--history-fixture <absolute folder>` (with `--demo --reference-fixture`) gives the demo a task history of its own, so Overview, Tasks, Stats and Quota have records. The folder’s layout is in [Windows engine development](windows-engine.md#history-queries).
 - `--welcome` and `--whats-new` force those windows; demo runs never record them as seen. Demo never posts system notifications or touches production storage.
 
 ## Engine requests
@@ -74,13 +75,23 @@ Settings is the main window, as on the Mac. Windows-specific points:
 - The page and sidebar each show a 36-DIP fade while more than 1 DIP of content remains below the viewport. The sidebar fade ends above the footer. When Settings opens, each scrollbar appears for one second if its content overflows. Opening another page or Layout tab repeats the cue on the page only. Scrolling restarts the one-second delay. The outer 16 DIPs provide room to grab the wider thumb. Windows’ **Always show scrollbars** keeps it wide, and turning animations off makes fades instant.
 - The Remote page also lists WSL. Every collapsed-bar size is offered, since there is no camera housing to match.
 - Multicolor follows the Windows accent color; synthetic previews and checks keep the classic blue. The theme applies to the main and guide windows only.
-- The open page is saved in `settingsPane`. An unknown value opens Overview. The old IDs `collapseExpand`, `showExpand` and `appearance.position` open Position & Expand (`position`). `reminders` opens Alerts & Notifications (`notifications`), `connections` opens Remote, and `whatsNew` or `help` opens that tab of Help & Updates.
+- The open page is saved in `settingsPane`. An unknown value opens Overview. The old ID `history` opens Tasks. The old IDs `collapseExpand`, `showExpand` and `appearance.position` open Position & Expand (`position`). `reminders` opens Alerts & Notifications (`notifications`), `connections` opens Remote, and `whatsNew` or `help` opens that tab of Help & Updates.
 - Layout remembers its editor in `settingsLayoutTab`. The old `collapsed`, `collapsedBar` and `expandedPanel` page IDs open the corresponding tab.
 - Alerts & Notifications opens with pop-up alerts, task alert sound, system notifications and ended-task retention in one card. The first visible warning card (quota, DeepSeek or low credits) carries the two column labels.
 - Search matches page and editor titles, setting labels and the shared `main.search.*` words. Return opens the first match; Escape clears the query before it closes the window.
 - The update banner remembers a closed version in `PacerUpdateBannerDismissed`, in the updater's state file.
 
 Opaque WPF windows (Settings, sign-in windows, dialogs and non-layered popups) use `RenderMode.SoftwareOnly`, because hardware rendering showed an empty client area on a machine with several physical and virtual display adapters. The layered island keeps hardware rendering. This costs CPU only for mostly static windows; measure before extending it to animated surfaces.
+
+### Overview, Tasks, Stats and Quota
+
+[History analytics](development.md#history-analytics) describes what these pages show and how their numbers are worked out. The engine computes every value and Windows draws them.
+
+- Each page is a `HistoryPage` with a slot that names its query. It reads when it opens, when the window becomes active again after another app, and after its sources change: a module, a data folder, an account or Hide Project Names. A new read cancels the one before it. Leaving the page cancels its reads and sends `historyLeave`.
+- A page polls only while `Live`: the window is visible, not minimized and not covered. `HistoryClient` sends the queries and applies one deadline to each kind.
+- A task opens over the list, which keeps its filters and scroll position. Esc and the mouse’s back button return to it.
+- `HistoryFormat` writes numbers and dates with the patterns of the engine’s `historyFormats`, so both hosts read the same. `HistoryPalette` has the colors. Quotas are keyed by service and group (`HistoryMeter`), and pages take the services from the reply instead of naming any.
+- `./scripts/windows/test-presentation.ps1 -Group history` checks the pages against the engine’s example replies in `windows/Tests/Fixtures/History`. Group `historyGallery` only saves pictures of the charts and pages in both themes.
 
 ### Module Library
 

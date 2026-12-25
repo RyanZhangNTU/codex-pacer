@@ -157,6 +157,7 @@ struct EngineHistoryRequest: Decodable, Sendable {
         query.source = source?.selection
         if case .hour(let hour) = slot { query.slot = hour }
         query.text = text ?? ""
+        query.localName = L10n.text("windows.history.onDevice")
         if hidden {
             if case .machine = query.source { query.source = nil }
         } else {

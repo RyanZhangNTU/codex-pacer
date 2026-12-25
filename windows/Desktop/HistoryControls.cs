@@ -12,7 +12,8 @@ using static CodexPacer.Windows.HistoryPalette;
 namespace CodexPacer.Windows;
 
 internal sealed record HistoryNumber(string Name, string Value, string? Note = null, bool Faint = false);
-internal sealed record HistoryLegendEntry(string Name, HistoryInk Color, string? Value);
+/// <summary>Spoken is the entry's name without the one before it, for a screen reader.</summary>
+internal sealed record HistoryLegendEntry(string Name, HistoryInk Color, string? Value, string? Spoken = null);
 internal enum HistoryMark { Dot, Square, Bar, Outline, Hatch, Dash }
 
 internal sealed class HistoryDecoration(Action<DrawingContext, HistoryPalette, Rect> paint) : HistorySurface
@@ -171,7 +172,11 @@ internal sealed class HistoryControls(HistoryFormat format)
     {
         var grid = new HistoryLegendGrid(minimum);
         foreach (var e in entries)
-            grid.Children.Add(Row(6, 1, Mark(e.Color, HistoryMark.Square), Note(e.Name), Text(e.Value ?? "—", 11.5, e.Value == null, FontWeights.Medium)));
+        {
+            var name = Note(e.Name);
+            if (e.Spoken != null) AutomationProperties.SetName(name, e.Spoken);
+            grid.Children.Add(Row(6, 1, Mark(e.Color, HistoryMark.Square), name, Text(e.Value ?? "—", 11.5, e.Value == null, FontWeights.Medium)));
+        }
         return grid;
     }
     internal static FrameworkElement Readout(string title, string? value = null, string? note = null, bool dashed = false)

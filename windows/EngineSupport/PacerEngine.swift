@@ -391,7 +391,9 @@ actor EngineRuntime {
     private var localQuotaSources: [AgentProvider: UUID] = [:]
     private var localQuotaOwners: [AgentProvider: UUID] = [:]
     private var localQuotaCoordinators: [AgentProvider: any LocalHarnessQuotaCoordinator] = [:]
-    private var localQuota: [AgentProvider: LocalHarnessQuotaState] = [:]
+    private var localQuota: [AgentProvider: LocalHarnessQuotaState] = [:] {
+        didSet { for provider in Set(oldValue.keys).union(localQuota.keys) { history?.cycles[provider] = localQuota[provider]?.history } }
+    }
     private var localQuotaHistory: [AgentProvider: EngineQuotaHistory] = [:]
     /// The last reading of a local app that stopped serving its quota, such as
     /// Antigravity after its window closed. It stays on screen and ages into
@@ -660,11 +662,13 @@ actor EngineRuntime {
          demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false) {
         self.antigravityHost = antigravityHost; self.antigravityCLIHome = antigravityCLIHome
         self.localQuotaDirectory = localQuotaDirectory
+        let recorded = HarnessRegistry.legacyIDs + localHarnessDefinitions.filter { $0.platforms.contains(.windows) }.map(\.descriptor.id)
         if demo, let historyFixture {
-            history = EngineHistory(storage: historyStorage ?? WindowsHistoryStorage(fixture: historyFixture), now: now,
-                                    delay: historyReadBackDelay, fixture: historyFixture)
+            history = EngineHistory(storage: historyStorage ?? WindowsHistoryStorage(fixture: historyFixture), services: recorded,
+                                    antigravityCLI: nil, now: now, delay: historyReadBackDelay, fixture: historyFixture)
         } else if !demo, let historyStorage {
-            history = EngineHistory(storage: historyStorage, now: now, delay: historyReadBackDelay)
+            history = EngineHistory(storage: historyStorage, services: recorded, antigravityCLI: antigravityCLIHome,
+                                    now: now, delay: historyReadBackDelay)
         }
         self.demo = demo; self.now = now; self.output = output; self.quotaServices = quotaServices; self.desktopServices = desktopServices
         self.allowsStorageRecovery = allowsStorageRecovery; self.demoSubagents = demo && demoSubagents
@@ -1749,6 +1753,8 @@ actor EngineRuntime {
             }
             guard active, lifecycle.version(provider) == context else { return }
         }
+        await monitor.record(in: history?.source(provider), remote: history?.remoteHistory())
+        guard active, lifecycle.version(provider) == context else { return }
         await monitor.start(home: home, policy: expanded ? .expanded : .collapsed) { [weak self] snapshot in
             await self?.receiveHarness(provider, snapshot: snapshot, version: context)
         }
@@ -1824,6 +1830,10 @@ actor EngineRuntime {
             else { retainedLocalQuota[provider] = nil }
         }
         localQuota[provider] = shown
+        // An account that can't be read keeps its last reading.
+        if retainedLocalQuota[provider] == nil, !state.refreshing, state.error == nil || state.snapshot == nil {
+            history?.source(provider)?.quota(state.snapshot)
+        }
         localQuotaHistory[provider, default: .init()].receive(snapshot: shown.snapshot, history: shown.history, warning: shown.warning)
         if projectionReady { publish(notices: notices) }
     }

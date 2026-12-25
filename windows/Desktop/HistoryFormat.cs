@@ -49,7 +49,7 @@ internal sealed class HistoryLabels(UiText catalog)
         return names.Length switch
         {
             0 => "", 1 => names[0], 2 => Text("importTwo", names[0], names[1]),
-            _ => Text("importThree", string.Join(catalog.Language == "zh-Hans" ? "、" : ", ", names[..^2]), names[^2], names[^1])
+            _ => Text("importThree", names[..^2].Aggregate((a, b) => Text("importMore", a, b)), names[^2], names[^1])
         };
     }
 }
@@ -226,6 +226,10 @@ internal static class HistoryScale
         }
         return [0, high / 2, high];
     }
+
+    /// <summary>The decimals that tell an axis's amounts of money apart.</summary>
+    internal static int Decimals(double[] ticks) =>
+        ticks.All(t => Math.Abs(Math.Round(t * 100) - t * 100) < 1e-6) ? 2 : 3;
 
     internal static double Top(double maximum, double minimumStep = 1)
     {

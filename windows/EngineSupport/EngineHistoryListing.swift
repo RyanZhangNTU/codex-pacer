@@ -145,6 +145,8 @@ struct EngineHistoryListing: Encodable {
     struct Today: Encodable {
         struct Reading: Encodable {
             let provider: AgentProvider
+            let group: String?
+            let name: String
             let percent: Double
         }
         let usage: HistoryUsage
@@ -152,7 +154,9 @@ struct EngineHistoryListing: Encodable {
 
         init(_ day: HistoryToday) {
             usage = day.usage
-            quota = day.quota.keys.sorted(by: HarnessRegistry.orderedBefore).map { Reading(provider: $0, percent: day.quota[$0] ?? 0) }
+            quota = day.quota.sorted { HistoryQuotaMeter.orderedBefore($0.key, $1.key) }.map {
+                Reading(provider: $0.key.provider, group: $0.key.group, name: $0.key.name, percent: $0.value)
+            }
         }
     }
 

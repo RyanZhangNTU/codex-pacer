@@ -41,8 +41,15 @@ private struct Names: Encodable {
     struct Machine: Encodable {
         let transport, name: String
     }
+    struct Group: Encodable {
+        let id, name: String
+    }
     var machines: [String: Machine] = [:]
     var providers: [String: String] = [:]
+    /// The quotas of a service that has several, in their order.
+    var quotaGroups: [String: [Group]] = [:]
+    /// Services whose models come from several vendors.
+    var mixedVendors: [String] = []
     var models: [String: String] = [:]
 
     init(_ providers: [AgentProvider], _ transports: [String: HistoryTransport] = [:], _ names: HistoryMachineNames = .init()) {
@@ -53,7 +60,10 @@ private struct Names: Encodable {
     }
 
     mutating func add(_ provider: AgentProvider, _ model: String? = nil) {
-        providers[provider.rawValue] = provider.displayName
+        if providers.updateValue(provider.displayName, forKey: provider.rawValue) == nil {
+            if let groups = provider.quotaGroups { quotaGroups[provider.rawValue] = groups.ids.map { Group(id: $0, name: groups.name($0)) } }
+            if provider.mixesVendors { mixedVendors.append(provider.rawValue) }
+        }
         if let model, !model.isEmpty {
             let key = provider.rawValue + "/" + model
             if models[key] == nil { models[key] = ModelDisplay.name(model, provider: provider) }
