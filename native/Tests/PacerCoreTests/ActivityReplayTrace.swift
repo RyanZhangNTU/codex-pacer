@@ -89,6 +89,15 @@ struct ActivityReplayTrace {
         SHA256.hash(data: Data(encode(value).utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Stored fields added after the capture. While unset they stay out of
+    /// the digest, so the captured publications still apply; a value changes it.
+    private static let addedSinceCapture: Set<String> = ["historyRoute"]
+    private static func unsetSinceCapture(_ child: Mirror.Child) -> Bool {
+        guard let label = child.label, addedSinceCapture.contains(label) else { return false }
+        let mirror = Mirror(reflecting: child.value)
+        return mirror.displayStyle == .optional && mirror.children.isEmpty
+    }
+
     private static func encode(_ value: Any) -> String {
         let mirror = Mirror(reflecting: value)
         if mirror.displayStyle != .optional {
@@ -101,7 +110,7 @@ struct ActivityReplayTrace {
             }
         }
         if mirror.children.isEmpty { return String(describing: value) }
-        var children = mirror.children.map { ($0.label ?? "") + "=" + encode($0.value) }
+        var children = mirror.children.filter { !unsetSinceCapture($0) }.map { ($0.label ?? "") + "=" + encode($0.value) }
         // Only unordered containers may be sorted. Every array, including
         // arrays produced by dictionary traversal, retains its original order.
         if mirror.displayStyle == .dictionary || mirror.displayStyle == .set { children.sort() }

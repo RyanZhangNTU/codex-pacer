@@ -6,7 +6,7 @@ struct ClaudeTranscriptFields {
     let values: [String: JSONFieldView]
     let timestamp: Date?
     init?(_ bytes: Data) {
-        guard let document = try? JSONFieldView.document(bytes, maximumBytes: ClaudeActivityRecord.maximumBytes),
+        guard let document = try? JSONFieldView.document(bytes, maximumBytes: ClaudeActivityReader.maximumLiveBacklog),
               let values = try? document.fields(["type", "subtype", "timestamp", "sessionId", "uuid", "parentUuid", "promptId", "cwd", "agentId", "isMeta", "isSynthetic", "message", "toolUseResult", "durationMs", "sessionTitle", "customTitle", "is_error", "stop_reason", "preventedContinuation", "requestId", "serverClassifierRequest", "origin", "promptSource", "turnOrigin", "hookErrors", "hookAdditionalContext", "entrypoint", "mcpMeta", "effort", "perTurnEffort", "attachment", "toolUseID", "isApiErrorMessage", "isSidechain", "compactMetadata"]) else { return nil }
         self.values = values
         timestamp = values["timestamp"]?.string(limit: 80).flatMap(ClaudeActivityRecord.date)
@@ -24,9 +24,31 @@ enum ClaudeActivityRecord {
               value.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]*\z"#, options: .regularExpression) != nil else { return nil }
         return UUID(uuidString: value)?.uuidString.lowercased() ?? value
     }
+    /// Moves a host's frame to this Mac's clock. Its times are `at` and every `…At`.
+    static func shift(_ frame: inout [String: Any], by seconds: TimeInterval) {
+        func move(_ row: inout [String: Any]) {
+            for (key, value) in row where key == "at" || key.hasSuffix("At") {
+                if let time = value as? Double { row[key] = time + seconds }
+            }
+        }
+        move(&frame)
+        guard var rows = frame["records"] as? [[String: Any]] else { return }
+        for n in rows.indices { move(&rows[n]) }
+        frame["records"] = rows
+    }
+    /// `<session>/subagents` for its transcripts, also from a Workflow run's
+    /// `<session>/subagents/workflows/<run>`.
+    static func subagentFolder(_ folder: URL) -> URL? {
+        if folder.lastPathComponent == "subagents" { return folder }
+        let runs = folder.deletingLastPathComponent()
+        guard runs.lastPathComponent == "workflows", runs.deletingLastPathComponent().lastPathComponent == "subagents" else { return nil }
+        return runs.deletingLastPathComponent()
+    }
     static func encode(_ value: [String: Any]) -> Data? { try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) }
     /// Tools whose typed result can name the sub-agent they ran.
     static let agentTools: Set<String> = ["Agent", "Skill", "SendMessage"]
+    /// Calls with which a subagent hands its result back, the second in a Workflow.
+    static let handbackTools: Set<String> = ["SubagentHandback", "StructuredOutput"]
     /// A forked Skill such as `/code-review` runs in a sub-agent and reports
     /// `forked` (Claude Code 2.1.309). `background` marks a launch whose outcome
     /// arrives later as a task notification; otherwise the fork has ended.
@@ -68,7 +90,8 @@ enum ClaudeActivityRecord {
     private static func contextTokens(_ usage: [String: JSONFieldView]) -> Int? {
         guard usage["input_tokens"] != nil, usage["output_tokens"] != nil else { return nil }
         var total = 0
-        for field in usage.values {
+        for key in usageKeys {
+            guard let field = usage[key] else { continue }
             guard let n = field.integer(), n >= 0, n <= Int.max - total else { return nil }
             total += n
         }
@@ -88,18 +111,28 @@ enum ClaudeActivityRecord {
     /// - Parameter stopHookFailuresOnly: every error in this record's stop summary
     ///   is a Stop hook that failed without blocking, so the turn still ended.
     static func transcript(_ parsed: ClaudeTranscriptFields, sessionID: String, parentID: String? = nil, promptID: String? = nil,
-                           stopHookFailuresOnly: Bool = false) -> [Data] {
+                           stopHookFailuresOnly: Bool = false, history: Bool = false) -> [Data] {
+        transcriptRows(parsed, sessionID: sessionID, parentID: parentID, promptID: promptID,
+                       stopHookFailuresOnly: stopHookFailuresOnly, history: history).compactMap(encode)
+    }
+    static func matchesSession(_ parsed: ClaudeTranscriptFields, sessionID: String, parentID: String?) -> Bool {
+        let fields = parsed.values
+        guard identifier(fields["sessionId"]?.string() ?? sessionID) == (parentID ?? sessionID) else { return false }
+        // Subagent files share the parent's sessionId, but have their own agent ID.
+        guard parentID != nil, let agent = fields["agentId"] else { return true }
+        guard let id = identifier(agent.string()) else { return false }
+        return id == sessionID || id == "agent-" + sessionID
+    }
+
+    static func transcriptRows(_ parsed: ClaudeTranscriptFields, sessionID: String, parentID: String? = nil,
+                               promptID: String? = nil, stopHookFailuresOnly: Bool = false,
+                               history: Bool) -> [[String: Any]] {
         let fields = parsed.values
         guard let kind = fields["type"]?.string(),
-              let session = identifier(fields["sessionId"]?.string() ?? sessionID), session == (parentID ?? sessionID) else { return [] }
-        // Subagent files have the parent's sessionId. Their own opaque ID comes
-        // from the validated file name and never from a user's prompt.
-        let fileAgent = parentID == nil ? nil : identifier(fields["agentId"]?.string())
-        guard parentID == nil || fields["agentId"] == nil || fileAgent != nil else { return [] }
-        guard fileAgent == nil || fileAgent == sessionID || fileAgent == "agent-" + sessionID else { return [] }
-        let thread = parentID == nil ? session : sessionID
+              matchesSession(parsed, sessionID: sessionID, parentID: parentID) else { return [] }
+        let thread = sessionID
         if kind == "custom-title", let title = fields["customTitle"]?.string(limit: 240) {
-            return [encode(["origin": "transcript", "sessionId": thread, "at": Date().timeIntervalSince1970, "kind": "metadata", "title": title])].compactMap { $0 }
+            return [["origin": "transcript", "sessionId": thread, "at": Date().timeIntervalSince1970, "kind": "metadata", "title": title]]
         }
         guard let at = parsed.timestamp else { return [] }
         guard fields["serverClassifierRequest"]?.boolean() != true else { return [] }
@@ -117,10 +150,10 @@ enum ClaudeActivityRecord {
             metadata["model"] = model
             if let effort = fields["perTurnEffort"]?.string(limit: 32) ?? fields["effort"]?.string(limit: 32) { metadata["effort"] = effort }
         }
-        let usage = message["usage"].flatMap { try? $0.fields(usageKeys) }
+        let usage = message["usage"].flatMap { try? $0.fields(history ? usageKeys.union(["cache_creation", "speed"]) : usageKeys) }
         // Copied conversation history can appear in a child's file. Only the
         // matching agent's own records can measure that child's window.
-        let ownsContext = parentID == nil ? fields["isSidechain"]?.boolean() != true : fileAgent != nil
+        let ownsContext = parentID == nil ? fields["isSidechain"]?.boolean() != true : fields["agentId"] != nil
         if ownsContext {
             if kind == "assistant", metadata["model"] != nil, let usage,
                let used = contextTokens(usage) { metadata["contextUsed"] = used }
@@ -130,6 +163,7 @@ enum ClaudeActivityRecord {
                 let counts = try? fields["compactMetadata"]?.fields(["postTokens", "preTokens", "trigger", "precomputed"])
                 if let used = counts?["postTokens"]?.integer(), used >= 0 { boundary["contextUsed"] = used }
                 if let used = counts?["preTokens"]?.integer(), used >= 0 { boundary["preTokens"] = used }
+                if history, let trigger = counts?["trigger"]?.string(limit: 16), HistoryTrigger(trigger) != .unknown { boundary["trigger"] = trigger }
                 // A precomputed summary is installed later, so only a live auto
                 // compaction's count shows where Claude compacts.
                 if counts?["trigger"]?.matchesStringLiteral("auto") == true, counts?["precomputed"]?.boolean() != true {
@@ -161,7 +195,7 @@ enum ClaudeActivityRecord {
             if let raw = text?.string(limit: 65_537), let notification = ClaudeAgentNotification(raw) {
                 var value = base; value["kind"] = "agentNotification"; value["agentId"] = notification.agentID
                 value["itemId"] = notification.itemID; value["agentStatus"] = notification.status
-                return [encode(value)].compactMap { $0 }
+                return [value]
             }
             return []
         }
@@ -181,7 +215,7 @@ enum ClaudeActivityRecord {
             guard let raw = attachment["prompt"]?.string(limit: 65_537), let notification = ClaudeAgentNotification(raw) else { return [] }
             var value = base; value["kind"] = "agentNotification"; value["agentId"] = notification.agentID
             value["itemId"] = notification.itemID; value["agentStatus"] = notification.status
-            return [encode(value)].compactMap { $0 }
+            return [value]
         }
         if kind == "user", !humanOrigin, !legacyHuman, !sdkPrompt { return [] }
         // Verified in the bundled Claude Code 2.1.293 schema and a controlled
@@ -194,17 +228,26 @@ enum ClaudeActivityRecord {
            (marker["text"]?.matchesStringLiteral("[Request interrupted by user]") == true ||
             marker["text"]?.matchesStringLiteral("[Request interrupted by user for tool use]") == true) {
             var value = base; value["kind"] = "interrupt"; value["promptId"] = prompt; value["engineInterrupt"] = true
-            result.append(value); return result.compactMap(encode)
+            result.append(value); return result
         }
-        var toolStarts: [(String, String)] = [], toolEnds: [String] = [], modelKinds: Set<String> = []
+        var toolStarts: [(String, String)] = [], toolEnds: [String] = [], failedTools: Set<String> = [], modelKinds: Set<String> = []
         // A self-reported estimate (`⟦62%⟧`) opens a reply. Only the first few
         // bytes of the text are decoded and only the number leaves this scope.
+        var backgroundTools: Set<String> = []
         var progress: Int?
         if let content, content.isArray, let values = try? content.elements(maximumCount: 128) {
             for item in values {
-                guard let f = try? item.fields(["type", "id", "tool_use_id", "name", "text"]), let type = f["type"]?.string() else { continue }
-                if type == "tool_use", let id = identifier(f["id"]?.string()) { toolStarts.append((id, f["name"]?.string() ?? "")) }
-                else if type == "tool_result", let id = identifier(f["tool_use_id"]?.string()) { toolEnds.append(id) }
+                guard let f = try? item.fields(["type", "id", "tool_use_id", "name", "text", "input", "is_error"]), let type = f["type"]?.string() else { continue }
+                if type == "tool_use", let id = identifier(f["id"]?.string()) {
+                    toolStarts.append((id, f["name"]?.string() ?? ""))
+                    if history, (try? f["input"]?.fields(["run_in_background"])["run_in_background"]?.boolean()) == true {
+                        backgroundTools.insert(id)
+                    }
+                }
+                else if type == "tool_result", let id = identifier(f["tool_use_id"]?.string()) {
+                    toolEnds.append(id)
+                    if parentID != nil, f["is_error"]?.boolean() == true { failedTools.insert(id) }
+                }
                 else if ["thinking", "text"].contains(type) {
                     modelKinds.insert(type)
                     if type == "text", kind == "assistant", ownsContext, progress == nil,
@@ -221,7 +264,11 @@ enum ClaudeActivityRecord {
             if sdkPrompt { value["sdkPrompt"] = true }
             result.append(value)
         }
-        for id in toolEnds { var value = base; value["kind"] = "toolEnd"; value["itemId"] = id; result.append(value) }
+        for id in toolEnds {
+            var value = base; value["kind"] = "toolEnd"; value["itemId"] = id
+            if failedTools.contains(id) { value["failed"] = true }
+            result.append(value)
+        }
         if kind == "user", toolEnds.count == 1,
            let response = fields["toolUseResult"].flatMap({ try? $0.fields(["status", "agentId", "background", "success", "revivedAgentId", "resumedAgentId"]) }),
            let launch = agentLaunch(response), launch.agent != thread {
@@ -247,6 +294,17 @@ enum ClaudeActivityRecord {
                 value["messageId"] = messageID; value["outputTokens"] = output; value["toolIds"] = toolStarts.map { $0.0 }
                 // Claude Code knows a response's stop reason only after it ends.
                 if let stop = message["stop_reason"]?.string(limit: 64) ?? fields["stop_reason"]?.string(limit: 64), !stop.isEmpty { value["terminal"] = true }
+                if history, ownsContext, let model = HistoryMetadata.identifier(metadata["model"] as? String), let usage,
+                   let input = usage["input_tokens"]?.integer(), input >= 0 {
+                    value["historyModel"] = model
+                    value["input"] = input
+                    value["read"] = usage["cache_read_input_tokens"]?.integer() ?? 0
+                    value["write"] = usage["cache_creation_input_tokens"]?.integer() ?? 0
+                    let creation = try? usage["cache_creation"]?.fields(["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"])
+                    value["write5m"] = creation?["ephemeral_5m_input_tokens"]?.integer()
+                    value["write1h"] = creation?["ephemeral_1h_input_tokens"]?.integer()
+                    if let speed = usage["speed"]?.string(limit: 12), ["fast","standard"].contains(speed) { value["speed"] = speed }
+                }
                 result.append(value)
             }
             for type in modelKinds.sorted() {
@@ -256,9 +314,13 @@ enum ClaudeActivityRecord {
             }
             for (id, name) in toolStarts {
                 var value = base; value["kind"] = "toolStart"; value["itemId"] = id
-                // Closed enum only: tool names/arguments never leave the host.
+                if history, ownsContext, metadata["model"] != nil {
+                    value["historyTool"] = HistoryMetadata.identifier(name)
+                    value["isBackground"] = backgroundTools.contains(id)
+                }
                 value["attention"] = name == "AskUserQuestion" ? "input" : name == "ExitPlanMode" ? "approval" : "none"
                 if agentTools.contains(name) { value["agentTool"] = true }
+                if parentID != nil, handbackTools.contains(name) { value["handback"] = true }
                 result.append(value)
             }
             if ["end_turn", "stop_sequence", "refusal"].contains(message["stop_reason"]?.string() ?? fields["stop_reason"]?.string() ?? "") {
@@ -286,7 +348,7 @@ enum ClaudeActivityRecord {
         } else if kind == "attachment", stopHookError(parsed)?.blocked == true {
             var value = base; value["kind"] = "stopUnconfirmed"; result.append(value)
         }
-        return result.compactMap(encode)
+        return result
     }
 }
 
@@ -302,6 +364,8 @@ private final class ClaudeActivityDateParser: @unchecked Sendable {
 
 /// Local and SSH collectors deliver the same allowlisted envelope here.
 struct ClaudeActivityState: Sendable {
+    var history: HistoryBatch?
+    var historySince: Int?
     let sourceID: String?
     let sourceName: String?
     // The monitor projects these three collections in their original
@@ -311,6 +375,10 @@ struct ClaudeActivityState: Sendable {
     private var hooks: Set<String> = []
     private var historicalRunning: Set<String> = []
     private var unconfirmedBaseline: [String: Date] = [:]
+    /// Turns that History marked with a gap for skipped bytes while their hooks still follow them.
+    private var skippedTurns: [String: (turn: String, at: Date)] = [:]
+    /// Turns that a replay has begun, nil while this state follows live records.
+    private var replayedTurns: Set<String>?
     private var requests: [String: PendingAttentionRequest] = [:] { didSet { projectionRevision &+= 1 } }
     private var metrics: [String: SessionPerformanceUpdate] = [:] { didSet { projectionRevision &+= 1 } }
     private var observedMeters: [String: ClaudeObservedRequestMeter] = [:]
@@ -355,8 +423,16 @@ struct ClaudeActivityState: Sendable {
     private struct ModelStop: Sendable { let turn: String; let at: Double; let failed: Bool }
     private var modelStops: [String: ModelStop] = [:]
     private struct PendingSubagentStop: Sendable { let turn: String; let at: Double; let thread: String; let parent: String }
-    /// Subagents whose SubagentStop arrived and that have written nothing since.
+    /// Subagents that stopped or handed their result back and have begun
+    /// nothing since.
     private var pendingSubagentStops: [String: PendingSubagentStop] = [:]
+    /// What shows a subagent working on. A tool's end does not: the hook of a
+    /// run's last tool can be stamped just after its SubagentStop.
+    private static let subagentWork: Set<String> = ["thinking", "response", "responseDelta", "toolStart", "approval", "input"]
+    /// When each subagent last began something.
+    private var subagentWorkedAt: [String: Double] = [:]
+    /// Each subagent's open call that hands its result back.
+    private var openHandbacks: [String: String] = [:]
     /// How long a stopped subagent must stay quiet before its stop counts: a
     /// later evidence can still show that a blocking hook continued the run.
     static let subagentStopQuiet: TimeInterval = 10
@@ -395,6 +471,53 @@ struct ClaudeActivityState: Sendable {
     }
     var knownStartedSessionIDs: Set<String> { excludedSessions.union(sessions.values.filter { $0.turnID != nil }.compactMap(\.threadID)) }
     var excludedActivityIDs: Set<String> { Set(excludedSessions.map { AgentProvider.claude.activityID(sessionID: $0, sourceHostID: nil) }) }
+
+    mutating func beginRemoteHistory(since: Int, resume: Bool = false) {
+        historySince = since
+        history = HistoryBatch()
+        guard resume else { return }
+        // A settings change or Clear can attach mid-turn without another
+        // transcript read. An unfinished baseline still waits for its drain.
+        for (key, value) in sessions where !historicalRunning.contains(key) {
+            history?.attach(value, since: since)
+        }
+    }
+
+    private func ownsHistoryFact(_ record: [String: Any], for value: SessionActivity) -> Bool {
+        guard sourceID != nil else { return true }
+        guard record["promptId"] as? String == value.turnID, value.turnID != nil,
+              record["unownedTurn"] as? Bool != true, record["isSidechain"] as? Bool != true || value.parentThreadID != nil,
+              record["sessionId"] as? String == value.threadID,
+              record["parentId"] as? String == value.parentThreadID else { return false }
+        if record["origin"] as? String == "hook" { return record["agentId"] == nil }
+        if value.parentThreadID != nil { return record["agentId"] as? String == value.threadID }
+        return record["agentId"] == nil && record["parentId"] == nil
+    }
+
+    private static func historyFlag(_ raw: Any?) -> Bool? {
+        guard let number = raw as? NSNumber, String(cString: number.objCType) == "c" else { return nil }
+        return number.boolValue
+    }
+
+    private static func historyUsage(_ row: [String: Any], id: String, at: Int, capacity: Int?) -> HistoryRequest? {
+        guard let model = HistoryMetadata.identifier(row["historyModel"] as? String),
+              let input = TaskContextLevel.count(row["input"]), let read = TaskContextLevel.count(row["read"]),
+              let write = TaskContextLevel.count(row["write"]), let output = TaskContextLevel.count(row["outputTokens"]),
+              output > 0 else { return nil }
+        let tokens = HistoryTokens(input: input, read: read, write: write, write5m: TaskContextLevel.count(row["write5m"]),
+                                   write1h: TaskContextLevel.count(row["write1h"]), output: output)
+        guard tokens.valid, row["write5m"] == nil || tokens.write5m != nil,
+              row["write1h"] == nil || tokens.write1h != nil else { return nil }
+        let speed: HistorySpeed = row["speed"] as? String == "fast" ? .fast :
+            row["speed"] as? String == "standard" ? .standard : .unspecified
+        var request = HistoryRequest(id: id, at: at, model: model, tokens: tokens, speed: speed, context: tokens.total, capacity: capacity)
+        // Only a log that is read again says when its replies were asked for.
+        if let sent = row["sentAt"] as? Double, sent > 0, sent * 1000 < Double(at) {
+            request.setImportWindow(from: Int(sent * 1000), after: nil, through: at)
+        }
+        return request
+    }
+
     /// Applies only to default-home Desktop mirrors, not independent SSH data.
     mutating func setExcludedSessionIDs(_ ids: Set<String>) {
         guard sourceID == nil else { return }
@@ -414,6 +537,7 @@ struct ClaudeActivityState: Sendable {
             agentCompletions.removeValue(forKey: id); agentEnds.removeValue(forKey: id)
             agentLaunches.removeValue(forKey: id); previousRunStarts.removeValue(forKey: id); modelStops.removeValue(forKey: id)
             sdkTurns.removeValue(forKey: id); pendingCheckpoints.removeValue(forKey: id); pendingSubagentStops.removeValue(forKey: id)
+            subagentWorkedAt.removeValue(forKey: id); openHandbacks.removeValue(forKey: id)
         }
         rootClosures = rootClosures.filter { !excludedSessions.contains($0.key) }
         agentCompletions = agentCompletions.filter { !excludedSessions.contains($0.value.parent) }
@@ -439,22 +563,44 @@ struct ClaudeActivityState: Sendable {
         endOutlivedChildren(Array(sessions.keys), now: now, historical: true, drained: true)
         for id in historicalRunning where [.running, .waitingForInput].contains(sessions[id]?.phase ?? .unknown) {
             guard let observed = sessions[id]?.lastObserved, now.timeIntervalSince(observed) <= 900 else { sessions[id]?.markSourceUnavailable(); continue }
+            if let historySince, let value = sessions[id] { history?.attach(value, since: historySince) }
             unconfirmedBaseline[id] = observed
         }
         historicalRunning.removeAll()
+        // Only the skipped bytes are lost: unless the read found its ending, the turn runs on after them.
+        for (id, skip) in skippedTurns {
+            guard let value = sessions[id], value.turnID == skip.turn, [.running, .waitingForInput].contains(value.phase) else { continue }
+            history?.state(value, at: skip.at.addingTimeInterval(0.001))
+        }
+        skippedTurns.removeAll()
     }
-    /// A subagent's SubagentStop ends its run, at the stop, once the child has
-    /// written nothing newer for `subagentStopQuiet` seconds.
+    /// A subagent's own ending counts once it has begun nothing new for
+    /// `subagentStopQuiet` seconds. The run ends at its latest evidence.
     mutating func confirmSubagentStops(now: Date) {
         for (key, stop) in pendingSubagentStops {
-            guard let value = sessions[key], value.turnID == stop.turn, value.phase == .running || value.endedBySubagentHook else {
+            guard let value = sessions[key], value.turnID == stop.turn, Self.mayStop(value) else {
                 pendingSubagentStops.removeValue(forKey: key); continue
             }
             guard now.timeIntervalSince1970 - stop.at >= Self.subagentStopQuiet else { continue }
             pendingSubagentStops.removeValue(forKey: key)
             consumeRecord(["kind": "subagentStop", "origin": "subagentHook", "sessionId": stop.thread, "parentId": stop.parent,
-                           "promptId": stop.turn, "at": stop.at], now: now, attaching: false)
+                           "promptId": stop.turn, "at": max(stop.at, value.lastObserved?.timeIntervalSince1970 ?? 0)], now: now, attaching: false)
         }
+    }
+    /// A run whose source was lost can still turn out to have ended.
+    private static func mayStop(_ child: SessionActivity) -> Bool {
+        ![.completed, .interrupted].contains(child.phase) || child.endedBySubagentHook
+    }
+    /// Whether a record is a subagent's own ending: its SubagentStop, or the
+    /// successful result of the call that hands its work back. The second
+    /// needs no hook, so it also ends a run whose stop never reached Pacer.
+    private mutating func endsSubagent(_ record: [String: Any], kind: String, origin: String, key: String) -> Bool {
+        if origin == "hook" { return kind == "stopRequested" }
+        guard origin == "transcript", let item = ClaudeActivityRecord.identifier(record["itemId"] as? String) else { return false }
+        if kind == "toolStart", record["handback"] as? Bool == true { openHandbacks[key] = item }
+        guard kind == "toolEnd", openHandbacks[key] == item else { return false }
+        openHandbacks.removeValue(forKey: key)
+        return record["failed"] as? Bool != true
     }
     mutating func expireUnconfirmedBaseline(now: Date = Date()) {
         confirmSubagentStops(now: now)
@@ -463,6 +609,7 @@ struct ClaudeActivityState: Sendable {
                 unconfirmedBaseline.removeValue(forKey: id); continue
             }
             guard now.timeIntervalSince(observed) > 900 else { continue }
+            if sourceID != nil { history?.add(value, at: now, .state(.gap)) }
             sessions[id]?.markSourceUnavailable(); unconfirmedBaseline.removeValue(forKey: id)
         }
         // A live turn of a session without hooks that the model ended and that
@@ -471,6 +618,7 @@ struct ClaudeActivityState: Sendable {
         for (id, stop) in modelStops {
             guard let value = sessions[id], value.turnID == stop.turn, !hooks.contains(id) else { modelStops.removeValue(forKey: id); continue }
             guard [.running, .waitingForInput].contains(value.phase), now.timeIntervalSince1970 - stop.at > Self.quietModelStopLimit else { continue }
+            history?.add(value, at: Date(timeIntervalSince1970: stop.at), .state(.gap))
             sessions[id]?.markSourceUnavailable()
         }
         status.attachedThreads = sessions.values.filter { [.running, .waitingForInput].contains($0.phase) }.count
@@ -478,7 +626,12 @@ struct ClaudeActivityState: Sendable {
     mutating func unavailable() {
         status.connected = false; status.sourceAvailable = nil; status.watchingLogs = false
         status.attachedThreads = 0; requests.removeAll()
-        for id in Array(sessions.keys) where ![.completed, .interrupted].contains(sessions[id]!.phase) { sessions[id]?.markSourceUnavailable() }
+        for id in Array(sessions.keys) where ![.completed, .interrupted].contains(sessions[id]!.phase) {
+            if let value = sessions[id], value.phase != .unknown, let at = value.lastObserved {
+                history?.add(value, at: at, .state(.gap))
+            }
+            sessions[id]?.markSourceUnavailable()
+        }
     }
     /// A missing Claude home is a source issue, not proof of SSH failure.
     /// Parking the helper also ends its live connection evidence.
@@ -518,6 +671,49 @@ struct ClaudeActivityState: Sendable {
             if live { releasePending = true }
             if releasePending, frame["baselineFinal"] as? Bool == true { releaseCompletedRequests(now: now); releasePending = false }
         } else { consumeRecord(frame, now: now, attaching: attaching) }
+        trimSessions()
+    }
+    /// A frame of records that the host read again, in the order they happened.
+    /// Returns the time they reach: each is judged as when it was new. Their
+    /// replies carry their own times, so nothing here measures them.
+    mutating func replay(_ rows: [[String: Any]], from clock: Date, until limit: Date) -> Date {
+        var now = clock, checked = clock
+        if replayedTurns == nil { replayedTurns = [] }
+        for row in rows {
+            guard let kind = row["kind"] as? String, let seconds = row["at"] as? Double, seconds.isFinite, seconds > 0,
+                  seconds <= limit.timeIntervalSince1970 + 300, let thread = ClaudeActivityRecord.identifier(row["sessionId"] as? String) else { continue }
+            now = max(now, Date(timeIntervalSince1970: seconds))
+            if now.timeIntervalSince(checked) >= 5 { expireUnconfirmedBaseline(now: now); checked = now }
+            let key = AgentProvider.claude.activityID(sessionID: thread, sourceHostID: sourceID)
+            openTurn(row, kind: kind, key: key, now: now)
+            consumeRecord(row, now: now, attaching: false)
+        }
+        endOutlivedChildren(Array(sessions.keys), now: now, historical: false)
+        trimSessions()
+        return now
+    }
+    mutating func finishReplay(now: Date) {
+        endOutlivedChildren(Array(sessions.keys), now: now, historical: false, drained: true)
+        finalizeHistoricalBaseline(now: now)
+        expireUnconfirmedBaseline(now: now)
+    }
+    /// The beginning of a turn can lie before the part that was read again, or
+    /// in a hook file that was replaced since.
+    private mutating func openTurn(_ row: [String: Any], kind: String, key: String, now: Date) {
+        guard let prompt = ClaudeActivityRecord.identifier(row["promptId"] as? String) else { return }
+        if kind == "prompt" { replayedTurns?.insert(key + ":" + prompt) }
+        guard ["modelBlock", "toolStart", "toolEnd"].contains(kind), row["origin"] as? String == "transcript",
+              row["unownedTurn"] as? Bool != true else { return }
+        let current = sessions[key]?.turnID
+        guard current == nil || row["parentId"] == nil && current != prompt,
+              replayedTurns?.insert(key + ":" + prompt).inserted == true else { return }
+        var start = row.filter { ["sessionId", "parentId", "promptId"].contains($0.key) }
+        start["kind"] = "prompt"; start["at"] = now.timeIntervalSince1970
+        consumeRecord(start, now: now, attaching: true)
+        historicalRunning.remove(key)
+        if let value = sessions[key], value.turnID == prompt { history?.state(value, at: now) }
+    }
+    private mutating func trimSessions() {
         status.attachedThreads = sessions.values.filter { [.running, .waitingForInput].contains($0.phase) }.count
         let maximumSessions = 512
         if sessions.count > maximumSessions {
@@ -526,6 +722,7 @@ struct ClaudeActivityState: Sendable {
             for (id, _) in closed.dropFirst(max(0, maximumSessions - status.attachedThreads)) {
                 sessions.removeValue(forKey: id); hooks.remove(id); metrics.removeValue(forKey: id); historicalRunning.remove(id); observedMeters.removeValue(forKey: id); typedInterruptPrompts.removeValue(forKey: id); agentCompletions.removeValue(forKey: id); agentEnds.removeValue(forKey: id); agentLaunches.removeValue(forKey: id); previousRunStarts.removeValue(forKey: id); modelStops.removeValue(forKey: id)
                 sdkTurns.removeValue(forKey: id); pendingCheckpoints.removeValue(forKey: id); pendingSubagentStops.removeValue(forKey: id)
+                subagentWorkedAt.removeValue(forKey: id); openHandbacks.removeValue(forKey: id)
             }
         }
     }
@@ -547,6 +744,11 @@ struct ClaudeActivityState: Sendable {
            sessions[key]?.turnID == nil, kind != "subagentStart" { return }
         var value = sessions[key] ?? SessionActivity(id: thread, project: sourceName ?? "Claude Code", sourceHost: sourceName,
             sourceHostID: sourceID, phaseAwareRate: true, provider: .claude, sessionID: thread)
+        // A live append can arrive before the baseline drains. The reader's own rows (the registry, skipped bytes)
+        // say nothing about the turn, whose ending can still be in the transcript they come before.
+        if !attaching, origin != "reader", let historySince, date.historyMS >= historySince, historicalRunning.remove(key) != nil {
+            history?.attach(value, since: historySince)
+        }
         // A child's hooks, transcript and telemetry carry its parent's current
         // prompt, which moves on while a background child keeps working. Until
         // it ends, the child's records belong to the turn its SubagentStart opened,
@@ -570,6 +772,14 @@ struct ClaudeActivityState: Sendable {
             return
         }
         if kind == "discontinuity" {
+            if !attaching, value.turnID != nil {
+                history?.gaps.append(date.historyMS)
+                // A turn that already ended keeps its ending.
+                if ![.completed, .interrupted].contains(value.phase) {
+                    history?.add(value, at: date, .state(.gap))
+                    if history != nil, hooks.contains(key), let turn = value.turnID { skippedTurns[key] = (turn, date) }
+                }
+            }
             modelStops.removeValue(forKey: key); pendingCheckpoints.removeValue(forKey: key); sdkTurns.removeValue(forKey: key)
             observedMeters[key]?.markGap()
             guard !hooks.contains(key) else { return }
@@ -595,11 +805,18 @@ struct ClaudeActivityState: Sendable {
             if let turn = ClaudeActivityRecord.identifier(record["promptId"] as? String) ?? value.turnID, turn == value.turnID {
                 let kinds = (record["background"] as? [String] ?? []).map { String($0.prefix(24)) }
                 value.waitForBackground(kinds: kinds, wakeups: record["wakeups"] as? Int ?? 0, at: date); sessions[key] = value
+                if !attaching { history?.state(value, at: date) }
             }
             return
         }
         if ["preCompact", "postCompact", "compactBoundary"].contains(kind) {
             if kind == "compactBoundary", origin == "transcript" {
+                if !attaching, record["unownedTurn"] as? Bool != true, record["promptId"] as? String == value.turnID,
+                   ownsHistoryFact(record, for: value) {
+                    history?.add(value, at: date, .compact(.init(at: date.historyMS,
+                        trigger: HistoryTrigger(record["trigger"] as? String),
+                        before: TaskContextLevel.count(record["preTokens"]), after: TaskContextLevel.count(record["contextUsed"]))))
+                }
                 value.context.boundary = max(date, value.context.boundary ?? .distantPast)
                 if let used = TaskContextLevel.count(record["contextUsed"]) {
                     value.context.measureClaude(used: used, model: value.modelName, afterCompaction: true,
@@ -713,6 +930,10 @@ struct ClaudeActivityState: Sendable {
                   let durationMs = record["durationMs"] as? Double, durationMs.isFinite, durationMs >= 10, durationMs <= 3_600_000,
                   let sample = ResponsePerformance(responseID: responseID, turnID: turn, outputTokens: output,
                     startedAt: date.addingTimeInterval(-durationMs / 1000), completedAt: date, source: .requestUsage) else { return }
+            let ownsSpan = sourceID == nil || (origin == "telemetry" && record["unownedTurn"] as? Bool != true &&
+                TaskContextLevel.count(record["outputTokens"]) == output && output <= 1_000_000_000_000 &&
+                (thread == session ? record["agentId"] == nil && value.parentThreadID == nil :
+                    value.parentThreadID != nil && rootThread(thread) == session))
             if thread != session {
                 let parent = ClaudeActivityRecord.identifier(record["parentAgentId"] as? String) ?? session
                 value.applyRuntime(["method": "metadata", "threadId": thread, "parentThreadId": parent, "at": seconds])
@@ -725,6 +946,13 @@ struct ClaudeActivityState: Sendable {
                 metrics[key] = SessionPerformanceUpdate(value)
                 lastExactSample = now; status.exactRequestSpans = true
             }
+            if !attaching, ownsSpan {
+                let spanDate = Date(timeIntervalSince1970: spanStart)
+                if let exact = ResponsePerformance(responseID: responseID, turnID: turn, outputTokens: output,
+                    startedAt: spanDate, completedAt: date, source: .requestUsage) {
+                    history?.timing(exact, for: value, latency: ttft, quality: .reported)
+                }
+            }
             if observedMeters[key]?.turnID == turn { observedMeters[key]?.authoritative(responseID) }
             return
         }
@@ -736,7 +964,14 @@ struct ClaudeActivityState: Sendable {
                   let messageID = ClaudeActivityRecord.identifier(record["messageId"] as? String),
                   let output = record["outputTokens"] as? Int, let tools = record["toolIds"] as? [String], tools.count <= 128,
                   tools.allSatisfy({ ClaudeActivityRecord.identifier($0) != nil }) else { return }
-            meter.modelBlock(id: requestID, messageID: messageID, outputTokens: output, toolIDs: tools, terminal: record["terminal"] as? Bool == true, at: date)
+            var recorded = false
+            if history != nil, !attaching, origin == "transcript", ownsHistoryFact(record, for: value),
+               let usage = Self.historyUsage(record, id: requestID, at: date.historyMS, capacity: value.contextLevel?.capacityTokens) {
+                history?.add(value, at: date, .request(usage))
+                recorded = true
+            }
+            meter.modelBlock(id: requestID, messageID: messageID, outputTokens: output, toolIDs: tools,
+                             terminal: record["terminal"] as? Bool == true, at: date, historyEligible: sourceID == nil || recorded)
             observedMeters[key] = meter
             if value.phase == .completed, agentEnds[key]?.childTurn == meter.turnID, let end = value.phaseChangedAt {
                 settleAgentUsage(key, at: end)
@@ -752,25 +987,41 @@ struct ClaudeActivityState: Sendable {
         }
         if let item = ClaudeActivityRecord.identifier(record["itemId"] as? String), var meter = observedMeters[key],
            meter.turnID == value.turnID, (record["promptId"] as? String).map({ $0 == value.turnID }) ?? true {
+            if history != nil, !attaching, record["unownedTurn"] as? Bool != true, ownsHistoryFact(record, for: value) {
+                // Hooks can establish edges. Only owned transcript projections
+                // may supply a tool identifier or its background flag.
+                let hook = origin == "hook"
+                if kind == "toolStart" {
+                    let name = hook ? nil : HistoryMetadata.identifier(record["historyTool"] as? String)
+                    let background = Self.historyFlag(record["isBackground"])
+                    if sourceID == nil || hook || (origin == "transcript" && name != nil && background != nil) {
+                        let mode: HistoryToolMode = !hook && background == true ? .background : .foreground
+                        history?.add(value, at: date, .tool(.init(id: item, name: name, start: date.historyMS, mode: mode)))
+                    }
+                } else if kind == "toolEnd", sourceID == nil || hook || (origin == "transcript" && Self.historyFlag(record["historyEnd"]) == true) {
+                    history?.add(value, at: date, .tool(.init(id: item, end: date.historyMS)))
+                }
+            }
             if kind == "toolStart" { meter.toolStarted(item, at: date) }
             else if kind == "toolEnd" { meter.toolEnded(item, at: date) }
             observedMeters[key] = meter
         }
+        // A child's SubagentStop fires when it has finished its reply. Another
+        // hook can still block it, so it ends the child only once the child
+        // stays quiet (`confirmSubagentStops`). Workflow children and finished
+        // background ones otherwise read as running until the parent's typed
+        // result, a background notification or the root's idle Stop arrives.
+        // The ending can be older than the child's latest evidence: its last
+        // tool's hook may be stamped after it, and transcripts are read after
+        // the hooks. Only something begun later speaks against it.
+        if let parent = value.parentThreadID, let turn = value.turnID, endsSubagent(record, kind: kind, origin: origin, key: key),
+           seconds >= subagentWorkedAt[key] ?? 0, Self.mayStop(value), !value.endedBySubagentHook || date > (value.phaseChangedAt ?? date),
+           seconds >= pendingSubagentStops[key]?.at ?? 0 {
+            pendingSubagentStops[key] = PendingSubagentStop(turn: turn, at: seconds, thread: thread, parent: parent)
+        }
         guard date >= (value.lastObserved ?? .distantPast) else { return }
         if origin == "hook" { hooks.insert(key) }
         if kind == "stopRequested" {
-            // A child's SubagentStop fires when it has finished its reply. Another
-            // hook can still block it, so it ends the child only once the child
-            // stays quiet (`confirmSubagentStops`). Workflow children and finished
-            // background ones otherwise read as running until the parent's typed
-            // result, a background notification or the root's idle Stop arrives.
-            if origin == "hook", let parent = value.parentThreadID, let turn = value.turnID,
-               value.phase == .running || (value.endedBySubagentHook && date > (value.phaseChangedAt ?? date)) {
-                if seconds >= (pendingSubagentStops[key]?.at ?? 0) {
-                    pendingSubagentStops[key] = PendingSubagentStop(turn: turn, at: seconds, thread: thread, parent: parent)
-                }
-                return
-            }
             if origin == "transcript", record["unownedTurn"] as? Bool != true, !hooks.contains(key),
                [.running, .waitingForInput].contains(value.phase), let turn = value.turnID,
                (ClaudeActivityRecord.identifier(record["promptId"] as? String) ?? turn) == turn {
@@ -781,7 +1032,7 @@ struct ClaudeActivityState: Sendable {
         if record["unownedTurn"] as? Bool == true, kind != "metadata" {
             return
         }
-        let childToolAfterStop = (value.endedBySubagentHook || pendingSubagentStops[key] != nil) && ["toolStart", "toolEnd"].contains(kind)
+        let childToolAfterStop = (value.endedBySubagentHook || pendingSubagentStops[key] != nil) && kind == "toolStart"
         if origin == "transcript", hooks.contains(key), !childToolAfterStop,
            !["stopVerified", "failure", "interrupt", "thinking", "response"].contains(kind) { return }
         if !["prompt", "subagentStart"].contains(kind), let incoming = ClaudeActivityRecord.identifier(record["promptId"] as? String),
@@ -832,8 +1083,17 @@ struct ClaudeActivityState: Sendable {
         let observedTerminal = ["stopVerified", "stop", "interrupt", "failure", "subagentStop"].contains(kind) && value.liveTurnStarted && value.hasLiveEvidence
         let observedModel = ["thinking", "response"].contains(kind) && value.liveTurnStarted && value.hasLiveEvidence && (record["promptId"] as? String) == value.turnID
         let historical = attaching && !observedTerminal && !observedModel
+        // Live display can reconcile an earlier baseline with later hooks.
+        // A remote ticket still excludes the whole historical row.
+        let recordHistory = sourceID == nil ? !historical : !attaching
         func event(_ method: String, _ extra: [String: Any] = [:]) -> [String: Any] {
             ["method": method, "threadId": thread, "turnId": turn, "at": seconds].merging(extra) { _, value in value }
+        }
+        func beginMeter() {
+            let start = attaching || replayedTurns != nil ? nil : date
+            if observedMeters[key]?.turnID != turn {
+                observedMeters[key] = ClaudeObservedRequestMeter(turnID: turn, observedStart: start, recording: history != nil)
+            } else if let start { observedMeters[key]?.confirmStart(start) }
         }
         if let parent = ClaudeActivityRecord.identifier(record["parentId"] as? String) {
             var metadata: [String: Any] = ["parentThreadId": parent]
@@ -841,17 +1101,21 @@ struct ClaudeActivityState: Sendable {
             value.applyRuntime(event("metadata", metadata))
         }
         let item = ClaudeActivityRecord.identifier(record["itemId"] as? String) ?? "event-" + String(Int(seconds * 1000))
+        let earlierPhase = value.phase, background = value.currentBackgroundWait != nil
         let earlierTurn = value.turnID, earlierStart = value.turnStartedAt
         let parentEnding = origin == "agentResult" || origin == "rootEnded"
         if value.endedBySubagentHook, value.turnID == turn, !parentEnding {
-            let laterWork = date > (value.phaseChangedAt ?? date) && ["thinking", "response", "responseDelta", "toolStart", "toolEnd", "approval", "input"].contains(kind)
+            let laterWork = date > (value.phaseChangedAt ?? date) && Self.subagentWork.contains(kind)
             let verifiedEnd = ["failure", "interrupt", "stopVerified"].contains(kind)
             let laterStop = origin == "subagentHook" && date > (value.phaseChangedAt ?? date)
             if laterWork || verifiedEnd || laterStop { value.reopenSubagentStop(at: date) }
         }
         // Anything newer of the turn means the model's ending did not end it.
         modelStops.removeValue(forKey: key)
-        if let stop = pendingSubagentStops[key], seconds > stop.at { pendingSubagentStops.removeValue(forKey: key) }
+        if value.parentThreadID != nil, Self.subagentWork.contains(kind) || ["prompt", "subagentStart"].contains(kind) {
+            subagentWorkedAt[key] = max(seconds, subagentWorkedAt[key] ?? 0)
+            if let stop = pendingSubagentStops[key], seconds > stop.at { pendingSubagentStops.removeValue(forKey: key) }
+        }
         pendingCheckpoints.removeValue(forKey: key)
         switch kind {
         case "prompt":
@@ -872,14 +1136,12 @@ struct ClaudeActivityState: Sendable {
             // A wake continues the request; so does a prompt typed while it waits.
             if continuesRequest, value.turnID == turn { value.continuedRequestStart = requestStart }
             if let carried, continuesRequest { value.carryProgress(carried, at: date) }
-            if observedMeters[key]?.turnID != turn { observedMeters[key] = ClaudeObservedRequestMeter(turnID: turn, observedStart: attaching ? nil : date) }
-            else if !attaching { observedMeters[key]?.confirmStart(date) }
+            beginMeter()
             noteSupersededRun(key, of: value, earlierTurn: earlierTurn, earlierStart: earlierStart)
         case "subagentStart":
             if value.turnID != turn { agentEnds.removeValue(forKey: key) }
             value.applyRuntime(event(attaching ? "turn/attached" : "turn/started"))
-            if observedMeters[key]?.turnID != turn { observedMeters[key] = ClaudeObservedRequestMeter(turnID: turn, observedStart: attaching ? nil : date) }
-            else if !attaching { observedMeters[key]?.confirmStart(date) }
+            beginMeter()
             noteSupersededRun(key, of: value, earlierTurn: earlierTurn, earlierStart: earlierStart)
         case "toolStart":
             value.resumeBackgroundWork(at: date)
@@ -926,7 +1188,7 @@ struct ClaudeActivityState: Sendable {
             } else {
                 value.applyRuntime(event("turn/completed", ["status": kind == "failure" ? "failed" : kind == "interrupt" ? "interrupted" : "completed",
                     "subagentHook": origin == "subagentHook",
-                    "confirmedAfterQuiet": origin == "sessionClosed" || origin == "rootEnded" && record["confirmedAfterQuiet"] as? Bool == true]))
+                    "confirmedAfterQuiet": ["sessionClosed", "subagentHook"].contains(origin) || origin == "rootEnded" && record["confirmedAfterQuiet"] as? Bool == true]))
             }
             // Interrupting or failing the main thread's turn aborts its
             // foreground agents; Claude Code keeps the background ones running.
@@ -942,6 +1204,7 @@ struct ClaudeActivityState: Sendable {
             if ["stop", "stopVerified", "subagentStop"].contains(kind), [.completed, .interrupted].contains(value.phase),
                let meter = observedMeters[key], meter.turnID == turn {
                 for sample in meter.settled(at: value.phaseChangedAt ?? date) {
+                    if recordHistory, meter.canRecord(sample) { history?.timing(sample, for: value) }
                     if let update = SessionPerformanceUpdate(id: key, turnID: turn, response: sample, firstTokenLatency: nil, firstTokenReportedAt: nil) { update.apply(to: &value) }
                 }
                 if let update = SessionPerformanceUpdate(value) { metrics[key] = update }
@@ -950,6 +1213,14 @@ struct ClaudeActivityState: Sendable {
             if ![.completed, .interrupted].contains(value.phase) { value.markSourceUnavailable() }
             requests = requests.filter { $0.value.threadID != thread }
         default: return
+        }
+        // The prompt of a long turn can lie further back than a new reader
+        // reaches, or in a hook file that was replaced since.
+        if let running = value.turnID, observedMeters[key]?.turnID != running, kind == "toolEnd" || Self.subagentWork.contains(kind) {
+            observedMeters[key] = ClaudeObservedRequestMeter(turnID: running, observedStart: nil, recording: history != nil)
+        }
+        if recordHistory, earlierTurn != value.turnID || earlierPhase != value.phase || background != (value.currentBackgroundWait != nil) {
+            history?.state(value, at: date, continuation: record["wake"] as? Bool == true || background && earlierTurn != value.turnID)
         }
         // A whole baseline must reach its explicit end before deciding that an
         // old running tail is unconfirmed. Per-record expiry hides old stops.
@@ -1081,12 +1352,23 @@ struct ClaudeActivityState: Sendable {
     /// source delivers exact spans they decide instead, so an estimate cannot
     /// show ahead of the span for the same response.
     mutating func releaseCompletedRequests(now: Date) {
-        if let lastExactSample, now.timeIntervalSince(lastExactSample) < 1800 { return }
+        let suppress = lastExactSample.map { now.timeIntervalSince($0) < 1800 } == true
+        if suppress && history == nil { return }
         for key in Array(observedMeters.keys) {
             guard var meter = observedMeters[key], var value = sessions[key], value.turnID == meter.turnID,
                   [.running, .waitingForInput].contains(value.phase) else { continue }
             let samples = meter.releaseCompleted()
+            if history != nil {
+                for sample in samples where meter.canRecord(sample) {
+                    let first = value.firstTokenReportedAt.flatMap { date in
+                        date >= sample.startedAt && date <= sample.completedAt ? date.timeIntervalSince(sample.startedAt) : nil
+                    }
+                    history?.timing(sample, for: value, latency: first)
+                }
+                meter.retireSettled()
+            }
             observedMeters[key] = meter
+            if suppress { continue }
             guard !samples.isEmpty else { continue }
             for sample in samples {
                 SessionPerformanceUpdate(id: key, turnID: meter.turnID, response: sample, firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &value)

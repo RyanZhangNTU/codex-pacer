@@ -195,8 +195,8 @@ final class RealtimeTransportTests: XCTestCase {
         // Bounded, so a helper that does not exit fails the test instead of hanging the suite.
         let deadline = Date().addingTimeInterval(TestWait.limit)
         while child.isRunning, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
-        if child.isRunning { child.terminate(); XCTFail("The helper did not exit after its input closed") }
-        child.waitUntilExit()
+        // Not waitUntilExit: here it can wait forever for an exit isRunning already reported.
+        guard !child.isRunning else { return XCTFail("The helper did not exit after its input closed") }
         // The handlers stop at each pipe's EOF; a pipe something else still holds open is not waited for.
         let drained = Date().addingTimeInterval(5)
         while stdout.fileHandleForReading.readabilityHandler != nil || stderr.fileHandleForReading.readabilityHandler != nil, Date() < drained {

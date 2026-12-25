@@ -33,8 +33,8 @@ struct QuotaCycleChart: View, Equatable {
                 Spacer()
                 Text(presentation.endText)
             }
-            .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
-            .padding(.leading, 4).padding(.trailing, 34)
+            .font(HistoryChart.labelFont).foregroundStyle(.secondary)
+            .padding(.leading, 4).padding(.trailing, 38)
             .help(presentation.lineHelp)
             .accessibilityHidden(true)
         }
@@ -78,19 +78,9 @@ struct QuotaCycleChart: View, Equatable {
             }
         }
         .chartLegend(.hidden)
-        .chartYScale(domain: 0...100, range: .plotDimension(padding: 5))
+        .historyYAxis(top: 100, padding: 5) { HistoryFormat.percent($0) }
         .chartXScale(domain: data.startedAt...data.resetsAt, range: .plotDimension(padding: 4))
         .chartXAxis(.hidden)
-        .chartYAxis {
-            AxisMarks(position: .trailing, values: [0, 50, 100]) { value in
-                AxisGridLine().foregroundStyle(referenceColor.opacity(0.065))
-                AxisValueLabel {
-                    if let number = value.as(Int.self) {
-                        Text("\(number)%").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                }
-            }
-        }
         .chartXSelection(value: $selectedDate)
         .chartOverlay { proxy in
             GeometryReader { geometry in

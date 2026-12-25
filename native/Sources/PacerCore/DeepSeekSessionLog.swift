@@ -50,6 +50,7 @@ struct DeepSeekLogRecord: Equatable, Sendable {
     let seq: Int?
     let at: Date
     let event: DeepSeekLogEvent
+    var toolName: String?
 }
 
 enum DeepSeekSessionLog {
@@ -145,7 +146,9 @@ enum DeepSeekSessionLog {
             let name = (data["name"] as? String ?? "").lowercased()
             let kind: DeepSeekLogEvent.ToolKind = questionNames.contains(name) ? .question
                 : name == "run_code" ? .program : DeepSeekPricing.searchTools.contains(name) ? .search(name) : .other
-            return record(.toolCall(turn: turn, call: call, kind: kind))
+            var item = record(.toolCall(turn: turn, call: call, kind: kind))
+            item.toolName = HistoryMetadata.identifier(name)
+            return item
         case "approval/asked":
             return identifier(data["id"]).map { record(.approvalAsked(id: $0, call: identifier(data["callId"]))) }
         case "approval/decided":

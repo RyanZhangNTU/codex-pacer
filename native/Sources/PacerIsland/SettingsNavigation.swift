@@ -48,6 +48,7 @@ enum SettingsDestination: Hashable {
             return
         }
         switch value {
+        case "history": self = .page(.tasks)
         case "showExpand", "collapseExpand": self = .page(.position)
         case "appearance.position": self = .page(.position)
         case "connections": self = .page(.remote)
@@ -123,7 +124,7 @@ enum SettingsDestination: Hashable {
             labels += [CompactIslandLayout.Warning.fiveHour, .quotaDelay, .ssh].map(\.label)
         case .page(.general):
             keys = ["main.search.general", "settings.open_at_login", "settings.login_item_approval", "main.dock", "language.label",
-                    "language.restart_hint", "settings.hide_projects"]
+                    "language.restart_hint", "settings.hide_projects", "history.record", "history.importTitle", "history.keep", "history.remove"]
         case .page(let pane):
             if let provider = pane.provider, !HarnessRegistry.legacyIDs.contains(provider) {
                 keys = ["main.search.local_harness"]

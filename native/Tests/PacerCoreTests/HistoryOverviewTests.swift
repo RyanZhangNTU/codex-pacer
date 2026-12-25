@@ -1,0 +1,618 @@
+import XCTest
+@testable import PacerCore
+
+final class HistoryOverviewTests: XCTestCase {
+    private var calendar: Calendar {
+        var value = Calendar(identifier: .gregorian)
+        value.timeZone = TimeZone(identifier: "Asia/Singapore")!
+        return value
+    }
+    private var monday: Int { calendar.date(from: DateComponents(year: 2026, month: 12, day: 14))!.historyMS }
+    private let hour = 3_600_000, minute = 60_000
+    private var day: Int { HistoryShard.span }
+    // Thursday noon.
+    private var now: Date { (monday + 3 * HistoryShard.span + 12 * hour).historyDate }
+
+    private func segment(_ id: String, _ start: Int, minutes: Int, project: String = "alpha",
+                         provider: AgentProvider = .claude, model: String = "claude-opus-5-5") -> HistorySegment {
+        var s = HistorySegment(id: id, session: id, provider: provider, project: project, start: start,
+                               last: start + minutes * minute, partial: false,
+                               marks: [.init(at: start, state: .running), .init(at: start + minutes * minute, state: .completed)])
+        s.model = model
+        return s
+    }
+    private func request(_ id: String, _ start: Int, model: String = "claude-opus-5-5", read: Int = 9000,
+                         input: Int = 500, output: Int = 100) -> HistoryRequest {
+        .init(id: id, at: start + 3000, model: model,
+              tokens: .init(input: input, read: read, write: 0, output: output),
+              start: start, end: start + 3000, ttft: 1000, timing: .reported, firstOutput: .reported,
+              context: read + input + output, capacity: 200_000)
+    }
+    private func recorder(_ segments: [HistorySegment]) async throws -> HistoryRecorder {
+        let files = HistoryMemoryFiles(), early = (monday - 60 * HistoryShard.span).historyDate, clock = now
+        // Recording started long before the compared periods.
+        _ = await HistoryRecorder(storage: files, clock: { early }).status()
+        let recorder = HistoryRecorder(storage: files, clock: { clock })
+        recorder.queue.sync {
+            for s in segments { recorder.store.edit(HistoryStore.day(s.start)) { $0.segments[s.id] = s } }
+        }
+        return recorder
+    }
+
+    func testTokensSplitBetweenMainConversationAndSubagents() async throws {
+        let start = monday + 9 * hour
+        var main = segment("m", start, minutes: 30)
+        main.requests["m1"] = request("m1", start, output: 400)
+        var child = segment("c", start + minute, minutes: 5)
+        child.parent = "m"
+        child.requests["c1"] = request("c1", start + minute, output: 600)
+        let week = try await recorder([main, child]).overview(.init(.week, anchor: now), now: now, calendar: calendar)
+        let agents = try XCTUnwrap(week.metric(.tokens)?.groups[HistoryTokenGrouping.agent.rawValue])
+        XCTAssertEqual(agents.map(\.group.kind), [.main, .subagent])
+        XCTAssertEqual(agents.map(\.total), [9900, 10_100])
+        XCTAssertEqual(try XCTUnwrap(week.metric(.value)?.groups[HistoryTokenGrouping.agent.rawValue]).count, 2)
+        // Task time is the task's: no share for subagents, and one task.
+        XCTAssertNil(week.metric(.time)?.groups[HistoryTokenGrouping.agent.rawValue])
+        XCTAssertEqual(week.usage?.tasks, 1)
+        XCTAssertEqual(week.usage?.runningMS, 30 * minute)
+    }
+
+    func testValueSplitsPriceCacheSavingsAndDeepSeekSpend() throws {
+        let pricing = try HistoryPricing.bundled()
+        func value(_ tokens: HistoryTokens, model: String = "claude-opus-5-5", provider: AgentProvider = .claude,
+                   cost: Int? = nil) -> HistoryValue {
+            var r = HistoryRequest(id: "r", at: monday, model: model, tokens: tokens)
+            r.costNanoCNY = cost
+            return pricing.value(r, provider: provider)
+        }
+        let input = value(.init(input: 1_000_000, read: 0, write: 0, output: 0)).total
+        let read = value(.init(input: 0, read: 1_000_000, write: 0, output: 0)).total
+        let output = value(.init(input: 0, read: 0, write: 0, output: 1_000_000)).total
+        XCTAssertGreaterThan(input, read); XCTAssertGreaterThan(output, input); XCTAssertGreaterThan(read, 0)
+        let mixed = value(.init(input: 200_000, read: 3_000_000, write: 0, output: 50_000))
+        XCTAssertEqual(mixed.read, 3 * read, accuracy: 1e-9)
+        XCTAssertEqual(mixed.input, 0.2 * input, accuracy: 1e-9)
+        XCTAssertEqual(mixed.output, 0.05 * output, accuracy: 1e-9)
+        // Savings: what the cached input would have cost at the input price.
+        XCTAssertEqual(mixed.saved, 3 * (input - read), accuracy: 1e-9)
+        XCTAssertEqual(mixed.shown(tokens: 3_250_000), mixed.total)
+
+        var total = mixed
+        let unknown = value(.init(input: 1000, read: 0, write: 0, output: 0), model: "unlisted-model")
+        XCTAssertEqual(unknown.total, 0); XCTAssertEqual(unknown.unpriced, 1000)
+        total.add(unknown)
+        XCTAssertEqual(total.shown(tokens: 3_251_000), mixed.total, "Up to 2% unpriced tokens still show a value")
+        XCTAssertNil(total.shown(tokens: 40_000))
+        XCTAssertNil(unknown.shown(tokens: 1000))
+
+        // DeepSeek converts its CNY list price; without a listed model, its
+        // reported spend is converted instead.
+        let spend = value(.init(input: 1000, read: 0, write: 0, output: 0), model: "unlisted", provider: .deepseek,
+                          cost: 2_000_000_000)
+        XCTAssertEqual(spend.total, 2 * HistoryPricing.usdPerCNY, accuracy: 1e-12)
+        XCTAssertEqual(value(.init(input: 1000, read: 0, write: 0, output: 0), model: "unlisted", provider: .deepseek).unpriced, 1000)
+        let listed = value(.init(input: 0, read: 1_000_000, write: 0, output: 0), model: "deepseek-flash", provider: .deepseek)
+        let peak = DeepSeekPricing.isPeak(at: monday.historyDate) ? 2.0 : 1.0
+        XCTAssertEqual(listed.read, 0.02 * peak * HistoryPricing.usdPerCNY, accuracy: 1e-12)
+        XCTAssertEqual(listed.saved, (1 - 0.02) * peak * HistoryPricing.usdPerCNY, accuracy: 1e-12)
+    }
+
+    func testRollupSplitsTimeAtLocalHoursAndMatchesTheDay() throws {
+        var a = segment("a", monday + 9 * hour, minutes: 90)
+        a.requests = ["a1": request("a1", monday + 9 * hour + 10 * minute), "a2": request("a2", monday + 10 * hour + 20 * minute)]
+        var b = segment("b", monday + 10 * hour + 30 * minute, minutes: 30, project: "beta", provider: .codex, model: "gpt-6.3-astra")
+        b.requests = ["b1": request("b1", monday + 10 * hour + 40 * minute, model: "gpt-6.3-astra", output: 400)]
+        let data = try HistoryAnalytics(days: [HistoryDay(segments: [a.id: a, b.id: b])],
+                                         query: .init(.day, anchor: monday.historyDate), now: now,
+                                         calendar: calendar, pricing: .bundled())
+        let rollup = data.rollup()
+        let summary = try XCTUnwrap(data.dayPage().summary.usage)
+        var sum = HistoryUsage()
+        for cell in rollup.cells { sum.add(cell.usage) }
+        XCTAssertEqual(sum.runningMS, summary.runningMS)
+        XCTAssertEqual(sum.runningMS, 120 * minute)
+        XCTAssertEqual(sum.tokens.total, summary.tokens.total)
+        XCTAssertEqual(sum.requests, 3)
+        XCTAssertEqual(sum.tasks, 2)
+        XCTAssertGreaterThan(sum.api.total, 0)
+        func time(_ provider: AgentProvider, _ h: Int) -> Int {
+            rollup.cells.filter { $0.key.provider == provider && $0.hour == h }.reduce(0) { $0 + $1.usage.runningMS }
+        }
+        XCTAssertEqual(time(.claude, 9), 60 * minute)
+        XCTAssertEqual(time(.claude, 10), 30 * minute)
+        XCTAssertEqual(time(.codex, 10), 30 * minute)
+        XCTAssertEqual(rollup.peak, 1)
+        XCTAssertEqual(Set(rollup.tasks.map(\.id)), ["a", "b"])
+        XCTAssertTrue(rollup.complete)
+        let speeds = try XCTUnwrap(rollup.speeds[HistoryModelKey(provider: .claude, model: "claude-opus-5-5")])
+        XCTAssertEqual(speeds.map(\.hour), [9, 10].map(UInt8.init))
+    }
+
+    func testOverviewMatchesPeriodSummaryAcrossWeekMonthAndYear() async throws {
+        var a = segment("a", monday + 9 * hour, minutes: 90)
+        a.requests = ["a1": request("a1", monday + 9 * hour + 10 * minute), "a2": request("a2", monday + 10 * hour + 20 * minute)]
+        var b = segment("b", monday + day + 14 * hour, minutes: 30, project: "beta", provider: .codex, model: "gpt-6.3-astra")
+        b.requests = ["b1": request("b1", monday + day + 14 * hour + 5 * minute, model: "gpt-6.3-astra", output: 400)]
+        // Runs past midnight into Thursday.
+        var c = segment("c", monday + 2 * day + 23 * hour + 30 * minute, minutes: 60)
+        c.requests = ["c1": request("c1", monday + 2 * day + 23 * hour + 40 * minute)]
+        var d = segment("d", monday - 7 * day + 9 * hour, minutes: 60)
+        d.requests = ["d1": request("d1", monday - 7 * day + 9 * hour + 5 * minute)]
+        let e = segment("e", monday - 4 * day + 20 * hour, minutes: 30)
+        let all = [a, b, c, d, e]
+        let recorder = try await recorder(all)
+        let days = HistoryDay(segments: Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) }))
+
+        for period in [HistoryPeriod.week, .month] {
+            let query = HistoryQuery(period, anchor: now)
+            let overview = try await recorder.overview(query, now: now, calendar: calendar)
+            let summary = try HistoryAnalytics(days: [days], query: query, now: now, calendar: calendar,
+                                               pricing: .bundled()).periodPage().summary
+            let usage = try XCTUnwrap(overview.usage), expected = try XCTUnwrap(summary.usage)
+            XCTAssertEqual(usage.runningMS, expected.runningMS, "\(period)")
+            XCTAssertEqual(usage.tokens.total, expected.tokens.total)
+            XCTAssertEqual(usage.requests, expected.requests)
+            XCTAssertEqual(usage.tasks, expected.tasks)
+            XCTAssertEqual(usage.peak, expected.peak)
+            XCTAssertEqual(overview.previous?.runningMS, summary.previous?.runningMS)
+            XCTAssertEqual(overview.bins.count, summary.buckets.count)
+            let time = try XCTUnwrap(overview.metric(.time))
+            for (bin, bucket) in zip(time.values, summary.buckets) where bucket.usage != nil {
+                XCTAssertEqual(bin ?? 0, Double(bucket.usage?.runningMS ?? 0), "\(period)")
+            }
+            XCTAssertEqual(time.total, Double(expected.runningMS))
+        }
+
+        let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: calendar)
+        XCTAssertEqual(week.usage?.runningMS, 180 * minute)
+        XCTAssertEqual(week.usage?.tasks, 4, "A task counts once on each day it ran")
+        XCTAssertEqual(week.previous?.runningMS, 60 * minute, "The seven days before, up to this time")
+        let time = try XCTUnwrap(week.metric(.time))
+        XCTAssertEqual(time.previous, Double(60 * minute))
+        XCTAssertEqual(time.heat.count, 168)
+        XCTAssertEqual(time.heat[9], Double(60 * minute), "Monday 09:00")
+        XCTAssertEqual(time.heat[10], Double(30 * minute))
+        XCTAssertEqual(time.heat[2 * 24 + 23], Double(30 * minute), "Wednesday 23:00")
+        XCTAssertEqual(time.heat[3 * 24], Double(30 * minute), "Thursday 00:00")
+        let projects = try XCTUnwrap(time.groups[HistoryTokenGrouping.project.rawValue])
+        XCTAssertEqual(projects.map(\.group.name), ["alpha", "beta"])
+        XCTAssertEqual(projects.map(\.total), [Double(150 * minute), Double(30 * minute)])
+        let services = try XCTUnwrap(time.groups[HistoryTokenGrouping.service.rawValue])
+        XCTAssertEqual(Set(services.map(\.group.provider)), [.claude, .codex])
+        XCTAssertEqual(week.projects.map(\.project), ["alpha", "beta"])
+        XCTAssertEqual(week.models.map(\.model).sorted(), ["claude-opus-5-5", "gpt-6.3-astra"])
+        let value = try XCTUnwrap(week.metric(.value))
+        XCTAssertEqual(try XCTUnwrap(value.total), try XCTUnwrap(week.usage?.apiDollars), accuracy: 1e-9)
+
+        // The calendar covers 53 weeks; the last seven days are framed.
+        let activity = week.activity
+        XCTAssertEqual(activity.days.count, 371)
+        XCTAssertEqual(activity.activeDays, 6)
+        XCTAssertEqual(activity.highlight, [monday - 3 * day, monday + 4 * day])
+
+        let year = try await recorder.overview(.init(.year, anchor: now), now: now, calendar: calendar)
+        XCTAssertEqual(year.bins.count, 12)
+        XCTAssertNil(year.activity.highlight)
+        XCTAssertEqual(year.metric(.time)?.values[11], Double(270 * minute))
+        XCTAssertEqual(year.usage?.runningMS, 270 * minute)
+
+        // Filters narrow every figure.
+        var beta = HistoryQuery(.week, anchor: now)
+        beta.project = "beta"
+        let filtered = try await recorder.overview(beta, now: now, calendar: calendar)
+        XCTAssertEqual(filtered.usage?.runningMS, 30 * minute)
+        XCTAssertEqual(filtered.models.map(\.model), ["gpt-6.3-astra"])
+        XCTAssertTrue(filtered.quota.isEmpty)
+    }
+
+    func testStatsSpeedCountsImportedAndLiveRepliesAlike() async throws {
+        func reply(_ id: String, _ start: Int, output: Int, imported: Bool) -> HistoryRequest {
+            var r = request(id, start, output: output)
+            if imported { r.imported = true; r.ttft = nil; r.firstOutput = .unavailable }
+            return r
+        }
+        var past = segment("past", monday - 7 * day + 9 * hour, minutes: 60)
+        past.requests = ["p1": reply("p1", monday - 7 * day + 9 * hour + 5 * minute, output: 150, imported: true)]
+        var old = segment("old", monday + 9 * hour, minutes: 60)
+        old.requests = ["o1": reply("o1", monday + 9 * hour + 5 * minute, output: 150, imported: true)]
+        var live = segment("live", monday + day + 9 * hour, minutes: 60)
+        live.requests = ["l1": reply("l1", monday + day + 9 * hour + 5 * minute, output: 300, imported: false),
+                         "l2": reply("l2", monday + day + 9 * hour + 9 * minute, output: 300, imported: false)]
+        let recorder = try await recorder([past, old, live])
+        let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: calendar)
+        let model = try XCTUnwrap(week.models.first { $0.model == "claude-opus-5-5" })
+        // An imported reply has no first-token time but counts toward speed like a live one.
+        XCTAssertEqual(model.speed?.samples, 3)
+        XCTAssertEqual(model.speed?.median, 100)
+        XCTAssertEqual(model.ttft?.samples, 2)
+        XCTAssertEqual(model.byDate[3]?.median, 50)
+        XCTAssertEqual(model.byDate[4]?.median, 100)
+        XCTAssertNil(model.ttftByDate[3])
+        XCTAssertEqual(model.ttftByDate[4]?.median, 1000)
+        XCTAssertEqual(model.previous?.median, 50)
+    }
+
+    func testBusyModelKeepsItsRequestCountAndOneAnswer() throws {
+        // 2,000 replies in one day are thinned for the store, each kept one
+        // standing for several; two replies the day before weigh as two.
+        var busy = segment("busy", monday + day, minutes: 600)
+        for i in 0..<2000 {
+            busy.requests["r\(i)"] = request("r\(i)", monday + day + i * 17_000, output: i < 1500 ? 300 : 600)
+        }
+        var quiet = segment("quiet", monday, minutes: 60)
+        quiet.requests = ["q1": request("q1", monday + minute, output: 30), "q2": request("q2", monday + 5 * minute, output: 30)]
+        let records = [HistoryDay(segments: ["busy": busy, "quiet": quiet])]
+        func overview() throws -> HistoryOverview {
+            try .make(days: records, query: .init(.week, anchor: now), now: now, calendar: calendar, pricing: .bundled())
+        }
+        let kept = try HistoryAnalytics(days: records, query: .init(.day, anchor: (monday + day).historyDate), now: now,
+                                        calendar: calendar, pricing: .bundled()).rollup().speeds.values.first
+        XCTAssertLessThanOrEqual(kept?.count ?? .max, 512)
+        let model = try XCTUnwrap(overview().models.first)
+        XCTAssertEqual(model.speed?.samples, 2002)
+        XCTAssertEqual(model.speed?.median, 100)
+        XCTAssertEqual(model.speed?.high, 200)
+        XCTAssertEqual(model.byDate.compactMap { $0?.samples }, [2, 2000])
+        // The same records always give the same numbers.
+        for _ in 0..<3 {
+            let again = try XCTUnwrap(overview().models.first)
+            XCTAssertEqual(again.speed?.median, model.speed?.median)
+            XCTAssertEqual(again.byHour.map { $0?.median }, model.byHour.map { $0?.median })
+        }
+        // Equal weights interpolate as plain percentiles do.
+        let band = try XCTUnwrap(HistoryBand([(10, 1), (20, 1), (30, 1), (40, 1), (50, 1)]))
+        XCTAssertEqual([band.low, band.median, band.high], [14, 30, 46])
+        XCTAssertNil(HistoryBand([]))
+    }
+
+    func testOverviewHighlightsMatchThePeriodSummary() async throws {
+        // Twice last week's tokens and time.
+        var past = segment("past", monday - 7 * day + 9 * hour, minutes: 60)
+        past.requests = ["p1": request("p1", monday - 7 * day + 9 * hour + 5 * minute, read: 20000)]
+        var a = segment("a", monday + 9 * hour, minutes: 60)
+        a.requests = ["a1": request("a1", monday + 9 * hour + 5 * minute, read: 20000)]
+        var b = segment("b", monday + day + 9 * hour, minutes: 60)
+        b.requests = ["b1": request("b1", monday + day + 9 * hour + 5 * minute, read: 20000)]
+        // Tuesday's five-hour window rises to 100%; Wednesday's starts full and
+        // does not count again.
+        func reading(_ at: Int, used: Double, reset: Int) -> HistoryQuota {
+            .init(provider: .claude, scope: "a", window: "five_hour", minutes: 300, reset: reset, at: at, used: used)
+        }
+        let tuesday = monday + day, wednesday = monday + 2 * day
+        var readings = (0...4).map { reading(tuesday + 9 * hour + $0 * 15 * minute, used: Double(20 + 20 * $0), reset: tuesday + 13 * hour) }
+        readings += (0...2).map { reading(wednesday + 9 * hour + $0 * 15 * minute, used: 100, reset: wednesday + 12 * hour) }
+        // Readings count only for verified accounts, so this builds the
+        // rollups straight from the records.
+        let records = [HistoryDay(segments: Dictionary(uniqueKeysWithValues: [past, a, b].map { ($0.id, $0) }), quota: readings)]
+        func overview(_ change: (inout HistoryQuery) -> Void = { _ in }) throws -> HistoryOverview {
+            var query = HistoryQuery(.week, anchor: now)
+            change(&query)
+            return try HistoryOverview.make(days: records, query: query, now: now, calendar: calendar, pricing: .bundled())
+        }
+        let week = try overview()
+        let summary = try HistoryAnalytics(days: records, query: .init(.week, anchor: now), now: now, calendar: calendar,
+                                           pricing: .bundled()).periodPage()
+        XCTAssertEqual(week.insights.map(\.kind), [.exhausted, .tokens, .time])
+        XCTAssertEqual(week.insights.map(\.text), summary.insights.map(\.text))
+        let full = try XCTUnwrap(week.insights.first)
+        XCTAssertEqual(full.windowMinutes, 300)
+        XCTAssertEqual(full.count, 1)
+        XCTAssertEqual(full.provider, .claude)
+        XCTAssertEqual(week.insights[1].changePercent ?? 0, 100, accuracy: 1e-6)
+
+        // Quota follows the account: a folder or another service has no such line.
+        XCTAssertFalse(try overview { $0.project = "alpha" }.insights.contains { $0.kind == .exhausted })
+        XCTAssertFalse(try overview { $0.provider = .codex }.insights.contains { $0.kind == .exhausted })
+        XCTAssertEqual(try overview { $0.provider = .claude }.insights.first?.kind, .exhausted)
+    }
+
+    func testFirstQuotaRiseOfADayCountsTheEveningBefore() async throws {
+        // In UTC the evening before is another stored day. This Mac's last
+        // point is used at 23:50 and reported at 00:05; the next one, at
+        // 02:05, comes from another device.
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let midnight = HistoryStore.day(now.historyMS)
+        let uses = (1...4).map { midnight - $0 * hour + 50 * minute }.sorted()
+        var evening = segment("evening", uses[0] - minute, minutes: 200)
+        for at in uses {
+            evening.requests[String(at)] = .init(id: String(at), at: at, model: "claude-opus-5-5",
+                                                 tokens: .init(input: 0, read: 0, write: 0, output: 1000))
+        }
+        let recorder = try await recorder([evening])
+        recorder.bind(.claude, home: URL(fileURLWithPath: "/sample")).quota(
+            .init(buckets: [], capturedAt: now, accountScope: "demo", resetCredits: nil))
+        recorder.queue.sync {
+            let scope = recorder.verifiedAccount(.claude)!.scope
+            for at in stride(from: midnight - 4 * hour, through: midnight + 3 * hour, by: 5 * minute) {
+                let used = uses.filter { $0 + 15 * minute <= at }.count + (at >= midnight + 125 * minute ? 1 : 0)
+                recorder.store.edit(HistoryStore.day(at)) {
+                    $0.quota.append(.init(provider: .claude, scope: scope, window: "w", minutes: 10080,
+                                          reset: midnight + 3 * day, at: at, used: Double(used)))
+                }
+            }
+        }
+        let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: utc)
+        let series = try XCTUnwrap(week.quota.first)
+        let today = try XCTUnwrap(week.bins.firstIndex { $0.start == midnight })
+        XCTAssertEqual(series.values[today - 1], 3)
+        XCTAssertEqual(try XCTUnwrap(series.locals[today - 1]), 3, accuracy: 0.01)
+        XCTAssertEqual(series.values[today], 2)
+        XCTAssertEqual(try XCTUnwrap(series.locals[today]), 1, accuracy: 0.01)
+    }
+
+    func testNightsWithoutReadingsAreDividedAtMidnight() async throws {
+        // The lid closes at 22:00 and opens at 03:00, that night or two days
+        // later. The server used a point at 23:30 and two at 01:30 before the
+        // lid opened, and another device used one. No task ran across midnight.
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let midnight = HistoryStore.day(now.historyMS)
+        for away in [0, 2] {
+            let first = midnight - away * day, asleep = Double(5 + 24 * away)
+            var evening = segment("evening", first - 6 * hour, minutes: 5 * 60 + 40), night = segment("night", midnight + hour, minutes: 60)
+            for at in [-5 * hour, -4 * hour, -3 * hour, -30 * minute] {
+                evening.requests[String(at)] = .init(id: String(at), at: first + at, model: "claude-opus-5-5",
+                                                     tokens: .init(input: 0, read: 0, write: 0, output: 1000))
+            }
+            night.requests["night"] = .init(id: "night", at: midnight + 90 * minute, model: "claude-opus-5-5",
+                                            tokens: .init(input: 0, read: 0, write: 0, output: 2000))
+            let recorder = try await recorder([evening, night])
+            recorder.bind(.claude, home: URL(fileURLWithPath: "/sample")).quota(
+                .init(buckets: [], capturedAt: now, accountScope: "demo", resetCredits: nil))
+            let scope = recorder.queue.sync { recorder.verifiedAccount(.claude)!.scope }
+            func read(_ at: Int, _ used: Int) {
+                recorder.queue.sync {
+                    recorder.store.edit(HistoryStore.day(at)) {
+                        $0.quota.append(.init(provider: .claude, scope: scope, window: "w", minutes: 10080,
+                                              reset: midnight + 3 * day, at: at, used: Double(used)))
+                    }
+                }
+            }
+            for at in stride(from: -6 * hour, through: -2 * hour, by: 5 * minute) { read(first + at, [-5, -4, -3].filter { $0 * hour < at }.count) }
+            func series() async throws -> (all: [Double?], local: [Double?]) {
+                let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: utc)
+                let today = try XCTUnwrap(week.bins.firstIndex { $0.start == midnight }), days = today - 1 - away...today
+                let series = try XCTUnwrap(week.quota.first)
+                return (Array(series.values[days]), Array(series.locals[days]))
+            }
+            let before = try await series()
+            XCTAssertEqual(before.all.first, 3)
+            // Days that were already shown take their part when the lid opens.
+            read(midnight + 3 * hour, 7)
+            let after = try await series()
+            let mine = [4.0] + Array(repeating: 0, count: away) + [2]
+            let others = [2 / asleep] + Array(repeating: 24 / asleep, count: away) + [3 / asleep]
+            for i in mine.indices {
+                XCTAssertEqual(try XCTUnwrap(after.local[i]), mine[i], accuracy: 0.01)
+                XCTAssertEqual(try XCTUnwrap(after.all[i]), mine[i] + others[i], accuracy: 0.01)
+            }
+        }
+    }
+
+    /// It takes weeks of readings to tell what a point is worth. Every page
+    /// uses the same estimate, so a task has one share wherever it is shown.
+    func testATaskHasOneShareOnEveryPage() async throws {
+        let recorder = try await recorder([]), today = monday + 3 * day
+        func points(_ now: Date) async throws -> [AgentProvider: HistoryQuotaPoint] {
+            try await recorder.today(now: now, calendar: calendar).points
+        }
+        let unknown = try await points(now)
+        XCTAssertTrue(unknown.isEmpty, "There is no account yet")
+        recorder.bind(.claude, home: URL(fileURLWithPath: "/sample")).quota(
+            .init(buckets: [], capturedAt: now, accountScope: "demo", resetCredits: nil))
+        let scope = recorder.queue.sync { recorder.verifiedAccount(.claude)!.scope }
+        // A point every quarter hour. Opus input costs $4 per million tokens.
+        func use(_ id: String, _ start: Int, points: Int, dollars: Double, reset: Int) {
+            var s = segment(id, start, minutes: 15 * points)
+            for i in 0...points {
+                let at = start + 15 * i * minute
+                recorder.queue.sync {
+                    recorder.store.edit(HistoryStore.day(at)) {
+                        $0.quota.append(.init(provider: .claude, scope: scope, window: "w", minutes: 10080, reset: reset,
+                                              at: at, used: Double(i), rollout: true))
+                    }
+                }
+                guard i > 1 else { continue }
+                s.requests[id + String(i)] = .init(id: id + String(i), at: at, model: s.model,
+                                                   tokens: .init(input: Int(dollars * 250_000), read: 0, write: 0, output: 0), scope: scope)
+            }
+            recorder.queue.sync { recorder.store.edit(HistoryStore.day(start)) { $0.segments[id] = s } }
+        }
+        use("then", monday - 14 * day, points: 20, dollars: 1, reset: monday - 7 * day)
+        // Another device uses more than half of each of today's points, so
+        // today alone would make a point worth $0.4 and the share 2 %.
+        use("task", today + 9 * hour, points: 3, dollars: 0.4, reset: monday + 7 * day)
+        var open = segment("open", now.historyMS - 20 * minute, minutes: 20)
+        open.marks.removeLast()
+        open.requests["open"] = .init(id: "open", at: now.historyMS - 10 * minute, model: open.model,
+                                      tokens: .init(input: 50_000, read: 0, write: 0, output: 0), scope: scope)
+        recorder.queue.sync { recorder.store.edit(HistoryStore.day(open.start)) { $0.segments["open"] = open } }
+
+        func shares(_ now: Date) async throws -> [Double] {
+            let list = try await recorder.taskIndex(.init(), now: now, calendar: calendar)
+            let page = try await recorder.analytics(.init(.day, anchor: now), now: now, calendar: calendar, shared: true).taskPage("task")
+            let overview = try await recorder.today(now: now, calendar: calendar)
+            let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: calendar)
+            return [try XCTUnwrap(list.rows.first { $0.id == "task" }?.usage.estimatedPoints), try XCTUnwrap(page?.task.usage.estimatedPoints),
+                    try XCTUnwrap(overview.ended.first { $0.id == "task" }?.usage.estimatedPoints),
+                    try XCTUnwrap(week.quota.first?.locals.compactMap { $0 }.last)]
+        }
+        for share in try await shares(now) { XCTAssertEqual(share, 0.8, accuracy: 0.001) }
+        // A running task's page is read without the meter's weeks.
+        let known = try await points(now)
+        XCTAssertEqual(known, [.claude: .init(scope: scope, dollars: 1)])
+        let meter = try await recorder.today(now: now, calendar: calendar).quota
+        XCTAssertEqual(meter, [.claude: 3])
+        func running(_ points: [AgentProvider: HistoryQuotaPoint]) async throws -> Double? {
+            try await recorder.liveTasks(["open"], points: points, now: now, calendar: calendar).pages["open"]?.live?.turn.estimatedPoints
+        }
+        let share = try await running(known), without = try await running([:])
+        XCTAssertEqual(try XCTUnwrap(share), 0.2, accuracy: 0.001)
+        XCTAssertNil(without)
+        let other = try await running([.claude: .init(scope: "other", dollars: 1)])
+        XCTAssertNil(other, "The point belongs to another account")
+
+        // A limit that proves higher counts within the hour, on days already read too.
+        use("since", monday - 7 * day, points: 20, dollars: 1.6, reset: monday)
+        let soon = try await points(now + 3_000), later = try await points(now + 3_700)
+        XCTAssertEqual(soon, known)
+        XCTAssertEqual(try XCTUnwrap(later[.claude]?.dollars), 1.6, accuracy: 0.001)
+        for share in try await shares(now + 3_700) { XCTAssertEqual(share, 0.5, accuracy: 0.001) }
+    }
+
+    func testTheCacheCardFollowsItsFilters() async throws {
+        var a = segment("a", monday + 9 * hour, minutes: 30)
+        a.compactions = (1...4).map { .init(at: a.start + $0 * minute, trigger: .automatic, before: 150_000, after: 20_000) }
+        a.compactions.append(.init(at: a.start, trigger: .manual, before: 150_000, after: 20_000))
+        a.requests["a"] = request("a", a.start)
+        // The cache ran out twice in this folder.
+        var b = segment("b", monday + 12 * hour, minutes: 300, project: "beta")
+        for i in 0..<3 {
+            b.requests["b\(i)"] = .init(id: "b\(i)", at: b.start + i * 2 * hour, model: b.model,
+                                        tokens: .init(input: 100, read: i == 0 ? 0 : 500, write: 40_000, output: 100))
+        }
+        var c = segment("c", monday + 10 * hour, minutes: 30, project: "beta", provider: .codex, model: "gpt-6.3-astra")
+        c.requests["c"] = request("c", c.start, model: "gpt-6.3-astra")
+        let recorder = try await recorder([a, b, c])
+        func card(_ provider: AgentProvider? = nil, _ project: String? = nil) async throws -> [String] {
+            let query = HistoryQuery(.week, anchor: now, provider: provider, project: project)
+            guard let cache = try await recorder.overview(query, now: now, calendar: calendar).cache else { return [] }
+            return [cache.topProject ?? "", String(cache.topCount ?? 0), String(cache.automatic), String(cache.rewrites), String(cache.eligible)]
+        }
+        var found = try await card()
+        XCTAssertEqual(found, ["alpha", "4", "4", "2", "5"])
+        found = try await card(nil, "alpha"); XCTAssertEqual(found, ["alpha", "4", "4", "0", "1"])
+        found = try await card(nil, "beta"); XCTAssertEqual(found, ["", "0", "0", "2", "4"])
+        found = try await card(.codex); XCTAssertEqual(found, ["", "0", "0", "0", "1"])
+        found = try await card(.claude, "beta"); XCTAssertEqual(found, ["", "0", "0", "2", "3"])
+        found = try await card(.deepseek); XCTAssertEqual(found, [])
+    }
+
+    func testAFolderWithUnpricedUsageHasNoShareLikeItsTasks() async throws {
+        let recorder = try await recorder([]), start = monday + 9 * hour
+        recorder.bind(.claude, home: URL(fileURLWithPath: "/sample")).quota(
+            .init(buckets: [], capturedAt: now, accountScope: "demo", resetCredits: nil))
+        let scope = recorder.queue.sync { recorder.verifiedAccount(.claude)!.scope }
+        let opus = "claude-opus-5-5", other = "someone-elses-model"
+        // Each folder's requests as (quarter hour, model, input tokens). The
+        // first reading comes at the start, then a point each quarter hour.
+        let folders: [String: [(Int, String, Int)]] = [
+            "whole": (2...6).map { ($0, opus, 200_000) }, "unpriced": [(3, other, 9000)],
+            "mixed": [(3, opus, 9000), (4, other, 9000)], "almost": [(3, opus, 9000), (4, other, 90)],
+            "earlier": [(-1, opus, 90_000), (4, opus, 9000)]]
+        recorder.queue.sync {
+            recorder.store.edit(HistoryStore.day(start)) { day in
+                for (id, requests) in folders {
+                    var s = segment(id, start - 30 * minute, minutes: 120, project: id)
+                    for (i, model, input) in requests {
+                        let name = id + String(i)
+                        s.requests[name] = .init(id: name, at: start + 15 * i * minute - 1000, model: model,
+                                                 tokens: .init(input: input, read: 0, write: 0, output: 0), scope: i < 0 ? nil : scope)
+                    }
+                    day.segments[id] = s
+                }
+                day.quota = (0...6).map {
+                    .init(provider: .claude, scope: scope, window: "w", minutes: 10080, reset: monday + 7 * HistoryShard.span,
+                          at: start + 15 * $0 * minute, used: Double($0), rollout: true)
+                }
+            }
+        }
+        let list = try await recorder.taskIndex(.init(), now: now, calendar: calendar).rows
+        let shown = try await recorder.overview(.init(.week, anchor: now, provider: .claude), now: now, calendar: calendar).projects
+        for id in folders.keys {
+            let task = try XCTUnwrap(list.first { $0.id == id }).usage.estimatedPoints
+            let folder = try XCTUnwrap(shown.first { $0.project == id }).usage.estimatedPoints
+            XCTAssertEqual(folder == nil, ["unpriced", "mixed"].contains(id), id)
+            // A folder can hold tasks from before the first reading, too.
+            if id == "earlier" { XCTAssertNil(task) }
+            else { XCTAssertEqual(task ?? -1, folder ?? -1, accuracy: 1e-6, id) }
+        }
+    }
+
+    func testTaskIndexSortsFiltersAndPagesEveryTask() async throws {
+        var segments: [HistorySegment] = []
+        for i in 0..<120 {
+            let start = monday + (i % 3) * day + 8 * hour + (i / 3) * 5 * minute
+            let model = i.isMultiple(of: 2) ? "claude-opus-5-5" : "claude-sonnet-5-5"
+            var s = segment("t\(i)", start, minutes: i % 4 + 1, model: model)
+            // Speeds vary; every eleventh task has no timing.
+            var r = request("r\(i)", start, model: model, output: 100 + (i * 37) % 900)
+            if i.isMultiple(of: 11) { r.timing = .unavailable }
+            s.requests = [r.id: r]
+            segments.append(s)
+        }
+        var x = segment("x", monday + 2 * day + 23 * hour + 50 * minute, minutes: 30)
+        x.requests = ["x1": request("x1", monday + 2 * day + 23 * hour + 55 * minute, output: 5000),
+                      "x2": request("x2", monday + 3 * day + 10 * minute, output: 5000)]
+        segments.append(x)
+        let recorder = try await recorder(segments)
+        var query = HistoryTaskQuery()
+        query.range = .sevenDays
+
+        let newest = try await recorder.taskIndex(query, now: now, calendar: calendar)
+        XCTAssertEqual(newest.count, 121)
+        XCTAssertEqual(newest.total, 122, "Newest lists a task under each day it ran")
+        XCTAssertEqual(newest.pages, 3)
+        XCTAssertEqual(newest.rows.count, 50)
+        XCTAssertEqual(newest.rows.first?.id, "x")
+        XCTAssertEqual(newest.rows.first?.day, monday + 3 * day)
+        XCTAssertEqual(newest.rows.map(\.day), newest.rows.map(\.day).sorted(by: >))
+        XCTAssertEqual(newest.usage.runningMS, segments.reduce(0) { $0 + $1.last - $1.start })
+        let last = try await recorder.taskIndex(query, now: now, calendar: calendar, offset: 100)
+        XCTAssertEqual(last.offset, 100); XCTAssertEqual(last.rows.count, 22)
+        let clamped = try await recorder.taskIndex(query, now: now, calendar: calendar, offset: 999)
+        XCTAssertEqual(clamped.offset, 100)
+        XCTAssertEqual(newest.rows.prefix(2).map(\.id), ["x", "x"])
+        XCTAssertEqual(Set((newest.rows + last.rows).map(\.id)).count, 71)
+
+        func all(_ sort: HistoryTaskSort) async throws -> [HistoryTaskRow] {
+            query.sort = sort
+            var rows: [HistoryTaskRow] = [], offset = 0
+            while true {
+                let page = try await recorder.taskIndex(query, now: now, calendar: calendar, offset: offset)
+                rows += page.rows
+                offset += HistoryTaskIndex.pageSize
+                if offset >= page.total { return rows }
+            }
+        }
+        let tokens = try await all(.tokens)
+        XCTAssertEqual(tokens.count, 121, "Other sorts list each task once")
+        XCTAssertEqual(tokens.map(\.usage.tokens.total), tokens.map(\.usage.tokens.total).sorted(by: >))
+        let merged = try XCTUnwrap(tokens.first)
+        XCTAssertEqual(merged.id, "x")
+        XCTAssertEqual(merged.day, monday + 2 * day)
+        XCTAssertEqual(merged.usage.requests, 2)
+        XCTAssertEqual(merged.usage.runningMS, 30 * minute)
+        XCTAssertEqual(merged.usage.tasks, 1)
+        XCTAssertEqual(merged.start, x.start); XCTAssertEqual(merged.last, x.last)
+        XCTAssertEqual(merged.rate.samples, 2)
+
+        let duration = try await all(.duration)
+        XCTAssertEqual(duration.map(\.usage.runningMS), duration.map(\.usage.runningMS).sorted(by: >))
+        let value = try await all(.value)
+        XCTAssertEqual(value.map(\.usage.api.total), value.map(\.usage.api.total).sorted(by: >))
+        let slowest = try await all(.slowest)
+        let medians = slowest.map(\.rate.median)
+        let timed = medians.prefix { $0 != nil }.map { $0! }
+        XCTAssertEqual(timed, timed.sorted())
+        XCTAssertEqual(medians.count - timed.count, 11, "Tasks without a speed come last")
+
+        query.sort = .newest
+        query.model = "claude-sonnet-5-5"
+        let sonnet = try await recorder.taskIndex(query, now: now, calendar: calendar)
+        XCTAssertEqual(sonnet.count, 60)
+        XCTAssertEqual(Set(sonnet.models.map(\.model)), ["claude-opus-5-5", "claude-sonnet-5-5"])
+        query.model = nil
+        // Tuesday 08:00 from the Stats heat map.
+        query.slot = 24 + 8
+        let slot = try await recorder.taskIndex(query, now: now, calendar: calendar)
+        XCTAssertEqual(slot.count, 12)
+        XCTAssertTrue(slot.rows.allSatisfy { $0.day == monday + day })
+        query.slot = nil
+        query.range = .span(monday + 3 * day, monday + 3 * day + day)
+        let thursday = try await recorder.taskIndex(query, now: now, calendar: calendar)
+        XCTAssertEqual(thursday.rows.map(\.id), ["x"])
+        XCTAssertEqual(thursday.rows.first?.usage.runningMS, 20 * minute)
+    }
+}

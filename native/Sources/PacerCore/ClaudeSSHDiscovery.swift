@@ -57,13 +57,14 @@ public actor ClaudeSSHDiscovery {
         guard !codex.isEmpty || !saved.isEmpty else { return [] }
         let signature = sshSignature(userHome: userHome)
         var result: [RemoteActivityTarget] = [], keys: [String: Int] = [:]
-        for target in codex {
-            let key = await routeKey(host: target.effectiveSSHHost, port: target.sshPort, userHome: userHome, signature: signature)
+        for var target in codex {
+            let (key, route) = await routeKey(host: target.effectiveSSHHost, port: target.sshPort, userHome: userHome, signature: signature)
             guard !Task.isCancelled else { return [] }
+            target.historyRoute = route
             if keys[key] == nil { keys[key] = result.count; result.append(target) }
         }
         for config in saved {
-            let key = await routeKey(host: config.host, port: config.port, userHome: userHome, signature: signature)
+            let (key, route) = await routeKey(host: config.host, port: config.port, userHome: userHome, signature: signature)
             guard !Task.isCancelled else { return [] }
             if let index = keys[key] {
                 // Preserve the existing Codex source identity and its SSH alias.
@@ -77,6 +78,7 @@ public actor ClaudeSSHDiscovery {
             keys[key] = result.count
             result.append(.init(id: "remote-ssh-discovered:" + alias, name: config.name, alias: alias, home: "~/.claude",
                 sshDestination: simple ? nil : config.host, sshPort: config.port, sshIdentityFile: config.identity))
+            result[result.count - 1].historyRoute = route
         }
         return result
     }
@@ -114,7 +116,7 @@ public actor ClaudeSSHDiscovery {
         }
     }
 
-    private func routeKey(host: String, port: Int?, userHome: URL, signature: String?) async -> String {
+    private func routeKey(host: String, port: Int?, userHome: URL, signature: String?) async -> (String, String?) {
         let key = RouteKey(host: host, port: port, userHome: userHome.path)
         let generation = networkGeneration
         let route: ClaudeSSHRoute?
@@ -123,15 +125,18 @@ public actor ClaudeSSHDiscovery {
             route = cached.route
         } else {
             route = await resolve(host, port)
-            guard !Task.isCancelled else { return "" }
+            guard !Task.isCancelled else { return ("", nil) }
             if generation == networkGeneration {
                 if routes.count >= 512 { routes.removeAll() }
                 routes[key] = .init(route: route, signature: signature, resolvedAt: uptime())
             }
         }
-        if let route { return [route.hostname, route.user, String(route.port)].joined(separator: "\u{0}") }
+        if let route {
+            let key = [route.hostname, route.user, String(route.port)].joined(separator: "\u{0}")
+            return (key, digest(key))
+        }
         // A safe saved host still appears as retrying if its SSH config is broken.
-        return [host, String(port ?? 22)].joined(separator: "\u{0}")
+        return ([host, String(port ?? 22)].joined(separator: "\u{0}"), nil)
     }
     private func digest(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
@@ -144,10 +149,11 @@ public actor ClaudeSSHDiscovery {
         guard !targets.isEmpty else { return [] }
         let signature = sshSignature(userHome: userHome)
         var keys: [String: Int] = [:], result: [RemoteActivityTarget] = []
-        for target in targets {
-            let key = await routeKey(host: target.effectiveSSHHost, port: target.sshPort, userHome: userHome, signature: signature)
+        for var target in targets {
+            let (key, route) = await routeKey(host: target.effectiveSSHHost, port: target.sshPort, userHome: userHome, signature: signature)
             guard !Task.isCancelled else { return [] }
             if let index = keys[key] { result[index].sameMachineIDs.append(target.id); continue }
+            target.historyRoute = route
             keys[key] = result.count; result.append(target)
         }
         return result

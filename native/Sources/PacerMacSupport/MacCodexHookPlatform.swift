@@ -46,7 +46,8 @@ public struct MacCodexHookPlatform: CodexHookPlatform {
             let launcher = try installationFile(launcherURL)
             let program = try installationFile(CodexHookProgram.script(home: home))
             return .init(launcherSHA256: launcher?.digest, launcherUsable: launcher.map { $0.mode & S_IXUSR != 0 } ?? false,
-                         runtimeAvailable: runtimeAvailable, programSHA256: program?.digest, policySnapshot: try policySnapshot())
+                         runtimeAvailable: runtimeAvailable, programSHA256: program?.digest, policySnapshot: try policySnapshot(),
+                         programCurrent: program?.digest == CodexHookProgram.source.map(ClaudeQuotaDecoder.digest))
         } catch {
             return nil
         }

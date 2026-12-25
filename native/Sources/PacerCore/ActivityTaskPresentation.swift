@@ -186,6 +186,9 @@ public struct ActivityTaskRowPresentation: Sendable {
     public let phase: ActivityPhase
     public let title: String
     public let status: String
+    /// What the activity itself does, without what `status` adds: a run's mode
+    /// and access, or the task's other work.
+    package let detail: String
     public let symbol: TaskSymbol
     public let attention: PendingAttentionRequest.Kind?
     public let unread: Bool
@@ -419,7 +422,8 @@ public struct ActivityTaskRowPresentation: Sendable {
         contextLevel = options.showContextLevel && !needsUser ? parent.contextLevel : nil
         compactingSince = needsUser ? nil : parent.compactingSince(at: now)
         title = Self.title(activity, hideProjects: options.hideProjects)
-        var text = phase == .completed ? activity.endingLabel : activity.detail(at: now)
+        detail = phase == .completed ? activity.endingLabel : activity.detail(at: now)
+        var text = detail
         if let link = activity.codexDelegation { text = Self.delegationStatus(link, title: title, phase: phase, detail: text) }
         if group?.waitingForSubagents == true {
             text = L10n.text("subagent.waiting_parent")

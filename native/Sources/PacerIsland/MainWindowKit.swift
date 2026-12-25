@@ -7,7 +7,7 @@ import SwiftUI
 /// adapt to light and dark; the island's components sit on `islandSurface`,
 /// which stays dark like the island itself.
 enum MainPalette {
-    private static func dynamic(dark: NSColor, light: NSColor) -> Color {
+    static func dynamic(dark: NSColor, light: NSColor) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
         })
@@ -24,20 +24,27 @@ enum MainPalette {
     /// The island is always dark, so its components keep a dark card.
     static let islandSurface = Color(red: 0.141, green: 0.141, blue: 0.157)
     static let positive = Color(red: 0.2, green: 0.84, blue: 0.29)
-    static let attention = PacerPalette.attention
+    static let attention = dynamic(dark: NSColor(PacerPalette(isLight: false).attention), light: NSColor(PacerPalette(isLight: true).attention))
 }
 
 /// A scrolling page with its content in one centered column.
 struct MainPage<Content: View>: View {
     var maxWidth: CGFloat = 640
+    /// The page scrolls back to its top whenever this value changes.
+    var resetScroll: AnyHashable? = nil
     @ViewBuilder let content: Content
+    private static var top: String { "MainPage.top" }
 
     var body: some View {
-        CueScrollView(fade: .into(MainPalette.page)) {
-            VStack(alignment: .leading, spacing: 22) { content }
-                .frame(maxWidth: maxWidth, alignment: .leading)
-                .padding(.horizontal, 32).padding(.top, 22).padding(.bottom, 32)
-                .frame(maxWidth: .infinity)
+        ScrollViewReader { proxy in
+            CueScrollView(fade: .into(MainPalette.page)) {
+                VStack(alignment: .leading, spacing: 22) { content }
+                    .frame(maxWidth: maxWidth, alignment: .leading)
+                    .padding(.horizontal, 32).padding(.top, 22).padding(.bottom, 32)
+                    .frame(maxWidth: .infinity)
+                    .id(Self.top)
+            }
+            .onChange(of: resetScroll) { _, _ in proxy.scrollTo(Self.top, anchor: .top) }
         }
         .background(MainPalette.page)
     }
@@ -137,6 +144,8 @@ private struct ScrollerFlash: NSViewRepresentable {
 struct PageHeader<Leading: View, Trailing: View>: View {
     let title: String
     var subtitle: String? = nil
+    /// Follows the subtitle on its line.
+    var note: AnyView? = nil
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
 
@@ -146,7 +155,10 @@ struct PageHeader<Leading: View, Trailing: View>: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.system(size: 22, weight: .bold)).accessibilityAddTraits(.isHeader)
                 if let subtitle {
-                    Text(subtitle).font(.system(size: 12.5)).foregroundStyle(.secondary).monospacedDigit()
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(subtitle)
+                        if let note { note }
+                    }.font(.system(size: 12.5)).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
             Spacer(minLength: 12)
@@ -164,6 +176,45 @@ extension PageHeader where Leading == EmptyView, Trailing == EmptyView {
 extension PageHeader where Leading == EmptyView {
     init(title: String, subtitle: String? = nil, @ViewBuilder trailing: () -> Trailing) {
         self.init(title: title, subtitle: subtitle, leading: { EmptyView() }, trailing: trailing)
+    }
+}
+
+/// A part of a page: its gray name above its cards, with column names or
+/// controls at the end of that line. With `open` the name leads to the page
+/// that has more.
+struct MainSection<Trailing: View, Content: View>: View {
+    let title: String
+    var note: String?
+    var open: (() -> Void)?
+    var help = ""
+    @ViewBuilder var trailing: Trailing
+    @ViewBuilder var content: Content
+    @State private var hovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let open {
+                    Button(action: open) {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            label
+                            Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold)).accessibilityHidden(true)
+                        }.foregroundStyle(hovered ? .primary : .secondary).contentShape(Rectangle())
+                    }.buttonStyle(.plain).onHover { hovered = $0 }.help(help).accessibilityHint(help)
+                } else { label.foregroundStyle(.secondary).help(help) }
+                if let note { Text(note).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1) }
+                Spacer(minLength: 8)
+                trailing
+            }
+            .frame(minHeight: 18).padding(.horizontal, 4)
+            content
+        }
+    }
+    private var label: some View { Text(title).font(.system(size: 12, weight: .semibold)).fixedSize().accessibilityAddTraits(.isHeader) }
+}
+extension MainSection where Trailing == EmptyView {
+    init(title: String, note: String? = nil, open: (() -> Void)? = nil, help: String = "", @ViewBuilder content: () -> Content) {
+        self.init(title: title, note: note, open: open, help: help, trailing: { EmptyView() }, content: content)
     }
 }
 
@@ -356,9 +407,11 @@ struct OutlineMenu<Value: Hashable>: View {
     let options: [(Value, String)]
     var sections: [(String, [(Value, String)])] = []
     var selectionLabel: String? = nil
+    var flexible = false
+    /// A symbol before the choice, such as the arrows of a sort menu.
+    var icon: String? = nil
     /// A sound menu lets the user hear the current choice again.
     var reselectsCurrent = false
-    @State private var hovering = false
 
     private var current: String { selectionLabel ?? options.first { $0.0 == selection }?.1 ?? "—" }
 
@@ -371,14 +424,29 @@ struct OutlineMenu<Value: Hashable>: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-        Menu {
+        OutlineMenuButton(title: title, current: current, icon: icon, fixed: sections.isEmpty && !flexible) {
             items(options)
             ForEach(sections.indices, id: \.self) { index in
                 Section(sections[index].0) { items(sections[index].1) }
             }
-        } label: {
+        }
+    }
+}
+
+/// A menu drawn as an outlined control.
+struct OutlineMenuButton<Items: View>: View {
+    /// Spoken as its name; `current` is what it shows.
+    let title, current: String
+    var icon: String? = nil
+    var fixed = true
+    @ViewBuilder let items: Items
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        Menu { items } label: {
             HStack(spacing: 6) {
+                if let icon { Image(systemName: icon).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary) }
                 Text(current).font(.system(size: 12.5)).lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.secondary)
             }
@@ -387,10 +455,10 @@ struct OutlineMenu<Value: Hashable>: View {
             .overlay(shape.strokeBorder(Color.primary.opacity(hovering ? 0.28 : 0.16)))
             .contentShape(shape)
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: sections.isEmpty, vertical: true)
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: fixed, vertical: true)
         .onHover { hovering = $0 }
         .accessibilityLabel(title)
-        .accessibilityValue(current)
+        .accessibilityValue(current == title ? "" : current)
     }
 }
 
@@ -586,6 +654,7 @@ struct MainSegmented<Value: Hashable>: View {
     @Binding var selection: Value
     var label: String = ""
     var expandsToFitLabels = false
+    var disabledOptions: Set<Value> = []
 
     var body: some View {
         let layout = expandsToFitLabels ? AnyLayout(ProportionalSegments()) : AnyLayout(HStackLayout(spacing: 0))
@@ -603,6 +672,8 @@ struct MainSegmented<Value: Hashable>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(disabledOptions.contains(option.value))
+                .opacity(disabledOptions.contains(option.value) ? 0.45 : 1)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }

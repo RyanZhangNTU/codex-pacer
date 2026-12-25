@@ -265,3 +265,265 @@ final class ClaudeActivityMonitorTests: XCTestCase {
         await monitor.shutdown()
     }
 }
+
+extension ClaudeActivityMonitorTests {
+    // Accessed exclusively on the recorder queue.
+    private final class RunnerStore: HistoryStorage, @unchecked Sendable {
+        var files = [String: Data]()
+        func prepare() {}
+        func names() -> Set<String> { Set(files.keys) }
+        func read(_ name: String) throws -> Data {
+            guard let value = files[name] else { throw CocoaError(.fileReadNoSuchFile) }
+            return value
+        }
+        func replace(_ name: String, with bytes: Data) { files[name] = bytes }
+        func remove(_ name: String) { files[name] = nil }
+    }
+
+    func testRunnerHistoryRequiresCodexAndFollowsReviewAndChildUntilLedgerLoss() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let recorder = HistoryRecorder(storage: RunnerStore(), clock: { now })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex, .claude])
+        let script = #"""
+        import sys,json,uuid
+        def send(kind,**data):print(json.dumps(dict(data,kind=kind)),flush=True)
+        enabled=sys.argv[-1].endswith(' history-v1')
+        parent,review,child=[str(uuid.UUID(int=i)) for i in (1,2,3)]
+        run=dict(session='s',run='a'*64,created=1,status='running',mode='review',thread=parent,
+                 childThreads=[review,child],write=False,worktree=False,usage=dict(input_tokens=900,output_tokens=999))
+        send('delegationLedger',removed=[],runs=[run])
+        send('delegationHistory',version=1,root='a'*64,at=1800000000000)
+        send('delegationThreads',threads=[parent,review,child])
+        def record(pos,outer,**p):
+            return dict(pos=pos,type=outer,timestamp='2027-01-15T08:00:00Z',payload=p)
+        for tid in [child,review,parent]:
+            meta=dict(id=tid,embedded=True,delegated=True,ignoredSession=False,project='sample')
+            if tid!=parent:meta['parent_thread_id']=parent
+            if tid==review:meta['source']=dict(subagent='review')
+            records=[record(10,'session_meta',**meta),record(20,'event_msg',type='task_started',turn_id='t'),
+                     record(30,'token_usage_record',thread_id=tid,turn_id='t',response_id='r',usage=dict(output_tokens=12))]
+            send('delegationActivity',thread=tid,start=0,end=30,reset=True,generation='b'*32,prelude=0,records=records)
+        send('delegationLedger',removed=[['s','a'*64]],runs=[])
+        send('delegationThreads',threads=[])
+        send('delegationActivity',thread=tid,start=30,end=40,reset=False,generation='b'*32,prelude=0,
+             records=[record(40,'token_usage_record',thread_id=tid,turn_id='t',response_id='late',usage=dict(output_tokens=120))])
+        send('status',connected=True,claudeHome=True,watchingLogs=enabled)
+        sys.stdin.read()
+        """#
+        let monitor = ClaudeActivityMonitor(sshExecutable: try executable(in: fixture.root, script: script))
+        let host = target("fixture")
+        await monitor.start(home: fixture.home, remoteHistory: factory, remoteTargets: [host]) { _, _, _, _ in }
+        let delivered = try await TestWait.until { await monitor.statuses()[host.id]?.connected == true }
+        XCTAssertTrue(delivered, "delivered")
+        let status = await monitor.statuses()[host.id]
+        XCTAssertEqual(status?.watchingLogs, true)
+        let rows = HistoryDay.joinedSegments(await recorder.records(in: .init(start: now, duration: 60)))
+        XCTAssertEqual(rows.count, 3)
+        let root = try XCTUnwrap(rows.first { $0.parent == nil })
+        XCTAssertEqual(rows.filter { $0.parent == root.session }.count, 2)
+        XCTAssertTrue(rows.allSatisfy { $0.origin == .delegated && $0.provider == .codex && $0.transport == .ssh }, "origin and transport")
+        XCTAssertEqual(rows.flatMap { $0.requests.values }.compactMap(\.tokens.output), [12,12,12])
+        XCTAssertTrue(rows.allSatisfy { $0.incomplete && $0.marks.contains { $0.state == .gap } }, "ledger loss")
+        await monitor.shutdown()
+    }
+}
+
+extension ClaudeActivityMonitorTests {
+    func testClaudeAndRunnerSwitchOnOnePipeAndEOFDrainsHistoryWithoutPublication() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let recorder = HistoryRecorder(storage: RunnerStore(), clock: { now })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+        let script = #"""
+        import sys,json,pathlib
+        cmd=sys.argv[-1]
+        assert cmd.endswith(' history-v1') and not cmd.endswith(' claude-history-v1 history-v1')
+        with pathlib.Path(__file__).with_name('starts').open('a') as f:f.write('1')
+        def send(kind,**fields):print(json.dumps(dict(fields,kind=kind)),flush=True)
+        def status(n):send('status',connected=True,claudeHome=True,scans=n)
+        def block(r):
+            send('claudeBatch',baselineFinal=True,records=[dict(origin='transcript',sessionId='s',promptId='p',kind='modelBlock',
+                messageId='m'+r,requestId=r,at=1800000003,outputTokens=80,toolIds=[],historyModel='claude-haiku-5-5',input=10,read=1,write=0)])
+        # Legacy activity followed by incompatible and disabled handshakes.
+        send('claudeBatch',baselineFinal=True,records=[dict(origin='transcript',sessionId='s',promptId='p',kind='metadata',
+             title='Live title',project='demo',model='claude-haiku-5-5',at=1800000000),
+             dict(origin='transcript',sessionId='s',promptId='p',kind='prompt',at=1800000000)])
+        block('old')
+        send('claudeHistory',version=1,root='c'*64,at=1800000000000)
+        block('disabled')
+        thread='019a0000-0000-7000-8000-000000000001'
+        send('delegationHistory',version=1,root='b'*64,at=1800000000000)
+        send('delegationThreads',threads=[thread])
+        def record(pos,kind,**fields):return dict(pos=pos,type=kind,timestamp='2027-01-15T08:00:00Z',payload=fields)
+        send('delegationActivity',thread=thread,start=0,end=30,reset=True,generation='b'*32,prelude=0,
+             records=[record(10,'session_meta',id=thread,delegated=True,embedded=True,ignoredSession=False),
+                      record(20,'event_msg',type='task_started',turn_id='t'),
+                      record(30,'token_usage_record',thread_id=thread,turn_id='t',response_id='r',usage=dict(output_tokens=12))])
+        status(1)
+        for line in sys.stdin:
+            setting=json.loads(line)
+            if setting.get('claudeHistory') is True and setting.get('runnerHistory') is False:
+                send('claudeHistory',version=0,root='c'*64,at=1800000000000);block('bad')
+                send('claudeHistory',version=1,root='c'*64,at=1800000000000)
+                block('accepted');status(2)
+            elif setting.get('claudeHistory') is False and setting.get('runnerHistory') is True:
+                block('after');status(3)
+            elif setting.get('claudeHistory') is True:
+                send('claudeHistory',version=1,root='c'*64,at=1800000000000)
+                send('claudeBatch',baselineFinal=True,records=[dict(origin='hook',kind='prompt',sessionId='s',promptId='last',at=1800000004)])
+                break
+        """#
+        let monitor = ClaudeActivityMonitor(sshExecutable: try executable(in: fixture.root, script: script), clock: { now })
+        let host = target("fixture")
+        await monitor.start(home: fixture.home, remoteHistory: factory, remoteTargets: [host]) { _, _, _, _ in }
+        func waitFor(_ n: Int) async throws {
+            let done = try await TestWait.until { await monitor.statuses()[host.id]?.fallbackScans == n }
+            XCTAssertTrue(done)
+        }
+        func segments() async -> [HistorySegment] {
+            HistoryDay.joinedSegments(await recorder.records(in: DateInterval(start: now, duration: 60)))
+        }
+        try await waitFor(1)
+        let live = await monitor.activities().first { $0.sourceHostID == host.id }
+        XCTAssertEqual(live?.title, "Live title")
+        XCTAssertEqual(live?.project, "demo")
+        XCTAssertEqual(live?.modelName, "claude-haiku-5-5")
+        XCTAssertEqual(live?.phase, .running)
+        let runner = await segments()
+        XCTAssertEqual(runner.map(\.provider), [.codex])
+        XCTAssertEqual(runner.first?.requests.values.first?.tokens.output, 12)
+        factory.update(providers: [.claude])
+        await monitor.updateRemoteHistory()
+        try await waitFor(2)
+        let recorded = await segments().filter { $0.provider == .claude }
+        XCTAssertEqual(recorded.flatMap { $0.requests.values }.compactMap(\.tokens.total), [91])
+        factory.update(providers: [.codex])
+        await monitor.updateRemoteHistory()
+        try await waitFor(3)
+        factory.update(providers: [.codex, .claude])
+        await monitor.updateRemoteHistory()
+        let ended = try await TestWait.until { await monitor.statuses()[host.id]?.connected == false }
+        XCTAssertTrue(ended)
+        let all = await segments().filter { $0.provider == .claude }
+        XCTAssertEqual(all.count, 2)
+        XCTAssertEqual(all.flatMap { $0.requests.values }.count, 1)
+        XCTAssertTrue(all.contains { $0.marks.last?.state == .gap })
+        XCTAssertEqual(try String(contentsOf: fixture.root.appendingPathComponent("starts")), "1")
+        await monitor.shutdown()
+    }
+
+    /// The shipped helper on a machine that works on while Pacer is away.
+    func testReconnectedHostSendsWhatItWroteMeanwhile() async throws {
+        try await reconnect(skew: 0)
+    }
+    func testAHostWithAWrongClockIsRecordedInThisMacsTime() async throws {
+        try await reconnect(skew: 3600)
+        try await reconnect(skew: -3600)
+    }
+    /// `skew`: what this Mac's clock shows more than the host's.
+    private func reconnect(skew: TimeInterval) async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let host = fixture.root.appendingPathComponent("host"), folder = host.appendingPathComponent(".claude/projects/-work-sample")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let transcript = folder.appendingPathComponent("session.jsonl"), stamps = ISO8601DateFormatter()
+        stamps.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        FileManager.default.createFile(atPath: transcript.path, contents: nil)
+        var last: String?
+        func write(_ type: String, _ fields: [String: Any]) throws {
+            let id = UUID().uuidString
+            var row: [String: Any] = ["type": type, "uuid": id, "sessionId": "session", "cwd": "/work/sample", "timestamp": stamps.string(from: Date())]
+            if let last { row["parentUuid"] = last }
+            last = id
+            let file = try FileHandle(forWritingTo: transcript); defer { try? file.close() }
+            try file.seekToEnd()
+            try file.write(contentsOf: JSONSerialization.data(withJSONObject: row.merging(fields) { $1 }) + Data([10]))
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        func prompt(_ turn: String) throws {
+            try write("user", ["promptId": turn, "origin": ["kind": "human"], "message": ["role": "user", "content": "PRIVATE"]])
+        }
+        func reply(_ id: String, tool: String? = nil) throws {
+            let content: [String: Any] = tool.map { ["type": "tool_use", "id": $0, "name": "Bash", "input": [String: String]()] } ?? ["type": "text", "text": "PRIVATE"]
+            try write("assistant", ["requestId": id, "message": ["id": "m-" + id, "role": "assistant", "model": "claude-haiku-5-5",
+                "stop_reason": tool == nil ? "end_turn" : "tool_use", "content": [content], "usage": ["input_tokens": 10,
+                "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 50]]])
+            guard tool == nil else { return }
+            try write("system", ["subtype": "stop_hook_summary", "preventedContinuation": false, "hookErrors": [String](), "hookAdditionalContext": [String]()])
+        }
+        func result(_ turn: String, _ tool: String) throws {
+            try write("user", ["promptId": turn, "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": tool, "content": "PRIVATE"]]]])
+        }
+        let ssh = try executable(in: fixture.root, script: """
+        import os,sys
+        os.environ['HOME']=\(String(reflecting: host.path))
+        os.execv('/bin/sh',['/bin/sh','-c',sys.argv[-1]])
+        """)
+        let clock: @Sendable () -> Date = { Date().addingTimeInterval(skew) }
+        let recorder = HistoryRecorder(storage: RunnerStore(), clock: clock), start = clock()
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.claude])
+        let monitor = ClaudeActivityMonitor(sshExecutable: ssh, clock: clock), target = target("fixture")
+        func turns() async -> [HistorySegment] {
+            HistoryDay.joinedSegments(await recorder.records(in: .init(start: start.addingTimeInterval(-60), duration: 600))).sorted { $0.start < $1.start }
+        }
+        await monitor.start(home: fixture.home, remoteHistory: factory, remoteTargets: [target]) { _, _, _, _ in }
+        let connected = try await TestWait.until { await monitor.statuses()[target.id]?.connected == true }
+        XCTAssertTrue(connected)
+        try prompt("one"); try reply("a", tool: "t1")
+        await monitor.refresh(remoteTargetID: target.id)
+        let seen = try await TestWait.until { await turns().first?.requests.count == 1 }
+        XCTAssertTrue(seen)
+        await monitor.updateRemoteTargets([])
+        let lost = await turns()
+        XCTAssertEqual(lost.map(\.incomplete), [true])
+        // Nobody listens.
+        try result("one", "t1"); try reply("b"); try prompt("two"); try reply("c", tool: "t2"); try result("two", "t2"); try reply("d")
+        try prompt("three"); try reply("e", tool: "t3")
+        await monitor.updateRemoteTargets([target])
+        let recovered = try await TestWait.until { let rows = await turns(); return rows.count == 3 && !rows.contains(where: \.incomplete) }
+        XCTAssertTrue(recovered)
+        let rows = await turns()
+        XCTAssertEqual(rows.map(\.requests.count), [2, 2, 1])
+        XCTAssertEqual(rows.map { $0.marks.last?.state }, [.completed, .completed, .running])
+        XCTAssertEqual(rows.map { $0.tools.count }, [1, 1, 1])
+        XCTAssertFalse(rows.contains { $0.marks.contains { $0.state == .gap } })
+        XCTAssertTrue(rows.dropFirst().flatMap { $0.requests.values }.allSatisfy { ($0.duration ?? 0) > 0 }, "They count towards the speed curve")
+        await monitor.shutdown()
+    }
+
+    func testShippedSSHCommandStartsWithIndependentClaudeHandshakeAndFitsBudget() throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let encoded = Data("~/.claude".utf8).base64EncodedString()
+        let command = ClaudeActivityProbe.sshCommand + " " + encoded + " 5.0 claude-history-v1 history-v1"
+        print("CLAUDE WIRE command bytes with both capabilities", command.utf8.count)
+        XCTAssertLessThanOrEqual(command.utf8.count + 8192, 128 * 1024)
+        let child = Process(), input = Pipe(), output = Pipe()
+        child.environment = ["HOME": fixture.root.path, "PATH": "/usr/bin:/bin"]
+        child.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.arguments = ["-c", command]
+        child.standardInput = input
+        child.standardOutput = output
+        try child.run()
+        try input.fileHandleForWriting.write(contentsOf: Data("""
+        {"claudeHistory":false,"runnerHistory":false}
+        {"claudeHistory":true}
+
+        """.utf8))
+        try input.fileHandleForWriting.close()
+        let bytes = output.fileHandleForReading.readDataToEndOfFile()
+        child.waitUntilExit()
+        XCTAssertEqual(child.terminationStatus, 0)
+        let frames = try bytes.split(separator: 10).map { try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0)) as? [String: Any]) }
+        let handshakes = frames.filter { $0["kind"] as? String == "claudeHistory" }
+        XCTAssertEqual(handshakes.count, 3)
+        let root = try XCTUnwrap(handshakes.first?["root"] as? String)
+        XCTAssertEqual(root.count, 64)
+        XCTAssertTrue(handshakes[1]["root"] is NSNull)
+        XCTAssertEqual(handshakes.last?["root"] as? String, root)
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains(fixture.root.path))
+    }
+}

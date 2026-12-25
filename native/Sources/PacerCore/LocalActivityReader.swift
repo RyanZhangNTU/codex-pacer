@@ -13,6 +13,7 @@ public actor LocalActivityReader {
         var writerLostAt: Date?
         var gap: SessionActivity.CodexLogGap?
         var attention = CodexLogAttention()
+        var historyCursor = CodexHistoryCursor()
     }
     private var cursors: [URL: Cursor] = [:]
     private var metadata: [URL: (identity: String, activity: SessionActivity)] = [:]
@@ -32,6 +33,10 @@ public actor LocalActivityReader {
     private let maxFiles = 16
     private let maxBytes = 128 * 1024
     private let startupBytes = 512 * 1024
+    /// What History reads of one append, such as a screenshot or a long output, and of a
+    /// conversation that started while it follows the source: hooks name an automation's
+    /// conversation only when its turn ends, with the whole turn unread.
+    private let historyBytes = 8 * 1024 * 1024
 
     private let fileMetadata: (@Sendable (URL) -> PlatformFileMetadata?)?
     typealias IndexReader = @Sendable (_ home: URL, _ files: [URL]) -> [SessionIndex.Entry]
@@ -71,7 +76,9 @@ public actor LocalActivityReader {
 
     public func read(home: URL, now: Date = Date(), phaseAwareRate: Bool = false,
                      metricsOnly: Bool = false,
-                     subagentStates: [String: SessionActivity.SubagentEvidence] = [:]) -> (activities: [SessionActivity], watchURLs: [URL], excludedIDs: Set<String>, requests: [PendingAttentionRequest]) {
+                     subagentStates: [String: SessionActivity.SubagentEvidence] = [:], history: HistorySource? = nil) -> (activities: [SessionActivity], watchURLs: [URL], excludedIDs: Set<String>, requests: [PendingAttentionRequest]) {
+        var batch = HistoryBatch(), accounting = Set<String>(), attachingFiles = Set<URL>()
+        let appendBytes = history == nil ? maxBytes : historyBytes
         let baseline = observingSince ?? now
         observingSince = baseline
         func retainingCompletion(_ cursor: Cursor) -> Cursor {
@@ -133,10 +140,16 @@ public actor LocalActivityReader {
             if let cursor = cursors[file] { cursors[file] = retainingCompletion(cursor) }
         }
         var unavailable: [SessionActivity] = []
-        for (file, cursor) in cursors where !manager.isReadableFile(atPath: file.path) {
+        func lost(_ cursor: Cursor) {
             var activity = projected(cursor)
-            if ![.completed, .interrupted].contains(activity.phase) { activity.markUnconfirmed() }
+            if ![.completed, .interrupted].contains(activity.phase) {
+                activity.markUnconfirmed()
+                if history != nil, cursor.historyCursor.owns(activity) { batch.add(activity, at: now, .state(.gap)) }
+            }
             unavailable.append(activity)
+        }
+        for (file, cursor) in cursors where !manager.isReadableFile(atPath: file.path) {
+            lost(cursor)
             cursors.removeValue(forKey: file)
             metadata.removeValue(forKey: file)
         }
@@ -148,6 +161,7 @@ public actor LocalActivityReader {
         }.map(\.key)
         let candidates = Array(files.sorted { $0.1 > $1.1 }.prefix(256).map(\.0))
         metadata = metadata.filter { candidates.contains($0.key) }
+        var inheritedReviews = Set<String>()
         if !metricsOnly { for file in candidates {
             let facts = signature(file)
             let identity = facts?.identity ?? "0", size = facts?.size ?? 0
@@ -177,10 +191,14 @@ public actor LocalActivityReader {
             let inherited = Dictionary(CodexSessionOrigin.inheriting(candidates.compactMap { metadata[$0]?.activity })
                 .map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             ignoredIDs = Set(inherited.values.filter(\.isIgnoredCodexSession).map { $0.canonicalized().id })
+            if history != nil {
+                inheritedReviews = Set(inherited.values.filter { $0.isCodexReviewRun && !$0.isInternalReview }.compactMap(\.threadID))
+            }
             selected.removeAll { file in metadata[file].flatMap { inherited[$0.activity.id] }?.isIgnoredCodexSession == true }
             for file in candidates {
                 guard selected.count < maxFiles else { break }
-                guard let value = metadata[file]?.activity, !value.isInternalReview,
+                guard let value = metadata[file]?.activity,
+                      !value.isInternalReview || inheritedReviews.contains(value.threadID ?? ""),
                       inherited[value.id]?.isIgnoredCodexSession != true, !selected.contains(file) else { continue }
                 selected.append(file)
             }
@@ -190,14 +208,16 @@ public actor LocalActivityReader {
         for file in selected {
             guard let facts = signature(file) else {
                 if let cursor = cursors.removeValue(forKey: file) {
-                    var activity = projected(cursor)
-                    if ![.completed, .interrupted].contains(activity.phase) { activity.markUnconfirmed() }
-                    unavailable.append(activity)
+                    lost(cursor)
                 }
                 metadata.removeValue(forKey: file)
                 continue
             }
             let identity = facts.identity, size = facts.size
+            if history != nil, var cursor = cursors[file], cursor.historyCursor.owns(cursor.activity) {
+                cursor.historyCursor.hooks(hooks.historyEvents, activity: cursor.activity, into: &batch)
+                cursors[file] = cursor
+            }
             if var existing = cursors[file], existing.identity == identity, existing.offset == size {
                 if let entry = named.first(where: { $0.url == file }) { existing.activity.updateTitle(entry.title); existing.activity.updateParent(entry.parentThreadID); cursors[file] = existing }
                 continue
@@ -206,15 +226,34 @@ public actor LocalActivityReader {
             defer { try? handle.close() }
             var cursor = cursors[file]
             let attaching = cursor.map { $0.offset > size || $0.identity != identity } ?? true
+            if attaching, let previous = cursor, history != nil, previous.historyCursor.owns(previous.activity) {
+                batch.add(previous.activity, at: now, .state(.gap))
+            }
+            let launch = metadata[file]?.activity.hostLaunchAt?.historyMS
+            let startup = history.map { (launch ?? .min) >= $0.since } == true ? historyBytes : startupBytes
+            var initialHistory: SessionActivity?
             if attaching {
                 var activity = metadata[file]?.activity ?? SessionActivity(id: file.lastPathComponent, phaseAwareRate: phaseAwareRate)
                 activity.setCodexRollout(file)
+                if history != nil, size <= UInt64(startup) {
+                    // The display prelude jumps to the newest turn. Keep the
+                    // contiguous read's earlier turns in History as well.
+                    initialHistory = activity
+                }
                 recoverTurnAnchor(handle: handle, size: size, into: &activity)
+                if activity.turnID == nil { initialHistory = nil }
                 cursor = Cursor(offset: 0, fragment: Data(), activity: activity, identity: identity)
             }
             guard var current = cursor else { continue }
+            if let history, attaching {
+                attachingFiles.insert(file)
+                current.historyCursor.pendingHooks = hooks.historyEvents
+                // Its logs from before this source are read on their own.
+                current.historyCursor.covered = now.historyMS - history.since < 15_000
+            }
             var dropPartial = false
-            let budget = current.offset == 0 ? startupBytes : maxBytes
+            var skipped: (turn: SessionActivity, follows: Bool, rows: Int)?
+            let budget = current.offset == 0 ? startup : appendBytes
             if size - current.offset > UInt64(budget) {
                 // Skipping a large append need not lose the turn. When nothing appended
                 // since the last read starts, ends or sets a turn, the known turn is
@@ -224,6 +263,8 @@ public actor LocalActivityReader {
                 let sameTurn = !attaching && current.activity.turnID != nil && size - current.offset <= Self.boundaryScanLimit
                     && !holdsTurnBoundary(handle: handle, fragment: current.fragment, from: current.offset, to: size)
                 if !sameTurn, current.gap == nil { current.gap = .init(previous: attaching ? nil : current.activity) }
+                let previous = current.activity
+                let followed = history != nil && !attaching && current.historyCursor.owns(previous)
                 current.offset = size - UInt64(budget)
                 current.fragment.removeAll()
                 if !attaching { current.attention.reset() }
@@ -234,6 +275,21 @@ public actor LocalActivityReader {
                 if current.activity.turnID != nil { current.gap = nil }
                 dropPartial = true
                 current.activity.markPartialRate()
+                if history != nil {
+                    current.historyCursor.partial = true
+                    if !attaching { batch.gaps.append(now.historyMS); current.historyCursor.covered = false }
+                    // Only the skipped bytes are lost while the same turn is still followed.
+                    let follows = !attaching && previous.turnID != nil && current.activity.turnID == previous.turnID
+                        && current.activity.parentThreadID == nil && !current.activity.isCodexDelegation
+                    if followed { skipped = (previous, follows, batch.rows.count) }
+                    if !follows { current.historyCursor.skip(at: now) }
+                }
+            }
+            func owned(_ activity: SessionActivity) -> SessionActivity {
+                guard activity.reviewSubthread, inheritedReviews.contains(activity.threadID ?? "") else { return activity }
+                var value = activity
+                value.inheritCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
+                return value
             }
             do {
                 try handle.seek(toOffset: current.offset)
@@ -243,18 +299,41 @@ public actor LocalActivityReader {
                 if dropPartial, let end = current.fragment.firstIndex(of: 10) {
                     current.fragment.removeSubrange(...end)
                 }
-                while let end = current.fragment.firstIndex(of: 10) {
-                    if let value = try? JSONSerialization.jsonObject(with: current.fragment.prefix(upTo: end)) as? [String: Any] {
+                var rest = current.fragment[...]
+                while let end = rest.firstIndex(of: 10) {
+                    if let value = try? JSONSerialization.jsonObject(with: rest[..<end]) as? [String: Any] {
                         if let gap = current.gap { current.activity.recoverCodexEnding(value, after: gap, now: now) }
                         current.activity.consume(value)
+                        if let history {
+                            initialHistory?.consume(value)
+                            if let turn = initialHistory?.turnID, turn == current.activity.turnID { initialHistory = nil }
+                            current.historyCursor.live(value, activity: owned(initialHistory ?? current.activity), since: history.since, into: &batch)
+                        }
                         if current.activity.turnID != nil { current.gap = nil }
                         current.attention.consume(value, activity: current.activity, now: now)
                     }
-                    current.fragment.removeSubrange(...end)
+                    rest = rest[(end + 1)...]
                 }
-                if current.fragment.count > maxBytes { current.fragment.removeAll(); current.attention.reset() }
+                current.fragment = Data(rest)
+                if let skipped, !batch.rows[skipped.rows...].contains(where: { $0.turn == skipped.turn.turnID && $0.ends }) {
+                    batch.add(skipped.turn, at: now, .state(.gap))
+                    if skipped.follows, [.running, .waitingForInput].contains(current.activity.phase) {
+                        batch.state(current.activity, at: now.addingTimeInterval(0.001))
+                    }
+                }
+                if let history { current.historyCursor.settle(owned(current.activity), since: history.since, into: &batch) }
+                if current.fragment.count > appendBytes {
+                    current.fragment.removeAll(); current.attention.reset()
+                    if history != nil {
+                        if !attaching, current.historyCursor.owns(current.activity) { batch.add(current.activity, at: now, .state(.gap)) }
+                        current.historyCursor.skip(at: now); batch.gaps.append(now.historyMS)
+                    }
+                }
                 if let entry = named.first(where: { $0.url == file }) { current.activity.updateTitle(entry.title); current.activity.updateParent(entry.parentThreadID) }
                 if current.activity.isInternalReview || current.activity.isIgnoredCodexSession {
+                    if current.activity.autoReviewThread, let thread = current.activity.threadID { inheritedReviews.remove(thread) }
+                    if history != nil, current.activity.historyAccountingOnly, current.historyCursor.owns(current.activity),
+                       let thread = current.activity.threadID { accounting.insert(thread) }
                     if current.activity.isIgnoredCodexSession { ignoredIDs.insert(current.activity.canonicalized().id) }
                     metadata[file] = (identity, current.activity)
                     cursors.removeValue(forKey: file)
@@ -268,9 +347,7 @@ public actor LocalActivityReader {
                     cursors[file] = retainingCompletion(current)
                 }
             } catch {
-                var activity = projected(retainingCompletion(current))
-                if ![.completed, .interrupted].contains(activity.phase) { activity.markUnconfirmed() }
-                unavailable.append(activity)
+                lost(retainingCompletion(current))
                 cursors.removeValue(forKey: file)
                 metadata.removeValue(forKey: file)
             }
@@ -300,7 +377,10 @@ public actor LocalActivityReader {
                 }
                 if expiry > now { nextRunningExpiry = min(nextRunningExpiry ?? next, next) }
             }
-            if expiry <= now { cursors[file]?.activity.markUnconfirmed(); writerChecks.removeValue(forKey: file) }
+            if expiry <= now {
+                if history != nil, !attachingFiles.contains(file), cursor.historyCursor.owns(activity) { batch.add(activity, at: now, .state(.gap)) }
+                cursors[file]?.activity.markUnconfirmed(); writerChecks.removeValue(forKey: file)
+            }
             else { nextRunningExpiry = min(nextRunningExpiry ?? expiry, expiry) }
         }
         // Parent hints affect the published view and cursor selection, never
@@ -316,6 +396,31 @@ public actor LocalActivityReader {
             .sorted { ($0.lastObserved ?? .distantPast) > ($1.lastObserved ?? .distantPast) }
         // Questions follow the same closed state as their tasks.
         let requests = cursors.values.flatMap { $0.attention.requests(for: closedBySessionEnd(projected($0))) } + activities.compactMap { approval(for: $0) }
+        if let history {
+            for file in attachingFiles {
+                guard let cursor = cursors[file], cursor.historyCursor.owns(cursor.activity) else { continue }
+                batch.attach(closedBySessionEnd(projected(cursor)), since: history.since)
+            }
+            let eligible = Set(activities.compactMap(\.threadID)).union(inheritedReviews)
+            var owners = CodexHistoryGraph()
+            owners.ignored = Set(ignoredIDs.compactMap(AgentProvider.codex.sessionID(in:)))
+            owners.delegated = Set(activities.filter(\.isCodexDelegation).compactMap(\.threadID)).union(inheritedReviews)
+            for value in activities {
+                if let thread = value.threadID { owners.parents[thread] = value.parentThreadID }
+            }
+            owners.resolve()
+            batch.rows = batch.rows.compactMap { row in
+                guard !owners.ignored.contains(row.thread) else { return nil }
+                if !eligible.contains(row.thread) {
+                    guard accounting.contains(row.thread), row.model?.lowercased().hasPrefix("codex-auto-review") == true,
+                          case .request = row.fact else { return nil }
+                }
+                var owned = row
+                if owners.delegated.contains(row.thread) { owned.origin = .delegated }
+                return owned
+            }
+            history.submit(batch)
+        }
         return (activities,
                 watchURLs + watched.sorted { (cursors[$0]?.activity.lastObserved ?? .distantPast) > (cursors[$1]?.activity.lastObserved ?? .distantPast) }, ignoredIDs,
                 requests.filter { !ignoredIDs.contains($0.activity.id) }.map { request in
@@ -375,7 +480,7 @@ public actor LocalActivityReader {
     static let boundaryScanLimit: UInt64 = 8 * 1024 * 1024
     /// The records' own type fields. Inside a tool's output the same words
     /// appear with escaped quotes, so text that mentions them is no boundary.
-    private static let turnBoundaries = ["task_started", "task_complete", "turn_aborted", "turn_context"].flatMap { kind in
+    private static let turnBoundaries = ["task_started", "task_complete", "turn_aborted", "turn_context", "session_meta"].flatMap { kind in
         [#""type":"\#(kind)""#, #""type": "\#(kind)""#].map { Data($0.utf8) }
     }
     /// Whether the unread `fragment` and the file's `from..<to` hold a turn start,

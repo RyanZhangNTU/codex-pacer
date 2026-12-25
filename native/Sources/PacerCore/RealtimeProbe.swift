@@ -235,9 +235,15 @@ enum RealtimeProbe {
                 else:self.listing=False
         def queue_event(self,e):
             method=e.get('method');tid=e['threadId']
-            if self.known.get(tid,{}).get('delegated') or origin_by_thread.get(tid,{}).get('delegated'):
+            private=self.known.get(tid,{}).get('delegated') or origin_by_thread.get(tid,{}).get('delegated')
+            # Titles are live display only: History never stores them, and
+            # Codex for Claude's runs keep theirs on the host.
+            if private:
                 if method=='thread/name/updated':return
-                e.pop('name',None);e.pop('cwd',None)
+                e.pop('name',None)
+            leaf=folder_leaf(e.pop('cwd',None))
+            if leaf and (history_enabled or not private):e['project']=leaf
+            if private:
                 if 'model' in e and not delegation_model(e['model']):e.pop('model')
                 if e.get('reasoningEffort') not in DELEGATION_EFFORTS:e.pop('reasoningEffort',None)
                 if e.get('source') not in ('user','subagent','subagentreview'):e.pop('source',None)
@@ -330,8 +336,9 @@ enum RealtimeProbe {
                     if parent and parent!=tid:
                         meta['parentThreadId']=parent
                         self.queue_thread(parent,priority=True)
-                    for k,bound in (('name',240),('cwd',2048),('model',256)):
+                    for k,bound in (('name',240),('model',256)):
                         if isinstance(thread.get(k),str):meta[k]=thread[k][:bound]
+                    meta['cwd']=thread.get('cwd')
                     if 'model' in meta and 'reasoningEffort' in thread:
                         meta['reasoningEffort']=thread['reasoningEffort'][:32] if isinstance(thread['reasoningEffort'],str) else None
                     self.queue_event(meta)
@@ -388,6 +395,11 @@ enum RealtimeProbe {
     """# + "\n" + RequestLogProbe.library + "\n" + #"""
     def emit(obj):
         data=obj if isinstance(obj,bytes) else (json.dumps(obj,separators=(',',':'))+'\n').encode()
+        if len(data)>1<<20:
+            if isinstance(obj,dict) and len(obj.get('events',()))>1:
+                events=obj['events'];mid=len(events)//2
+                emit(dict(obj,events=events[:mid]));emit(dict(obj,events=events[mid:]));return
+            raise ValueError('frame bound')
         while data:
             written=os.write(1,data);data=data[written:]
     def flush_events(session):
@@ -422,6 +434,9 @@ enum RealtimeProbe {
                         if len(encoded)>=budget-4096:raise ValueError('fallback record bound')
                         yield encoded
         for row in frame['sessions']:
+            if history_enabled:
+                for part in log_parts(row,512):stage(json.dumps(part,separators=(',',':')).encode())
+                continue
             base={k:v for k,v in row.items() if k!='records'}
             base['continuation']=False
             prefix=json.dumps(base,separators=(',',':')).encode()[:-1]+b',"records":['
@@ -451,10 +466,25 @@ enum RealtimeProbe {
     batch_interval=min(5,max(.1,float(sys.argv[3]))) if len(sys.argv)>3 else 5
     index_changes=RuntimeIndexChanges(home) if ssh_lifetime else None
     request_logs=RequestLogTailer() if ssh_lifetime else None
+    history_identity=None;catch_up=None
+    def followed_log(chain):
+        # As in snapshot(): a child belongs to whom its first ancestor belongs.
+        own,top=chain[0]['payload'],chain[-1]['payload']
+        if top.get('ignoredSession') is True or review_log(own):return None
+        return own.get('delegated') is True or top.get('delegated') is True
+    def check_root():
+        global history_identity,catch_up
+        root=history_root(home)
+        if history_identity!=root:
+            history_identity=root;catch_up=None
+            emit(dict(kind='history',version=1,root=root,at=int(time.time()*1000)))
+            cursors.clear();headers.clear();origin_by_thread.clear()
+            if request_logs:request_logs.sync({},0,batch_interval)
+    if history_enabled:check_root()
     discovery_dirty=False;next_discovery=0;index_rechecks=0
     hint_buffer=b'';hints=OrderedDict()
     def read_hints():
-        global hint_buffer,batch_interval,flush_at
+        global hint_buffer,batch_interval,flush_at,catch_up
         data=os.read(0,4096)
         if not data:return False
         hint_buffer+=data
@@ -471,6 +501,9 @@ enum RealtimeProbe {
                     flush_at=now if flush else last_flush+interval
                     if request_logs:request_logs.reschedule(now,interval,flush)
                 continue
+            again=value.get('historyCatchUp') if isinstance(value,dict) else None
+            if history_identity and isinstance(again,dict) and type(again.get('id')) is int and type(again.get('since')) in (int,float):
+                catch_up=RolloutCatchUp('historyCatchUp',again['id'],again['since'],[home/'sessions',home/'archived_sessions'],lambda path:path.open('rb'),followed_log)
             ids=value.get('threadIds') if isinstance(value,dict) and value.get('kind')=='discover' else None
             if not isinstance(ids,list) or len(ids)>32:continue
             for tid in ids:
@@ -504,6 +537,7 @@ enum RealtimeProbe {
                         session.read_thread(tid)
                         if attempt>=3:hints.pop(tid,None)
                         else:hints[tid]=(attempt+1,now+[.5,1,2,5][attempt])
+            if history_enabled and (now>=next_scan or request_logs and request_logs.due is not None and now>=request_logs.due):check_root()
             if now>=next_scan and not local_only:
                 # Reserve the next deadline before reading. A broken log must
                 # not spin on an overdue scan or interrupt a healthy socket.
@@ -514,6 +548,7 @@ enum RealtimeProbe {
             if request_logs:
                 request_logs.sync(session.rollout_paths if session else {},now,batch_interval)
                 request_logs.read(now,batch_interval)
+            if catch_up and not catch_up.step(now+.1,lambda raw:emit((raw+'\n').encode())):catch_up=None
             if session and session.queue and now>=flush_at:
                 flush_events(session);last_flush=now;flush_at=now+batch_interval
             stamp=(bool(session and session.ready),len(session.attached) if session else 0)
@@ -540,6 +575,7 @@ enum RealtimeProbe {
                 if request_logs.due is not None:delay=min(delay,max(.01,request_logs.due-now))
             if session and session.ready and discovery_dirty and not session.listing:delay=min(delay,max(.01,next_discovery-now))
             if once:delay=min(delay,.1,max(.01,once_deadline-now))
+            if catch_up:delay=0
             readers=([ws.s] if ws else [])+([0] if controlled_input else [])
             if index_changes and index_changes.fd>=0:readers.append(index_changes.fd)
             if request_logs and request_logs.fd>=0:readers.append(request_logs.fd)

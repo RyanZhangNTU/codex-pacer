@@ -6,6 +6,7 @@ enum RequestLogProbe {
     static let library = #"""
     class RequestLogTailer:
         def __init__(self,root=None,publish=None,private_thread=None,open_log=None,seed_header=None):
+            self.limit=128 if publish else 512
             self.seed_header=seed_header or (lambda f,tid:header(f))
             self.open_log=open_log or (lambda path:path.open('rb'))
             self.root=root if root is not None else home
@@ -76,9 +77,13 @@ enum RequestLogProbe {
                 if entry is None:continue
                 try:
                     stat=entry['path'].stat();old=entry['cursor'];reset=old is None or old[0]!=stat.st_ino or old[1]>stat.st_size
+                    cut=bool(old and reset)
+                    previous=entry.pop('verified',None) if reset else None
                     offset=0 if reset else old[1];fragment=b'' if reset else old[2]
-                    budget=512*1024 if reset else 128*1024;gap=stat.st_size-offset>budget;records=[]
+                    budget=log_budget(reset);gap=stat.st_size-offset>budget;records=[]
                     with self.open_log(entry['path']) as f:
+                        attrs=os.fstat(f.fileno())
+                        if (attrs.st_dev,attrs.st_ino)!=(stat.st_dev,stat.st_ino):continue
                         if gap:
                             meta=self.seed_header(f,tid)
                             if meta:records.append(meta)
@@ -89,12 +94,11 @@ enum RequestLogProbe {
                     if gap:
                         _,sep,fragment=fragment.partition(b'\n')
                         if not sep:fragment=b''
-                    lines=fragment.split(b'\n');fragment=lines.pop()
-                    for line in lines:
-                        if len(line)>1024*1024:continue
-                        value=parse(line)
-                        if value:records.append(value)
-                    if len(fragment)>1024*1024:fragment=b''
+                    start=offset-len(fragment)
+                    fragment=log_lines(records,fragment,offset)
+                    end=offset-len(fragment)
+                    if any(r['type']=='session_meta' and delegation_uuid(r['payload'].get('id'))==tid for r in records):
+                        entry['verified']=True
                     entry['cursor']=(stat.st_ino,offset,fragment)
                     if self.private_thread(tid) or any(r['type']=='session_meta' and r['payload'].get('id','').lower()==tid and r['payload'].get('delegated') is True for r in records):
                         entry['delegated']=True
@@ -102,13 +106,87 @@ enum RequestLogProbe {
                         projected=[delegated_record(r) for r in records]
                         prelude=sum(r is not None for r in projected[:prelude])
                         records=[r for r in projected if r is not None]
-                    for start in range(0,len(records),512):
-                        self.publish({'kind':'performance','sessions':[{'threadId':tid,'reset':reset and start==0,
-                            'partial':gap and start==0,'preludeCount':prelude if start==0 else 0,'records':records[start:start+512]}]})
+                    row=dict(threadId=tid,reset=reset,partial=gap,preludeCount=prelude,records=records)
+                    if history_enabled and entry.get('verified'):log_range(row,tid,attrs,start,end,cut)
+                    if history_enabled and previous and not entry.get('verified'):row['lostThread']=tid
+                    if records or 'lostThread' in row or 'generation' in row and (end>start or cut):
+                        for part in log_parts(row,self.limit):
+                            self.publish({'kind':'performance','sessions':[part]})
                     if offset<stat.st_size:self.dirty.add(tid)
                 except (OSError,ValueError,RuntimeError,RecursionError):continue
             if self.dirty:self.due=now+interval
         def close(self):
             if self.fd>=0:os.close(self.fd);self.fd=-1
+    class RolloutCatchUp(SecondRead):
+        # Logs stand alone, so one follows the other, the latest first. `whose`
+        # gets the header of a log and those of its ancestors. It returns None
+        # for one that this program does not follow, else whether it is delegated.
+        time=staticmethod(timestamp_ms)
+        def __init__(self,kind,request,since,folders,open_log,whose):
+            self.folders=folders;self.open_log=open_log;self.whose=whose
+            SecondRead.__init__(self,kind,request,since*1000)
+        def read(self):
+            paths={};changed=[];total=0;folders=[str(folder) for folder in self.folders]
+            while folders:
+                yield None
+                folder=folders.pop()
+                try:entries=list(os.scandir(folder))
+                except FileNotFoundError:continue
+                except OSError:self.complete=False;continue
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):folders.append(entry.path);continue
+                    stem,kind=os.path.splitext(entry.name)
+                    tid=delegation_uuid(rollout_thread(stem))
+                    if not tid or kind!='.jsonl' or not entry.is_file(follow_symlinks=False):continue
+                    try:info=entry.stat()
+                    except OSError:continue
+                    paths[tid]=entry.path
+                    if info.st_uid==os.getuid() and info.st_mtime*1000>=self.since:changed.append((info.st_mtime,tid,entry.path))
+            for _,tid,path in sorted(changed,reverse=True):
+                yield None
+                try:
+                    chain=self.chain(tid,path,paths)
+                    delegated=self.whose(chain) if chain else None
+                    if delegated is None:continue
+                    with self.open_log(pathlib.Path(path)) as f:
+                        attrs=os.fstat(f.fileno());window=self.window(f,attrs.st_size)
+                        if window is None:continue
+                        total+=window[1]-window[0]
+                        if total>self.TOTAL:self.complete=False;return
+                        for frame in self.parts(f,tid,attrs,window[0],chain[0],delegated):yield frame
+                except (OSError,ValueError,RuntimeError):self.complete=False
+        def chain(self,tid,path,paths):
+            chain=[]
+            while path and len(chain)<64:
+                try:
+                    with self.open_log(pathlib.Path(path)) as f:
+                        meta=matching_meta(f,tid);head=None if meta else header(f)
+                except (OSError,ValueError):
+                    if chain:break
+                    raise
+                if meta:head={'type':'session_meta','timestamp':meta.pop('_originTimestamp'),'payload':meta}
+                if not head or head['type']!='session_meta' or delegation_uuid(head['payload'].get('id'))!=tid:break
+                chain.append(head);tid=head['payload'].get('parent_thread_id');path=paths.get(tid)
+            return chain
+        def parts(self,f,tid,attrs,offset,head,delegated):
+            keep=delegated_record if delegated else (lambda record:record)
+            f.seek(offset);limit=attrs.st_size
+            if offset:offset+=len(f.readline(self.LINE))
+            # Its latest turn before here goes on in what follows.
+            seeds=[r for r in map(keep,[head,anchor(f,offset,tid) if offset else None]) if r]
+            f.seek(offset);fragment=b'';start=offset
+            while offset<limit:
+                data=f.read(min(self.BLOCK,limit-offset))
+                if not data:break
+                offset+=len(data);fragment+=data;rows=[]
+                fragment=log_lines(rows,fragment,offset);end=offset-len(fragment)
+                rows=[r for r in map(keep,rows) if r]
+                if rows:
+                    row=dict(reset=bool(seeds),partial=False,preludeCount=len(seeds),records=seeds+rows)
+                    for part in log_parts(log_range(row,tid,attrs,start,end,False),512):
+                        yield self.prefix+'false,"sessions":['+json.dumps(part,separators=(',',':'))+']}'
+                    seeds=[]
+                else:yield None
+                start=end
     """#
 }

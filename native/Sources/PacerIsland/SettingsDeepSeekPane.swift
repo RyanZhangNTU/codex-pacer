@@ -51,7 +51,7 @@ struct SettingsDeepSeekSections: View {
     @Binding var speedSource: String
     let hasQuotaRing: Bool
     let openCollapsedBar: () -> Void
-    let openHistory: () -> Void
+    let openQuota: () -> Void
     @Binding var home: String
     let homeIssue: String?
     let commitHome: () -> Void
@@ -75,7 +75,7 @@ struct SettingsDeepSeekSections: View {
                         Text(days >= 365 ? L10n.text("deepseek.runway_year") : L10n.text("deepseek.runway_short", max(1, Int(days.rounded(.down)))))
                             .font(.system(size: 12)).foregroundStyle(.secondary)
                     }
-                    Button(L10n.text("main.quota.trend"), action: openHistory).buttonStyle(.link).font(.system(size: 12.5))
+                    Button(L10n.text("main.quota.trend"), action: openQuota).buttonStyle(.link).font(.system(size: 12.5))
                 }
             }
         }

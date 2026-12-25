@@ -88,6 +88,11 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     public internal(set) var subagentDisplay: SubagentDisplay?
     private(set) var titleWasExplicitlyCleared = false
     public var project: String
+    /// The folder it works in, without the placeholders used until it is known.
+    package var folderName: String? {
+        project.isEmpty || project == provider.displayName || project == "Claude Code" || project == L10n.text("activity.local_task")
+            || provider == .claude && project == sourceHost ? nil : project
+    }
     /// A public provider label for collectors that do not read task titles.
     public private(set) var observedSessionLabel: String?
     public private(set) var threadID: String?
@@ -193,8 +198,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     /// `/review` works in. A Codex for Claude review run works in such a
     /// sub-thread too; there it is the run itself, so it is not one.
     public var isInternalReview: Bool { autoReviewThread || (reviewSubthread && codexOrigin?.delegated != true) }
-    private var autoReviewThread = false
-    private var reviewSubthread = false
+    private(set) var autoReviewThread = false
+    private(set) var reviewSubthread = false
     /// The sub-thread a Codex for Claude review run works in.
     public var isCodexReviewRun: Bool { reviewSubthread && codexOrigin?.delegated == true }
     struct CodexApprovalReviewer: Equatable, Sendable {
@@ -371,6 +376,14 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     // token_count and legacy tool results can omit identity. A child rollout can
     // contain copied ancestor turns, including when the reader attaches mid-file.
     private var ownsRolloutSegment = false
+    var ownsHistorySegment: Bool {
+        !ignoringInheritedHistory && !isIgnoredCodexSession &&
+            (!isInternalReview || historyAccountingOnly) && (parentThreadID == nil || ownsRolloutSegment)
+    }
+    // An auto-review seen in the ordinary read may consume quota. It never
+    // creates a task, watch or alert of its own.
+    var historyAccountingOnly: Bool { isInternalReview && modelName?.lowercased().hasPrefix("codex-auto-review") == true }
+    var historyContinues: Bool { continuedRequestStart != nil }
     mutating func updateParent(_ value: String?) {
         guard let value, let id = provider.validatedSessionID(value), id != threadID else { return }
         parentThreadID = id
@@ -869,7 +882,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             reviewSubthread = reviewSubthread || rawSubagent as? String == "review" || subagent?["review"] != nil
             autoReviewThread = autoReviewThread || ["guardian", "auto_review", "autoreview"].contains(role ?? "") ||
                 ["guardian_review", "auto_review", "autoreview"].contains(threadSource ?? "")
-            if let cwd = payload["cwd"] as? String { project = URL(fileURLWithPath: cwd).lastPathComponent }
+            if let cwd = payload["cwd"] as? String, !cwd.isEmpty { project = URL(fileURLWithPath: cwd).lastPathComponent }
+            else if let leaf = HistoryMetadata.project(payload["project"] as? String) { project = leaf }
             return
         }
         guard !isIgnoredCodexSession else { return }
@@ -1299,6 +1313,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             let configured = event["modelScope"] as? String == "threadConfiguration"
             if !configured { updateModel(in: event, effort: "reasoningEffort", at: date) }
             if let cwd = event["cwd"] as? String { project = URL(fileURLWithPath: cwd).lastPathComponent }
+            else if let leaf = HistoryMetadata.project(event["project"] as? String) { project = leaf }
             let source = (event["source"] as? String ?? "").lowercased().replacingOccurrences(of: "_", with: "")
             if provider == .codex {
                 let model = configured ? event["model"] as? String : modelName

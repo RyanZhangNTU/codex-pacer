@@ -472,6 +472,26 @@ final class DeepSeekActivityTests: XCTestCase {
         XCTAssertFalse(ending.lines.contains(where: \.attaching))
     }
 
+    func testHistoryImportUsesTimestampedHarnessFrames() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = home.appendingPathComponent("sessions/work/session-" + session)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(DeepSeekSessionReader.logName)
+        try (opening + closing).write(to: file)
+        let now = peak.addingTimeInterval(86400)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { now })
+        let input = HistoryImportSources(homes: [.deepseek: [home]], files: HistoryImportTestFiles())
+        let result = try await recorder.startImport(input)
+        XCTAssertEqual(result.requests, 1)
+        let days = await recorder.records(in: .init(start: peak.addingTimeInterval(-86400), end: now))
+        let task = try XCTUnwrap(HistoryDay.joinedSegments(days).first)
+        XCTAssertEqual(task.marks.last?.state, .completed)
+        XCTAssertEqual(task.project, "fixture-project")
+        XCTAssertEqual(task.requests.values.first?.timing, .unavailable)
+    }
+
     func testReaderAttachesExistingLogAndReadsLaterFramesLive() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-dsh-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: home) }

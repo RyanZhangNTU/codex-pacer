@@ -29,6 +29,8 @@ struct ClaudeTranscriptContext: Sendable {
     private var waiting: [String: [Release]] = [:]
     private var awaitedOrder: [String] = []
     private var released: [Release] = []
+    /// The owner of the latest record that has one, in file order.
+    private var latestPrompt: String?
     /// The unread ancestor that the last record's ownership waits for.
     private(set) var awaitedParent: String?
     private(set) var parentLookups = 0
@@ -115,7 +117,11 @@ struct ClaudeTranscriptContext: Sendable {
             if order.count > 512 { nodes.removeValue(forKey: order.removeFirst()) }
             settle(id, prompt: prompt, missing: missing)
         }
-        if prompt == nil { awaitedParent = missing }
+        if prompt == nil { awaitedParent = missing } else { latestPrompt = prompt }
+        // A compaction names no prompt and no parent. One that Claude starts by itself belongs to the turn it
+        // interrupts, written just before it. /compact is a prompt of its own, often typed long after that turn.
+        if prompt == nil, parent == nil, fields["subtype"]?.matchesStringLiteral("compact_boundary") == true,
+           (try? fields["compactMetadata"]?.fields(["trigger"]))?["trigger"]?.matchesStringLiteral("auto") == true { return latestPrompt }
         return prompt
     }
 

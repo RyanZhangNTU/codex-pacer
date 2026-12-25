@@ -254,6 +254,31 @@ final class CodexHookHostTests: XCTestCase {
         XCTAssertTrue(hooks.clientLaunches.isEmpty)
     }
 
+    func testStartupReplacesAnEarlierReleasesProgramAndKeepsTheApproval() async throws {
+        let home = try temporaryHome("codex-program"), hooks = CodexHookHostFixture()
+        let model = try model(home: home, hooks: hooks)
+        try CodexHookHostFixture.seed(home: home)
+        let program = CodexHookProgram.script(home: home), config = CodexHookTrustWatch.trustFile(home: home)
+        try CodexHookHostFixture.write(Data("# An earlier release's program\n".utf8), to: program)
+        let trusted = try Data(contentsOf: config)
+        // That release had confirmed the setup with its own program.
+        let platform = MacCodexHookPlatform(), facts = try XCTUnwrap(platform.hostFacts(home: home))
+        let cli = URL(fileURLWithPath: try XCTUnwrap(model.defaults.string(forKey: "codexExecutable")))
+        let identity = try XCTUnwrap(CodexExecutableIdentity.read(cli, files: platform.files, platform: platform.executables))
+        try store(home).save(CodexHookLocalInspector(files: platform.files, paths: platform.paths)
+            .fingerprint(home: home, executable: identity, hookSet: .full,
+                         host: .init(launcherSHA256: facts.launcherSHA256, launcherUsable: facts.launcherUsable, runtimeAvailable: true,
+                                     programSHA256: facts.programSHA256, policySnapshot: facts.policySnapshot)))
+
+        model.syncCodexHooks(.startup)
+        try await TestWait.until { model.codexHookStatus == .running }
+        XCTAssertEqual(try Data(contentsOf: program), CodexHookProgram.source)
+        XCTAssertEqual(try Data(contentsOf: config), trusted)
+        XCTAssertFalse(hooks.calls.contains { $0.method.hasPrefix("plugin/") || $0.method.hasPrefix("marketplace/") })
+        XCTAssertEqual(try store(home).load()?.programSHA256, platform.hostFacts(home: home)?.programSHA256)
+        XCTAssertEqual(platform.hostFacts(home: home)?.programCurrent, true)
+    }
+
     func testTransientConfigRecheckRetainsRunningUntilScheduledRetry() async throws {
         let home = try temporaryHome("codex-transient"), hooks = CodexHookHostFixture()
         let model = try model(home: home, hooks: hooks)

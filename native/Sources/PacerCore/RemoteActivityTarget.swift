@@ -62,6 +62,9 @@ public struct RemoteActivityTarget: Equatable, Sendable {
     /// Other Desktop entries that reach the same account on the same machine.
     /// One helper reads that machine for all of them.
     public var sameMachineIDs: [String] = []
+    /// Fingerprint of the resolved host, user and port. Never carry the raw
+    /// route beyond discovery. An unresolved alias uses the configured ID.
+    package internal(set) var historyRoute: String?
     /// For reporter setup on a Claude-only SSH route, home is the Claude root
     /// whose installation record names the Codex home verified at setup.
     public var usesDelegationCodexHome = false
@@ -73,6 +76,15 @@ public struct RemoteActivityTarget: Equatable, Sendable {
                 sshDestination: String? = nil, sshPort: Int? = nil, sshIdentityFile: String? = nil) {
         self.id = id; self.name = name; self.alias = alias; self.home = home
         self.sshDestination = sshDestination; self.sshPort = sshPort; self.sshIdentityFile = sshIdentityFile
+    }
+
+    /// History metadata may arrive after the helper starts. It does not
+    /// replace the connection, its setup work or its delegation ledger.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.name == rhs.name && lhs.alias == rhs.alias && lhs.home == rhs.home &&
+        lhs.sshDestination == rhs.sshDestination && lhs.sshPort == rhs.sshPort && lhs.sshIdentityFile == rhs.sshIdentityFile &&
+        lhs.sameMachineIDs == rhs.sameMachineIDs && lhs.usesDelegationCodexHome == rhs.usesDelegationCodexHome &&
+        lhs.additionalDelegationReporter == rhs.additionalDelegationReporter
     }
 
     public var effectiveSSHHost: String { sshDestination ?? alias }
