@@ -172,13 +172,57 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         /// Whether the host has either folder; nil until its helper says.
         var found: Bool?
         var roots: [AntigravityStore.Owner: HostRoot] = [:]
+        /// Its tasks in History: whose data the helper reads there, and the conversations by thread.
+        var history: RemoteHistoryConnection?
+        var handshake: RemoteHistoryHandshake?
+        var ticket: RemoteHistoryTicket?
+        var request = 0
+        var conversations: [String: (history: AntigravityHistory, begun: Bool)] = [:]
         init(target: RemoteActivityTarget) { self.target = target }
+
+        /// What came before the ticket happened while nobody listened.
+        func record(_ rows: [HistoryObservation]) {
+            guard let ticket, !rows.isEmpty else { return }
+            if ticket.resume != nil {
+                var missed = HistoryBatch()
+                missed.rows = rows.filter { $0.at < ticket.since }
+                ticket.recover(missed)
+            }
+            var batch = HistoryBatch()
+            batch.rows = rows
+            ticket.submit(batch)
+        }
+        mutating func receive(_ part: AntigravityRemoteFrame.History) {
+            guard part.request == request, let ticket, ticket.isCurrent else { return }
+            func thread(_ id: String) -> String { part.owner == .cli ? AntigravitySession.cli(id) : id }
+            let id = thread(part.id)
+            var item = conversations[id] ?? (.init(thread: id, parent: part.parent.map(thread), project: part.project, owner: part.owner), false)
+            var rows = item.history.consume(part.records, background: part.background)
+            if !item.begun, !part.more {
+                item.begun = true
+                if let standing = item.history.standing(at: ticket.since) { rows.append(standing) }
+            }
+            conversations[id] = item
+            record(rows)
+        }
+        /// Ends the runs whose own records do not say how they ended.
+        mutating func settle(_ rows: [AntigravityStore.Summary], owner: AntigravityStore.Owner, shown: [SessionActivity]) {
+            guard answering, let ticket, ticket.isCurrent else { return }
+            let tasks = Dictionary(shown.compactMap { row in row.threadID.map { ($0, row) } }, uniquingKeysWith: { first, _ in first })
+            for row in rows {
+                let id = owner == .cli ? AntigravitySession.cli(row.id) : row.id
+                guard var item = conversations[id], item.begun, item.history.isOpen else { continue }
+                record(item.history.conclude(background: row.background, task: tasks[id], now: ticket.now))
+                conversations[id] = item
+            }
+        }
         var answering: Bool { process != nil && lastFrame != nil }
         var source: AntigravityProjection.Source { .init(id: target.id, name: target.name) }
     }
 
     private let io: LocalHarnessIO
     private var history: HistorySource?
+    private var remoteHistory: RemoteHistoryFactory?
     private var app: Root?
     private var cli: Root?
     /// The App folder's scope stays the feed's, whichever folders hold tasks.
@@ -219,7 +263,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         self.io = io; self.schedule = schedule
     }
 
-    func record(in history: HistorySource?) { self.history = history }
+    func record(in history: HistorySource?, remote: RemoteHistoryFactory?) { self.history = history; remoteHistory = remote }
 
     func start(home: URL, policy: ActivityRefreshPolicy, publish: @escaping @Sendable (HarnessActivity) async -> Void) async {
         let old = reset()
@@ -292,7 +336,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
     }
     func stop() async {
         let old = reset()
-        history = nil
+        history = nil; remoteHistory = nil
         await old?.revoke()
     }
     func updatePolicy(_ policy: ActivityRefreshPolicy) async {
@@ -617,20 +661,10 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
                     item.history = .init(thread: thread(row.id), parent: (origin.parent ?? row.parent).map(thread), project: origin.project, owner: store.owner)
                 }
                 let records = changed ? try store.history(row.id, from: &item.cursor, since: history.since) : .init()
-                let now = io.now()
-                batch.rows += item.history?.consume(records, background: row.background, now: now.historyMS) ?? []
                 item.historyStamps = item.stamps
-                // The program that ran it is gone, or its end is only in the steps.
-                if records.isEmpty, item.history?.isOpen == true, let task = shown[thread(row.id)],
-                   let at = task.phaseChangedAt ?? task.lastObserved, now.timeIntervalSince(at) > 5 {
-                    let state: HistoryState? = switch task.phase {
-                    case .completed: .completed
-                    case .interrupted: task.turnFailed ? .failed : .interrupted
-                    case .unknown: .gap
-                    default: nil
-                    }
-                    if let state, let end = item.history?.settle(state, at: at.historyMS) { batch.rows.append(end) }
-                }
+                batch.rows += records.isEmpty
+                    ? item.history?.conclude(background: row.background, task: shown[thread(row.id)], now: io.now().historyMS) ?? []
+                    : item.history?.consume(records, background: row.background) ?? []
             } catch {
                 // The next pass reads on from the same place.
                 if error as? AntigravityStore.Failure == .retrySoon { retryFiles = true }
@@ -860,6 +894,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
                 environment: ProcessInfo.processInfo.environment), output: { [weak self] bytes in
                     await self?.receive(bytes, host: id, identity: identity)
                 }, ended: { [weak self] in await self?.ended(host: id, identity: identity) })
+            host.history = remoteHistory?.connect(host.target, id: identity)
             host.identity = identity; host.process = process; host.buffer = Data()
             host.startedAt = io.now(); host.lastFrame = nil; host.retryAt = nil
         } catch {
@@ -878,6 +913,9 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         guard var host = hosts[id] else { return }
         // The platform owns stdin EOF, which ends the helper, and termination.
         host.process?.close()
+        // Its last frame is where the next connection has to go on.
+        host.history?.close(last: host.lastFrame)
+        host.history = nil; host.handshake = nil; host.ticket = nil; host.conversations = [:]
         host.process = nil; host.buffer = Data(); host.identity = UUID(); host.lastFrame = nil
         if failed {
             host.failures += 1
@@ -927,9 +965,20 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
                 }
                 host.roots[value.owner] = root
                 changed = true
+            case .historyHello(let value):
+                host.ticket?.reset(); host.ticket = nil
+                host.handshake = host.history.flatMap { RemoteHistoryHandshake(value, opened: $0.opened, now: $0.now, known: host.handshake?.offset ?? 0) }
+            case .history(let part): host.receive(part)
+            case .historyRead(let request, let complete):
+                if request == host.request, host.ticket?.resume != nil { host.ticket?.recovered(complete: complete) }
             }
         }
         hosts[id] = host
+        if host.handshake != nil, host.ticket?.isCurrent != true {
+            await attachHistory(id, identity: identity)
+            guard let current = hosts[id], current.identity == identity else { return }
+            host = current
+        }
         // A host without either folder parks its helper and looks again in 30 minutes.
         if host.found == false {
             close(id, failed: false)
@@ -937,6 +986,21 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             changed = true
         }
         if changed { await refresh() }
+    }
+
+    /// Asks the helper for what the tasks did since the last connection, and from now on.
+    private func attachHistory(_ id: String, identity: UUID) async {
+        guard remoteHistory?.recordsAntigravity == true, let history = hosts[id]?.history, let hello = hosts[id]?.handshake else { return }
+        let ticket = await history.attach(.antigravity, root: hello.root, version: 1, earliest: hello.at + hello.offset, offset: hello.offset)
+        guard let ticket, var host = hosts[id], host.identity == identity, host.handshake?.root == hello.root, host.ticket?.isCurrent != true else {
+            ticket?.reset(); return
+        }
+        host.ticket = ticket; host.request += 1; host.conversations = [:]
+        if var data = try? JSONSerialization.data(withJSONObject: ["history": ["id": host.request, "since": ticket.resume ?? ticket.since]]) {
+            data.append(10)
+            try? host.process?.write(data)
+        }
+        hosts[id] = host
     }
 
     /// Each host folder's tasks, and each host's status for the Connections page.
@@ -954,6 +1018,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
                 guard let initial = host.roots[owner] else { continue }
                 let (part, root) = reconcile(host: host, root: initial)
                 host.roots[owner] = root
+                host.settle(root.rows, owner: owner, shown: part.activities)
                 parts.append(part)
                 status.attachedThreads += part.activities.count
             }

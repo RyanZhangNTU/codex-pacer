@@ -3495,7 +3495,7 @@ final class IslandModel: ObservableObject {
                 await monitor.updateRemoteProgress(self.isModuleEnabled(provider) && self.showsHarnessProgress(provider))
                 guard self.lifecycle.owns(ticket) else { return }
             }
-            await monitor.record(in: self.historySource(provider))
+            await monitor.record(in: self.historySource(provider), remote: self.remoteHistory)
             await monitor.start(home: home, policy: policy) { [weak self] snapshot in
                 await self?.receiveLocalHarness(provider, snapshot: snapshot, home: home, version: version)
             }

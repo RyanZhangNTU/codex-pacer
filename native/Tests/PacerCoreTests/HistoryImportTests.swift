@@ -9,6 +9,7 @@ final class HistoryImportTestFiles: PlatformFileSystem, @unchecked Sendable {
     var onRead: ((UInt64) throws -> Void)?
     let fs = TestFileSystem()
     func entries(in directory: URL) throws -> [URL] { try fs.entries(in: directory) }
+    func resolvedDirectory(_ url: URL) -> URL { fs.resolvedDirectory(url) }
     func metadata(_ url: URL, followingSymbolicLinks: Bool) -> PlatformFileMetadata? {
         guard let info = fs.metadata(url) else { return nil }
         return .init(identity: info.identity, size: info.size, modified: info.modified, created: created(url, info.modified),
@@ -18,6 +19,12 @@ final class HistoryImportTestFiles: PlatformFileSystem, @unchecked Sendable {
     func read(_ url: URL, offset: UInt64, maximumBytes: Int) throws -> Data {
         reads.append(offset); limits.append(maximumBytes); try onRead?(offset)
         return try fs.read(url, offset: offset, maximumBytes: maximumBytes)
+    }
+}
+
+extension HistoryImportTestFiles: HistoryOriginalFiles {
+    func original(_ file: URL, under home: URL, identity: String, offset: UInt64, limit: Int) throws -> Data {
+        try read(file, offset: offset, maximumBytes: limit)
     }
 }
 

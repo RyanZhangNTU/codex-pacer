@@ -525,7 +525,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
 
     init(io: LocalHarnessIO, edition: WorkBuddyHarness.Edition) { self.io = io; self.edition = edition }
 
-    func record(in history: HistorySource?) { self.history = history }
+    func record(in history: HistorySource?, remote: RemoteHistoryFactory?) { self.history = history }
 
     func start(home: URL, policy: ActivityRefreshPolicy, publish: @escaping @Sendable (HarnessActivity) async -> Void) async {
         _ = reset()

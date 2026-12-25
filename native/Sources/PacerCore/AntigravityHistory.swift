@@ -40,6 +40,7 @@ struct AntigravityHistory {
     /// It ended, and work of it goes on in the background.
     private var lingers = false
     private var waiting = Set<Int>(), changes: [Int: Int] = [:]
+    private var stateAt = 0
 
     init(thread: String, parent: String?, project: String?, owner: AntigravityStore.Owner) {
         self.thread = thread; self.parent = parent; self.project = project; self.owner = owner
@@ -72,13 +73,29 @@ struct AntigravityHistory {
         }
         end(before: .max)
         if lingers, !background, records.isEmpty { lingers = false; rows.append(row(.state(.completed), at: max(last, now))) }
-        return rows.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }.map(\.element)
+        rows = rows.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }.map(\.element)
+        for row in rows { if case .state = row.fact { stateAt = row.at } }
+        return rows
     }
-    /// What the island concluded of a run whose record has no end: its program is gone.
-    mutating func settle(_ state: HistoryState, at: Int) -> HistoryObservation? {
-        guard turn != nil, !ended else { return nil }
+    /// What a turn that nothing has changed since then was doing at `at`.
+    func standing(at: Int) -> HistoryObservation? {
+        guard isOpen, stateAt < at else { return nil }
+        return row(.state(lingers ? .waitingForBackground : waiting.isEmpty ? .running : .waitingForUser), at: at)
+    }
+    /// The conversation has nothing new. Its background work can be over, or the
+    /// island knows the end of a run whose record has none: its program is gone.
+    mutating func conclude(background: Bool, task: SessionActivity?, now: Int) -> [HistoryObservation] {
+        let rows = consume(.init(), background: background, now: now)
+        guard rows.isEmpty, turn != nil, !ended, let task, let at = (task.phaseChangedAt ?? task.lastObserved)?.historyMS, now - at > 5_000 else { return rows }
+        let state: HistoryState
+        switch task.phase {
+        case .completed: state = .completed
+        case .interrupted: state = task.turnFailed ? .failed : .interrupted
+        case .unknown: state = .gap
+        default: return rows
+        }
         ended = true; waiting.removeAll()
-        return row(.state(state), at: state == .gap ? last : max(last, at))
+        return [row(.state(state), at: state == .gap ? last : max(last, at))]
     }
 
     private mutating func finish(_ run: Run, background: Bool, _ rows: inout [HistoryObservation]) {

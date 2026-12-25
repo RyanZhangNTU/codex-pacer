@@ -4,15 +4,14 @@ Reads what the Antigravity App's server (~/.gemini/antigravity) and the agy CLI
 (~/.gemini/antigravity-cli) keep on this host, in the shapes PacerCore's own
 reader returns. Emitted: conversation and step identifiers, step kinds and
 statuses, times, titles, model names, token counts, the progress tool's
-arguments and subagent roles. Prompts, replies, other tools' arguments and
-results, question text and permission descriptions are never decoded.
+arguments and subagent roles. For Pacer's task records, once it asks for them:
+the steps' times, tool names and token counts and the workspace folder's name.
+Prompts, replies, other tools' arguments and results, question text and
+permission descriptions are never decoded.
 Databases open read-only and create no files. The owner's stdin EOF stops it.
 """
-import base64, json, os, re, select, sqlite3, stat, sys, time
-try:
-    from urllib.parse import quote
-except ImportError:  # pragma: no cover
-    from urllib import quote
+import base64, hashlib, json, os, re, select, sqlite3, stat, sys, time
+from urllib.parse import quote, unquote, urlparse
 
 ROOTS = (('app', '.gemini/antigravity'), ('cli', '.gemini/antigravity-cli'))
 # Step statuses that end a step, as PacerCore's AntigravityStore.Owner.
@@ -25,6 +24,8 @@ METADATA_LIMIT = 256 * 1024
 PAYLOAD_LIMIT = 4 << 20
 RECORD_LIMIT = 32 << 20
 PAYLOAD_READS = 32
+HISTORY_STEPS = 512
+HISTORY_WORK = 0.4
 INT32 = 2 ** 31 - 1
 CONFIG = {'server': '', 'tool': '', 'target': ''}
 
@@ -229,7 +230,7 @@ def stamp(info):
     return None if info is None else (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns if hasattr(info, 'st_mtime_ns') else info.st_mtime)
 
 
-def snapshot(path, body):
+def snapshot(path, body, limit=0.5):
     """One consistent read-only read, as AntigravityStore.snapshot."""
     parent = lstat(os.path.dirname(path))
     before = lstat(path)
@@ -240,12 +241,12 @@ def snapshot(path, body):
     if wal_info is None and shm_info is None:
         if lstat(journal) is not None:
             raise Failure('retry')
-        result = read('file:%s?mode=ro&immutable=1' % quote(path), body)
+        result = read('file:%s?mode=ro&immutable=1' % quote(path), body, limit)
         if stamp(lstat(path)) != stamp(before) or lstat(wal) or lstat(shm) or lstat(journal):
             raise Failure('retry')
         return result
     if wal_info is not None and shm_info is not None and stat.S_ISREG(wal_info.st_mode) and stat.S_ISREG(shm_info.st_mode):
-        result = read('file:%s?mode=ro&readonly_shm=1' % quote(path), body)
+        result = read('file:%s?mode=ro&readonly_shm=1' % quote(path), body, limit)
         for name, info in ((path, before), (wal, wal_info), (shm, shm_info)):
             now = lstat(name)
             if now is None or (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino):
@@ -254,12 +255,12 @@ def snapshot(path, body):
     raise Failure('retry')
 
 
-def read(uri, body):
+def read(uri, body, limit):
     try:
         connection = sqlite3.connect(uri, uri=True, timeout=0.05, isolation_level=None, check_same_thread=False)
     except sqlite3.Error:
         raise Failure('unavailable')
-    deadline = time.monotonic() + 0.5
+    deadline = time.monotonic() + limit
     try:
         connection.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
         connection.execute('PRAGMA query_only=ON')
@@ -541,6 +542,233 @@ def evidence(root, row, value, root_id):
     return snapshot(root.conversation(row['id']), body)
 
 
+def milliseconds(seconds):
+    return None if seconds is None else int(seconds * 1000 + 0.5)
+
+
+def folder_name(folder, home):
+    """A workspace's own name, without its path. A folder Antigravity made for itself has none."""
+    try:
+        url = urlparse(folder) if folder else None
+        if url is None or url.scheme != 'file':
+            return None
+        path = os.path.normpath(unquote(url.path))
+    except ValueError:
+        return None
+    return None if (path + '/').startswith(home + '/') else os.path.basename(path) or None
+
+
+def mcp_tool(wire):
+    server = tool = None
+    generic = wire.message(140)
+    if generic is not None:
+        for entry in generic.messages(1, 256):
+            key = entry.string(1, 32)
+            if key == 'ServerName':
+                server = entry.string(2, 128)
+            elif key == 'ToolName':
+                tool = entry.string(2, 128)
+    else:
+        call = wire.message(47)
+        if call is not None:
+            server, inner = call.string(1, 128), call.message(2)
+            tool = inner.string(2, 128) if inner is not None else None
+    return 'mcp__%s__%s' % (server, tool) if server is not None and tool is not None else None
+
+
+def generator_call(db, generator, step):
+    """[model, input, cache read, cache write, output, thinking, context, its limit, first token, streaming]"""
+    row = db.execute('SELECT rowid FROM gen_metadata WHERE idx=?', (generator,)).fetchone()
+    data = blob(db, 'gen_metadata', 'data', row[0], RECORD_LIMIT) if row else None
+    if data is None:
+        return None
+    record = Wire(data)
+    model = record.message(1)
+    if model is None or step not in record.unsigned_list(2, 128):
+        return None
+    usage, holder = model.message(4), model.message(9)
+    window = holder.message(10) if holder is not None else None
+
+    def count(wire, number):
+        value = wire.unsigned(number) if wire is not None else None
+        return value if value is not None and value <= INT32 else None
+    thinking, output = count(usage, 9), count(usage, 3)
+    if usage is not None and output is None:
+        output = (count(usage, 10) or 0) + (thinking or 0)
+    return [model.string(19, 128), count(usage, 2), count(usage, 5), count(usage, 4), output, thinking,
+            count(window, 1), count(window, 4), model.duration(11), model.duration(12)]
+
+
+class History(object):
+    """The conversations' steps for Pacer's task records, as AntigravityStore.history
+    reads them: once from `since` on, then what is new after each change."""
+
+    def __init__(self, request, since, roots):
+        self.request, self.since = request, since
+        self.cursors, self.failures = {}, {}
+        self.queue, self.behind, self.complete = [], True, True
+        for root in roots:
+            for row in root.rows:
+                if self.updated(root, row) * 1000 >= since:
+                    self.queue.append((root, row))
+        self.queue.sort(key=lambda item: self.updated(*item))
+
+    @staticmethod
+    def updated(root, row):
+        if 'updated' in row:
+            return row['updated']
+        info = lstat(root.conversation(row['id']))
+        return max(row['modified'] or 0.0, row['inputTime'] or 0.0, info.st_mtime if info is not None else 0.0)
+
+    def step(self, roots, emit):
+        """Sends what there is for a moment. Whether more waits."""
+        until = time.monotonic() + HISTORY_WORK
+        while self.queue and time.monotonic() < until:
+            root, row = self.queue[0]
+            more = self.send(root, row, (root.records.get(row['id']) or {}).get('_stamps'), emit)
+            if more is None:
+                self.failures[row['id']] = self.failures.get(row['id'], 0) + 1
+                if self.failures[row['id']] < 5:
+                    return True
+                self.complete = False
+            if not more:
+                self.queue.pop(0)
+        if self.queue:
+            return True
+        if self.behind:
+            self.behind = False
+            emit({'kind': 'historyRead', 'request': self.request, 'complete': self.complete})
+        for root in roots:
+            for row in root.selected:
+                key = (root.owner, row['id'])
+                cursor, stamps = self.cursors.get(key), (root.records.get(row['id']) or {}).get('_stamps')
+                if stamps is None or stamps[0] is None or (cursor['stamps'] == stamps if cursor else self.updated(root, row) * 1000 < self.since):
+                    continue
+                if time.monotonic() >= until:
+                    return True
+                if self.send(root, row, stamps, emit):
+                    return True
+        return False
+
+    def send(self, root, row, stamps, emit):
+        """One part of a conversation. True: more of it waits; None: it could not be read now."""
+        key = (root.owner, row['id'])
+        cursor = self.cursors.get(key)
+        try:
+            frame, cursor, more = snapshot(root.conversation(row['id']), lambda db: self.read(db, root, row, cursor), 2.0)
+        except Failure as failure:
+            if failure.kind == 'retry':
+                return None
+            frame, cursor, more = None, cursor or {'step': 0, 'run': 0, 'open': {}}, False
+        except Malformed:
+            frame, cursor, more = None, cursor or {'step': 0, 'run': 0, 'open': {}}, False
+        cursor['stamps'] = None if more else stamps
+        self.cursors[key] = cursor
+        if frame is not None and (frame['steps'] or frame['runs']):
+            frame['more'] = more
+            emit(frame)
+        return more
+
+    def read(self, db, root, row, cursor):
+        require_tables(db, ['trajectory_meta', 'steps'])
+        if [uuid_(value[0]) for value in db.execute('SELECT cascade_id FROM trajectory_meta LIMIT 2')] != [row['id']]:
+            raise Failure('incompatible')
+        settled, until = SETTLED[root.owner], time.monotonic() + HISTORY_WORK / 2
+        frame = {'kind': 'history', 'request': self.request, 'owner': root.owner, 'id': row['id'], 'background': row['background'],
+                 'steps': [], 'runs': []}
+        if cursor is None:
+            cursor = self.start(db)
+            parent = project = None
+            if is_table(db, 'trajectory_metadata_blob'):
+                found = db.execute('SELECT rowid FROM trajectory_metadata_blob LIMIT 1').fetchone()
+                data = blob(db, 'trajectory_metadata_blob', 'data', found[0], RECORD_LIMIT) if found else None
+                if data is not None:
+                    wire = Wire(data)
+                    parent = uuid_(wire.string(5, 64))
+                    folder = next((field for field in wire.fields if field[0] == 7 and field[1] == 2), None)
+                    project = folder_name(wire.string_of(folder, 4096), root.home) if folder is not None else None
+            cursor['parent'], cursor['project'] = parent or row['parent'], project
+        else:
+            cursor = dict(cursor, open=dict(cursor['open']))
+        frame['parent'], frame['project'] = cursor.get('parent'), cursor.get('project')
+        # Going back to an earlier message removes what came after it.
+        last = db.execute('SELECT MAX(idx) FROM steps').fetchone()[0]
+        count = number(last, -1) + 1
+        if count < cursor['step']:
+            cursor['step'] = count
+            cursor['open'] = dict((index, tries) for index, tries in cursor['open'].items() if index < count)
+        calls, more = is_table(db, 'gen_metadata'), False
+        again = ','.join(map(str, sorted(cursor['open'])[:HISTORY_STEPS]))
+        steps = db.execute('SELECT rowid, idx, step_type, status, CASE WHEN length(metadata) <= %d THEN metadata END FROM steps '
+                           'WHERE idx >= %d%s ORDER BY idx LIMIT %d'
+                           % (RECORD_LIMIT, cursor['step'], ' OR idx IN (%s)' % again if again else '', 2 * HISTORY_STEPS)).fetchall()
+        for rowid, index, kind, status, metadata in steps:
+            index, kind, status = number(index, -1), number(kind), number(status)
+            if not 0 <= index < INT32:
+                raise Failure('incompatible')
+            if index >= cursor['step'] and (len(frame['steps']) >= HISTORY_STEPS or time.monotonic() > until):
+                more = True
+                break
+            if not isinstance(metadata, bytes):
+                continue
+            wire = Wire(metadata)
+            changes, holder = [], wire.message(26)
+            if holder is not None:
+                for change in holder.messages(1, 1024):
+                    state, at = change.integer(1), change.timestamp(2)
+                    if state is not None and at is not None:
+                        changes.append([state, milliseconds(at)])
+            tool, call, missing = None, None, False
+            if kind == 15:
+                if status in settled and calls:
+                    owner = wire.message(20)
+                    call = generator_call(db, (owner.integer(3) if owner is not None else None) or 0, index)
+                    missing = call is None
+            elif kind not in (14, 17, 23, 101):
+                named = wire.message(4)
+                tool = named.string(2, 128) if named is not None else None
+                if tool == 'call_mcp_tool':
+                    data = blob(db, 'steps', 'step_payload', rowid, RECORD_LIMIT)
+                    tool = (mcp_tool(Wire(data)) if data is not None else None) or tool
+            cursor['step'] = max(cursor['step'], index + 1)
+            tries = cursor['open'].pop(index, 0)
+            if status not in settled:
+                cursor['open'][index] = 0
+            elif missing and tries < 3 and (wire.timestamp(7) or 0) > time.time() - 60:
+                # The record of a call can come a moment after its reply.
+                cursor['open'][index] = tries + 1
+                continue
+            frame['steps'].append([index, kind, status, wire.string(12, 128), milliseconds(wire.timestamp(1)), milliseconds(wire.timestamp(7)),
+                                   milliseconds(wire.timestamp(8)), changes, tool, call])
+        if not more and count > cursor['step'] and len(steps) == 2 * HISTORY_STEPS:
+            more = True
+        if is_table(db, 'executor_metadata'):
+            for index, data in db.execute('SELECT idx, data FROM executor_metadata WHERE idx >= %d AND length(data) <= 65536 ORDER BY idx' % cursor['run']):
+                wire = Wire(data) if isinstance(data, bytes) else None
+                end, reason = (wire.integer(3), wire.integer(1)) if wire is not None else (None, None)
+                # Its last step comes first.
+                if end is None or not reason or end >= cursor['step'] or end in cursor['open']:
+                    break
+                frame['runs'].append([end, reason])
+                cursor['run'] = index + 1
+        return frame, cursor, more
+
+    def start(self, db):
+        """Before the first run that ended after `since`."""
+        if is_table(db, 'executor_metadata'):
+            for index, data in db.execute('SELECT idx, data FROM executor_metadata WHERE length(data) <= 65536 ORDER BY idx DESC LIMIT 512').fetchall():
+                last = Wire(data).integer(3) if isinstance(data, bytes) else None
+                found = db.execute('SELECT CASE WHEN length(metadata) <= %d THEN metadata END FROM steps WHERE idx=?' % RECORD_LIMIT,
+                                   (last,)).fetchone() if last is not None else None
+                if not found or not isinstance(found[0], bytes):
+                    continue
+                wire = Wire(found[0])
+                end = wire.timestamp(8) or wire.timestamp(7)
+                if end is not None and milliseconds(end) < self.since:
+                    return {'step': last + 1, 'run': index + 1, 'open': {}}
+        return {'step': 0, 'run': 0, 'open': {}}
+
+
 class Writers(object):
     """Files a running agy or Antigravity server holds open for writing, from /proc."""
 
@@ -592,7 +820,7 @@ class Root(object):
         self.summaries = os.path.join(home, 'conversation_summaries.db')
         self.files = [self.summaries + suffix for suffix in ('', '-wal', '-shm', '-journal')]
         self.summary_stamp, self.rows, self.status = None, [], None
-        self.records, self.sent, self.inspected = {}, {}, {}
+        self.records, self.sent, self.inspected, self.selected = {}, {}, {}, []
         self.started, self.passes = time.time(), 0
         self.last_frame = None
 
@@ -643,6 +871,7 @@ class Root(object):
         for row in order:
             row = by_kept.get(row['id']) or dict(row, updated=row['modified'] or 0.0, running=False)
             selected.append(row)
+        self.selected = selected
         self.read_records(selected, writers)
         frame_rows = []
         for row in selected:
@@ -744,6 +973,18 @@ class Root(object):
             for identifier, names in opened.items():
                 self.records[identifier]['live'] = None if held is None else any(name in held for name in names)
 
+
+def fingerprint(folder):
+    """Names the user's data on this host, as the Claude and Codex readers do theirs."""
+    try:
+        info = os.stat(folder)
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid():
+            return hashlib.sha256(os.fsencode(folder) + b'\0' + str((info.st_dev, info.st_ino)).encode()).hexdigest()
+    except OSError:
+        pass
+    return None
+
+
 def main():
     try:
         interval = min(5.0, max(0.5, float(sys.argv[1])))
@@ -757,6 +998,7 @@ def main():
     home = os.path.expanduser('~')
     roots = [Root(owner, os.path.realpath(os.path.join(home, relative))) for owner, relative in ROOTS]
     writers = Writers()
+    folder, identity, history = os.path.realpath(os.path.join(home, '.gemini')), None, None
 
     def emit(value):
         try:
@@ -773,7 +1015,7 @@ def main():
             present[root.owner] = root.exists()
             if not present[root.owner]:
                 if root.status != 'missing':
-                    root.status, root.rows, root.records, root.sent, root.summary_stamp = 'missing', [], {}, {}, None
+                    root.status, root.rows, root.records, root.sent, root.summary_stamp, root.selected = 'missing', [], {}, {}, None, []
                     root.last_frame = None
                     emit({'kind': 'root', 'owner': root.owner, 'status': 'missing', 'rows': []})
                 continue
@@ -783,8 +1025,13 @@ def main():
         now = time.monotonic()
         if now >= heartbeat:
             heartbeat = now + 15
+            current = fingerprint(folder) if any(present.values()) else None
+            if current is not None and current != identity:
+                identity, history = current, None
+                emit({'kind': 'historyHello', 'version': 1, 'root': identity, 'at': int(time.time() * 1000)})
             emit({'kind': 'status', 'roots': present, 'now': time.time(), 'cpuSeconds': time.process_time(), 'loopIterations': loops})
-        ready, _, _ = select.select([sys.stdin.fileno()], [], [], interval)
+        waits = history is not None and history.step(roots, emit)
+        ready, _, _ = select.select([sys.stdin.fileno()], [], [], min(interval, HISTORY_WORK) if waits else interval)
         if ready:
             data = os.read(sys.stdin.fileno(), 65536)
             if not data:
@@ -800,6 +1047,9 @@ def main():
                     continue
                 if isinstance(settings, dict) and isinstance(settings.get('interval'), (int, float)) and not isinstance(settings.get('interval'), bool):
                     interval = min(5.0, max(0.5, float(settings['interval'])))
+                request = settings.get('history') if isinstance(settings, dict) else None
+                if isinstance(request, dict) and type(request.get('id')) is int and type(request.get('since')) is int:
+                    history = History(request['id'], request['since'], roots)
 
 
 if __name__ == '__main__':
