@@ -725,18 +725,7 @@ final class AntigravityHistoryTests: XCTestCase {
             return "\(state) \((row.at - at(0)) / 1000)"
         }
     }
-    /// What a store has, without the ids that depend on where it was recorded.
-    private func story(_ recorder: HistoryRecorder) async -> [String] {
-        let days = await recorder.records(in: .init(start: cliEpoch.addingTimeInterval(-86_400), end: cliEpoch.addingTimeInterval(86_400)))
-        return HistoryDay.joinedSegments(days).sorted { ($0.start, $0.last) < ($1.start, $1.last) }.map { s in
-            let marks = s.marks.map { "\($0.state)@\(($0.at - at(0)) / 1000)" }.joined(separator: " ")
-            let requests = s.requests.values.sorted { $0.at < $1.at }.map { r in
-                "\(r.model ?? "-") \((r.start.map { $0 - at(0) } ?? -1) / 1000)-\((r.at - at(0)) / 1000) \(r.tokens.input ?? -1)/\(r.tokens.read ?? -1)/\(r.tokens.output ?? -1) ttft \(r.ttft ?? -1)"
-            }
-            let tools = s.tools.values.sorted { ($0.start ?? 0) < ($1.start ?? 0) }.map { "\($0.name ?? "-") \((($0.start ?? 0) - at(0)) / 1000)-\((($0.end ?? 0) - at(0)) / 1000)" }
-            return ([s.project ?? "-", s.continuation ? "goes on" : "new", s.partial ? "partial" : "whole", marks] + requests + tools).joined(separator: " | ")
-        }
-    }
+    private func story(_ recorder: HistoryRecorder) async -> [String] { await recorder.story(from: cliEpoch) }
 
     func testARunWithAnApprovalACompactionAndUsage() {
         var history = translator()

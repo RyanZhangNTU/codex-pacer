@@ -501,6 +501,26 @@ extension HistoryStoreTests {
     }
 }
 
+extension HistoryRecorder {
+    /// What a store has within a day of `epoch`, in seconds after it and
+    /// without the ids that depend on where it was recorded.
+    func story(from epoch: Date) async -> [String] {
+        func second(_ at: Int?) -> Int { at.map { ($0 - epoch.historyMS) / 1000 } ?? -1 }
+        let days = await records(in: .init(start: epoch.addingTimeInterval(-86_400), end: epoch.addingTimeInterval(86_400)))
+        return HistoryDay.joinedSegments(days).sorted { ($0.start, $0.last) < ($1.start, $1.last) }.map { segment in
+            let marks = segment.marks.map { "\($0.state)@\(second($0.at))" }.joined(separator: " ")
+            let requests = segment.requests.values.sorted { $0.at < $1.at }.map { request in
+                "\(request.model ?? "-") \(second(request.start))-\(second(request.at)) " +
+                    "\(request.tokens.input ?? -1)/\(request.tokens.read ?? -1)/\(request.tokens.output ?? -1)" +
+                    (request.ttft.map { " ttft \($0)" } ?? "") + (request.creditMicros.map { " credits \($0)" } ?? "")
+            }
+            let tools = segment.tools.values.sorted { ($0.start ?? 0) < ($1.start ?? 0) }.map { "\($0.name ?? "-") \(second($0.start))-\(second($0.end))" }
+            return ([segment.project ?? "-", segment.continuation ? "goes on" : "new", segment.partial ? "partial" : "whole", marks] + requests + tools)
+                .joined(separator: " | ")
+        }
+    }
+}
+
 extension RemoteHistoryConnection {
     func ticket(_ reader: RemoteHistoryReader = .codex, root: String = "SENTINEL-root") async throws -> RemoteHistoryTicket {
         let ticket = await attach(reader, root: root, version: 1)
