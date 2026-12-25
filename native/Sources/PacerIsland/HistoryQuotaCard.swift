@@ -150,6 +150,11 @@ private func historyBegin(_ rows: [HistoryCycle], _ i: Int) -> Int {
     i > 0 && rows[i].start < rows[i - 1].reset ? max(rows[i].start, rows[i - 1].last) : rows[i].start
 }
 
+private extension HistoryAllowance {
+    /// A line above the plot for "Plan changed", so it never covers a value.
+    var planLine: CGFloat { cycles.dropFirst().contains(where: \.planChanged) ? 14 : 0 }
+}
+
 private struct HistoryCycles: View {
     let allowance: HistoryAllowance
     private typealias F = HistoryFormat
@@ -193,7 +198,7 @@ private struct HistoryCycles: View {
                     }
             }
         }
-        .historyYAxis(top: 100, endPadding: 16) { F.percent($0) }
+        .historyYAxis(top: 100, endPadding: 16 + allowance.planLine) { F.percent($0) }
         .chartXScale(range: .plotDimension(startPadding: 0, endPadding: rows.count > 4 ? 26 : 0))
         .chartXAxis {
             AxisMarks(values: rows.indices.map(String.init)) { v in
@@ -231,7 +236,7 @@ private struct HistoryCycles: View {
                 }
             }
         }
-        .frame(height: 160)
+        .frame(height: 160 + allowance.planLine)
     }
 }
 
@@ -251,7 +256,7 @@ private struct HistoryDots: View {
                 let row = rows[i]
                 if row.planChanged, i > 0 {
                     RuleMark(x: .value("", Double(i))).lineStyle(HistoryChart.dashed).foregroundStyle(HistoryChart.reference)
-                        .annotation(position: .trailing, alignment: .top, spacing: 4) {
+                        .annotation(position: i > rows.count / 2 ? .leading : .trailing, alignment: .top, spacing: 4) {
                             HistoryChart.label(historyLabel("planChange"))
                         }
                 }
@@ -287,8 +292,8 @@ private struct HistoryDots: View {
                 }
             }
         }
-        .historyYAxis(ticks: ticks, padding: 4) { top >= 10 ? F.wholeDollars($0) : "$" + F.number($0, HistoryScale.decimals(ticks)) }
-        .frame(height: 154)
+        .historyYAxis(ticks: ticks, padding: 4, endPadding: 4 + allowance.planLine) { top >= 10 ? F.wholeDollars($0) : "$" + F.number($0, HistoryScale.decimals(ticks)) }
+        .frame(height: 154 + allowance.planLine)
         FlowRow(spacing: 14, lineSpacing: 4) {
             HistoryLegendItem(color: color, title: historyLabel("onlyLocal"))
             HistoryLegendItem(color: .gray.opacity(0.5), title: historyLabel("alsoOther"))
