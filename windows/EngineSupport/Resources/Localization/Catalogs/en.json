@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "e9194662ef208f707920e35618986260896efa72a79476fdcc03f6a8395349e4",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "5bf6f45a2c411616320b017ea33a22e74f311145d993a5b8d54d36c7b4db8deb",
     "windows/EngineSupport/Resources/Localization/en.json": "51299887e44e97a259df0ce37e917eddd42ceea3877ff052247d2a84f14e5f32"
   },
   "strings": {
@@ -903,6 +903,7 @@
     "history.allMessages": "All messages",
     "history.allModels": "All models",
     "history.allProjects": "All projects",
+    "history.allServices": "All services",
     "history.alsoOther": "Other devices may have been in use",
     "history.api": "API value",
     "history.average": "Average",
@@ -1060,6 +1061,7 @@
     "history.projected": "About %@ by reset",
     "history.projects": "Projects",
     "history.quota": "Quota",
+    "history.quotaOf": "%@ (%@)",
     "history.quotaOff": "Quota tracking is off for this service.",
     "history.quotaUsed": "Used %@",
     "history.quotaWeekly": "Quota used per week",

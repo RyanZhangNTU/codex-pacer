@@ -39,13 +39,13 @@ struct HistoryInsightList {
     mutating func exhausted(_ meter: HistoryQuotaMeter, minutes: Int, count: Int) {
         guard count > 0 else { return }
         let key = minutes == 300 ? "history.insight.short" : "history.insight.weekly"
-        add(0, Double(count), .exhausted, meter.provider, L10n.text(key, meter.name), window: minutes)
+        add(0, Double(count), .exhausted, meter.provider, L10n.text(key, meter.phrase), window: minutes)
     }
 
     mutating func cap(_ meter: HistoryQuotaMeter, minutes: Int, change delta: Double) {
         guard abs(delta) >= 10 - 1e-7 else { return }
         let key = delta < 0 ? "history.insight.capDown" : "history.insight.capUp"
-        add(delta < 0 ? 1 : 2, delta, .allowance, meter.provider, L10n.text(key, meter.name, Self.percent(delta)), window: minutes)
+        add(delta < 0 ? 1 : 2, delta, .allowance, meter.provider, L10n.text(key, meter.phrase, Self.percent(delta)), window: minutes)
     }
 
     mutating func compare(_ metric: HistoryInsight.Kind, _ current: Int, _ previous: Int, minimum: Int, service: AgentProvider?) {

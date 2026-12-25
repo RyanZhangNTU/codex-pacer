@@ -2005,6 +2005,7 @@
 "history.comparison.month" = "比上月同期";
 "history.compare.week" = "前 7 天";
 "history.compare.month" = "上月同期";
+"history.quotaOf" = "%@（%@）";
 "history.insight.weekly" = "你的 %@ 周额度用完了。";
 "history.insight.short" = "你的 %@ 5 小时额度用完了。";
 "history.insight.capDown" = "你的 %@ 每周上限可能比之前低了约 %@%%。";
@@ -2027,6 +2028,7 @@
 "history.week" = "最近 7 天";
 "history.month" = "月";
 "history.all" = "全部";
+"history.allServices" = "所有服务";
 "history.allProjects" = "所有项目";
 "history.insights" = "要点";
 "history.usage" = "用量";

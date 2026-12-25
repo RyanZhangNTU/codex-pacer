@@ -23,6 +23,12 @@ final class ModelDisplayTests: XCTestCase {
         XCTAssertEqual(ModelDisplay.name("deepseek-v4-pro", provider: .deepseek), "V4 Pro")
         XCTAssertEqual(ModelDisplay.name("claude-sonnet-4", provider: .workbuddy), "Claude Sonnet 4")
         XCTAssertEqual(ModelDisplay.name("claude-sonnet-4", provider: .claude), "Sonnet 4")
+        // Antigravity's and WorkBuddy's own vendors, as those apps write them.
+        XCTAssertEqual(ModelDisplay.name("gemini-3.8-flash", provider: .antigravity), "Gemini 3.8 Flash")
+        XCTAssertEqual(ModelDisplay.name("gemini-4-neon", provider: .workbuddy), "Gemini 4 Neon")
+        XCTAssertEqual(ModelDisplay.name("glm-5.3-flash", provider: .workbuddy), "GLM 5.3 Flash")
+        XCTAssertEqual(ModelDisplay.name("hy4-flash", provider: .workbuddy), "Hy4 Flash")
+        XCTAssertEqual(ModelDisplay.name("Gemini 4 Neon", provider: .antigravity), "Gemini 4 Neon", "A name stays a name")
         for raw in ["gpt-oss-120b", "o4-mini", "qwen3-coder:30b", "claude-next", "claude-opus-2026-01"] {
             XCTAssertEqual(ModelDisplay.name(raw), raw, "Unrecognized ids stay as reported")
         }

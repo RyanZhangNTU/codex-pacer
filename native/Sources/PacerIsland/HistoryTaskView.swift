@@ -145,7 +145,7 @@ struct HistoryTaskView: View {
     /// The part of the week's quota a task used, or what a paid service charged.
     static func quota(_ u: HistoryUsage) -> HistoryNumbers.Item {
         let paid = u.cny != nil ? "cost" : u.credits != nil ? "credits" : nil
-        return .init(name: paid.map { historyLabel($0) } ?? TaskColumn.quota.name, value: F.amount(u), help: paid == nil ? TaskColumn.quota.help : "")
+        return .init(name: paid.map { historyLabel($0) } ?? TaskColumn.quota.name, value: u.cny == nil ? u.credits.map { F.number($0, 2) } ?? F.amount(u) : F.amount(u), help: paid == nil ? TaskColumn.quota.help : "")
     }
     /// Where the time went, as one bar.
     private var timeSplit: some View {

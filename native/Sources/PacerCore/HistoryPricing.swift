@@ -241,22 +241,15 @@ package struct HistoryPricing: Sendable {
     private func model(_ raw: String?, provider: AgentProvider) -> Model? {
         raw.flatMap { Self.find($0, provider: provider, in: models) }
     }
-    /// Antigravity and WorkBuddy offer several vendors' models, which cost
-    /// there what they cost at their own vendor.
+    /// Another vendor's model costs what it costs at that vendor.
     private static let vendors: [AgentProvider] = [.claude, .codex, .antigravity, .workbuddy]
     private static func find(_ raw: String, provider: AgentProvider, in models: [AgentProvider: [String: Model]]) -> Model? {
         if let own = models[provider]?[raw] ?? models[provider]?[canonical(raw)] { return own }
-        guard [.antigravity, .workbuddy, .workbuddyAI].contains(provider) else { return nil }
-        let id = provider == .antigravity ? plain(canonical(raw)) : canonical(raw), dashed = id.replacingOccurrences(of: ".", with: "-")
+        guard provider.mixesVendors else { return nil }
+        let id = canonical(raw), dashed = id.replacingOccurrences(of: ".", with: "-")
         return vendors.lazy.compactMap { models[$0]?[id] ?? models[$0]?[dashed] }.first
     }
 
-    /// Antigravity adds how a model runs to its name, like "-tiered-high".
-    private static func plain(_ id: String) -> String {
-        var parts = id.prefix { $0 != "@" }.split(separator: "-")
-        while parts.count > 2, let last = parts.last, ["tiered", "thinking", "minimal", "low", "medium", "high", "xhigh"].contains(last) { parts.removeLast() }
-        return parts.joined(separator: "-")
-    }
     private static func canonical(_ raw: String) -> String {
         var id = raw.lowercased()
         if id.hasSuffix("[1m]") { id.removeLast(4) }

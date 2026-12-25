@@ -130,7 +130,8 @@ struct AntigravityHistory {
         guard settled else { return }
         switch step.type {
         case 15:
-            if let model = step.call?.model { self.model = HistoryMetadata.identifier(model) }
+            // Like the other services' records, a model is the same one at every effort.
+            if let model = step.call?.model { self.model = HistoryMetadata.identifier(AntigravityModel.split(model)?.base ?? model) }
             if let request = request(step) { note(.request(request), at: request.at, &rows) }
         case 23:
             guard let done else { return }

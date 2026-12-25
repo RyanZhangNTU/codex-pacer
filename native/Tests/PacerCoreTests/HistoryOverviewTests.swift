@@ -469,13 +469,16 @@ final class HistoryOverviewTests: XCTestCase {
             .init(buckets: [], capturedAt: now, accountScope: "demo", resetCredits: nil))
         let scope = recorder.queue.sync { recorder.verifiedAccount(.antigravity)!.scope }
         let gemini = HistoryQuotaMeter(.antigravity, group: "gemini"), other = HistoryQuotaMeter(.antigravity, group: "3p")
+        XCTAssertEqual(gemini.name, "Antigravity · Gemini")
+        XCTAssertNotEqual(gemini.phrase, gemini.name, "Within a sentence the quota stands in brackets")
+        XCTAssertEqual(HistoryQuotaMeter(.codex, group: nil).phrase, AgentProvider.codex.displayName)
         // Neon input costs $3 per million tokens and Opus $4. A point of the
         // first quota is worth $0.6 and one of the second $1.
         func use(_ id: String, _ start: Int, _ counts: [(meter: HistoryQuotaMeter, points: Int)], reset: Int) {
             var s = segment(id, start, minutes: 15 * 20, provider: .antigravity, model: "gemini-4-neon")
             for (meter, points) in counts {
                 for i in 0...points {
-                    let at = start + 15 * i * minute, model = meter == gemini ? "gemini-4-neon-tiered-high" : "claude-opus-5-5-thinking"
+                    let at = start + 15 * i * minute, model = meter == gemini ? "gemini-4-neon" : "claude-opus-5-5"
                     recorder.queue.sync {
                         recorder.store.edit(HistoryStore.day(at)) {
                             $0.quota.append(.init(provider: .antigravity, scope: scope, window: "w" + meter.group!, minutes: 10080, reset: reset,

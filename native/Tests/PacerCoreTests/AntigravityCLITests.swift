@@ -836,9 +836,9 @@ final class AntigravityHistoryTests: XCTestCase {
         }
     }
     private static let told = [
-        "sample app | new | whole | running@1 waitingForUser@8 running@20 completed@26 | gemini-test-high 2-5 1000/19000/120 ttft 1000 | " +
-            "gemini-test-high 23-26 1000/19000/120 ttft 1000 | mcp__codex-pacer_pacer_progress__report_progress 6-7 | run_command 20-22",
-        "sample app | goes on | whole | running@40 completed@44 | gemini-test-high 41-44 1000/19000/120 ttft 1000"]
+        "sample app | new | whole | running@1 waitingForUser@8 running@20 completed@26 | gemini-test 2-5 1000/19000/120 ttft 1000 | " +
+            "gemini-test 23-26 1000/19000/120 ttft 1000 | mcp__codex-pacer_pacer_progress__report_progress 6-7 | run_command 20-22",
+        "sample app | goes on | whole | running@40 completed@44 | gemini-test 41-44 1000/19000/120 ttft 1000"]
 
     func testAConversationIsRecordedLiveAndImportedAlike() async throws {
         let f = try CLIFixture(appFolder: true), clock = MovableClock(), home = f.app

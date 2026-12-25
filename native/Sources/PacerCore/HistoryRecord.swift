@@ -216,6 +216,10 @@ package struct HistorySegment: Equatable, Sendable {
 }
 /// One of a service's quotas. Antigravity counts Gemini models and the others
 /// apart; every other service has one quota for all of its models.
+extension AgentProvider {
+    /// Antigravity and WorkBuddy offer several vendors' models.
+    package var mixesVendors: Bool { [.antigravity, .workbuddy, .workbuddyAI].contains(self) }
+}
 package struct HistoryQuotaMeter: Hashable, Sendable {
     package let provider: AgentProvider
     package let group: String?
@@ -232,6 +236,8 @@ package struct HistoryQuotaMeter: Hashable, Sendable {
     }
     /// "Codex", or "Antigravity · Gemini".
     package var name: String { [provider.displayName, groupName].compactMap { $0 }.joined(separator: " · ") }
+    /// Its name within a sentence: "Antigravity (Gemini)".
+    package var phrase: String { groupName.map { L10n.text("history.quotaOf", provider.displayName, $0) } ?? provider.displayName }
     package static func orderedBefore(_ a: Self, _ b: Self) -> Bool {
         guard a.provider == b.provider else { return HarnessRegistry.orderedBefore(a.provider, b.provider) }
         let ids = HarnessRegistry.descriptor(for: a.provider)?.quotaGroups?.ids ?? []

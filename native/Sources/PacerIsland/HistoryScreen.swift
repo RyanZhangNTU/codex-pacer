@@ -232,7 +232,8 @@ struct HistoryScreen: View {
         return tags
     }
 
-    /// The services, once there are two to choose from.
+    /// The services, once there are two to choose from. A menu takes the
+    /// buttons' place where they have no room.
     @ViewBuilder private func chips(_ values: [AgentProvider], selection: Binding<AgentProvider?>) -> some View {
         let active = selection.wrappedValue
         let providers = values + (active.map { values.contains($0) ? [] : [$0] } ?? [])
@@ -241,7 +242,11 @@ struct HistoryScreen: View {
                 HistoryChip(provider: nil, selected: active == nil) { selection.wrappedValue = nil }
                 ForEach(providers, id: \.self) { p in HistoryChip(provider: p, selected: p == active) { selection.wrappedValue = p } }
             }
-            ViewThatFits(in: .horizontal) { row; ScrollView(.horizontal, showsIndicators: false) { row } }.frame(height: 26)
+            ViewThatFits(in: .horizontal) {
+                row
+                OutlineMenu(title: L10n.text("layout.quota_component.service"), selection: selection,
+                            options: [(nil, historyLabel("allServices"))] + providers.map { ($0, $0.displayName) })
+            }.frame(height: 26)
         }
     }
 

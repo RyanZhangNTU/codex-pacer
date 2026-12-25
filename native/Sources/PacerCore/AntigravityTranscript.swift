@@ -60,17 +60,22 @@ struct AntigravityModel: Equatable {
             guard let displayName, !displayName.isEmpty else { return nil }
             name = String(displayName.prefix(120)); effort = nil; return
         }
-        var parts = id.split(separator: "-").map(String.init)
-        guard let family = parts.first, ["gemini", "claude", "gpt"].contains(family) else {
-            name = displayName ?? id; effort = nil; return
-        }
+        guard let split = Self.split(id) else { name = displayName ?? id; effort = nil; return }
+        effort = split.effort
+        let shortened = ModelDisplay.name(split.base, provider: .antigravity)
+        name = shortened != split.base ? shortened
+            : split.base.split(separator: "-").map { $0 == "gpt" ? "GPT" : $0.capitalized }.joined(separator: " ")
+    }
+
+    /// Antigravity adds how a model thinks to its identifier, as in
+    /// `gemini-4-hydrogen-tiered-high`. Nil for a name of another form.
+    static func split(_ id: String) -> (base: String, effort: String?)? {
+        var parts = id.split(separator: "-").map(String.init), effort: String?
+        guard let family = parts.first, ["gemini", "claude", "gpt"].contains(family) else { return nil }
         if let last = parts.last, ["low", "medium", "high", "xhigh"].contains(last) {
             effort = parts.removeLast()
             if parts.last == "tiered" { parts.removeLast() }
-        } else { effort = nil }
-        let base = parts.joined(separator: "-")
-        let shortened = ModelDisplay.name(base, provider: .antigravity)
-        if shortened != base { name = shortened; return }
-        name = parts.map { $0 == "gpt" ? "GPT" : $0.capitalized }.joined(separator: " ")
+        }
+        return (parts.joined(separator: "-"), effort)
     }
 }

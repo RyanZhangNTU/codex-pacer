@@ -130,7 +130,7 @@ final class HistoryPricingTests: XCTestCase {
         XCTAssertEqual(pricing.weight(r, provider: .codex).quota, 0)
     }
 
-    /// Antigravity and WorkBuddy sell several vendors' models, under names of their own.
+    /// Antigravity and WorkBuddy offer several vendors' models.
     func testModelsOfOtherVendorsKeepTheirPrices() throws {
         let pricing = try HistoryPricing.bundled()
         func value(_ provider: AgentProvider, _ model: String, _ at: String = "2026-12-20T04:00:00Z") throws -> HistoryValue {
@@ -142,9 +142,8 @@ final class HistoryPricingTests: XCTestCase {
         func check(_ provider: AgentProvider, _ model: String, _ price: Double, _ at: String = "2026-12-20T04:00:00Z", line: UInt = #line) throws {
             XCTAssertEqual(try dollars(value(provider, model, at)), price, accuracy: 1e-9, model, line: line)
         }
-        // How a model runs is part of Antigravity's name for it, not of its price.
-        for name in ["gemini-4-neon", "gemini-4-neon-tiered-high", "gemini-4-neon-low"] { try check(.antigravity, name, 3 + 0.15 + 15) }
-        try check(.antigravity, "claude-opus-5-5-thinking", 4 + 0.2 + 20)
+        try check(.antigravity, "gemini-4-neon", 3 + 0.15 + 15)
+        try check(.antigravity, "claude-opus-5-5", 4 + 0.2 + 20)
         try check(.workbuddy, "claude-opus-5.5", 4 + 0.2 + 20)
         try check(.workbuddyAI, "gemini-4-neon", 3 + 0.15 + 15)
         // Prices in yuan, some of which change on an announced date.
@@ -164,7 +163,7 @@ final class HistoryPricingTests: XCTestCase {
 
     func testEachAntigravityQuotaHasItsOwnNewestModels() throws {
         let pricing = try HistoryPricing.bundled()
-        let gemini = HistoryQuotaMeter(.antigravity, model: "gemini-4-neon-tiered-high"), other = HistoryQuotaMeter(.antigravity, model: "claude-opus-5-5")
+        let gemini = HistoryQuotaMeter(.antigravity, model: "gemini-4-neon"), other = HistoryQuotaMeter(.antigravity, model: "claude-opus-5-5")
         XCTAssertEqual([gemini.group, other.group], ["gemini", "3p"])
         XCTAssertEqual(pricing.newest(gemini, at: 0).map(\.id), ["gemini-helium", "gemini-4-neon", "gemini-4-hydrogen"])
         XCTAssertEqual(pricing.newest(other, at: 0).map(\.id), ["claude-opus-5-5", "claude-sonnet-5-5"])

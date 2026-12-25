@@ -89,6 +89,8 @@ struct HistoryLegendEntry {
     let name: String
     let color: Color
     let value: String?
+    /// What it is without the entry before it, for a screen reader.
+    var spoken: String?
 }
 
 /// Entries in even columns, so numbers change under the pointer without
@@ -107,7 +109,8 @@ struct HistoryLegend: View {
                         .foregroundStyle(entry.value == nil ? Color.secondary : .primary)
                 }
                 .font(.system(size: 11.5)).monospacedDigit().lineLimit(1)
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel((entry.spoken ?? entry.name) + ", " + (entry.value ?? "—"))
             }
         }
     }
@@ -573,9 +576,9 @@ struct HistorySpendCard: View {
                     HistoryReadout(title: historyLabel(period == .year ? "monthlyAverage" : "avg"), value: amount(average), dashed: true)
                 }
             }
-            HistoryColumns(labels: labels, bars: bars,
-                           ticks: HistoryScale.ticks(to: max(HistoryColumns.maximum(bars), spend.average ?? 0)),
-                           axis: { F.number($0, 2) }, focus: $focus, average: spend.average, height: 120,
+            let ticks = HistoryScale.ticks(to: max(HistoryColumns.maximum(bars), spend.average ?? 0))
+            HistoryColumns(labels: labels, bars: bars, ticks: ticks,
+                           axis: { F.number($0, HistoryScale.decimals(ticks)) }, focus: $focus, average: spend.average, height: 120,
                            labeled: labeled, current: current, reading: amount, onPick: openBin)
             if let day = spend.highestAt, let highest = spend.values.compactMap({ $0 }).max() {
                 HistoryLine(period == .year ? "highestMonth" : "highest",

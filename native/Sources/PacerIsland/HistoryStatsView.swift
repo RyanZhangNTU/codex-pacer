@@ -216,11 +216,21 @@ struct HistoryStatsUsage: View {
                 Group {
                     if m == .quota, !overview.quota.isEmpty {
                         let quotas = HistoryQuotaSeries.summary(overview.quota)
-                        HStack(spacing: 9) {
-                            ForEach(quotas, id: \.meter) { q in
-                                HStack(spacing: 4) {
-                                    Circle().fill(HistoryPalette.quota(q.meter)).frame(width: 7, height: 7)
-                                    Text(F.percent(q.total)).historyValue(quotas.count > 1 ? 16 : 20)
+                        if quotas.count > 2 {
+                            // One text, so all of them shrink alike.
+                            quotas.enumerated().reduce(Text("")) { text, item in
+                                text + Text(item.offset > 0 ? "  " : "")
+                                    + Text(Image(systemName: "circle.fill")).font(.system(size: 6.5)).baselineOffset(1.5)
+                                        .foregroundStyle(HistoryPalette.quota(item.element.meter))
+                                    + Text(" " + F.percent(item.element.total?.rounded()))
+                            }.historyValue(13).lineLimit(1)
+                        } else {
+                            HStack(spacing: 9) {
+                                ForEach(quotas, id: \.meter) { q in
+                                    HStack(spacing: 4) {
+                                        Circle().fill(HistoryPalette.quota(q.meter)).frame(width: 7, height: 7)
+                                        Text(F.percent(q.total)).historyValue(quotas.count > 1 ? 16 : 20)
+                                    }
                                 }
                             }
                         }
@@ -249,6 +259,8 @@ struct HistoryStatsUsage: View {
         let values: [Double?]
         let total: Double
         var column = ""
+        /// Its name in the legend, right after the part it belongs to.
+        var short: String?
     }
 
     private func name(_ group: HistoryGroup) -> String {
@@ -270,6 +282,8 @@ struct HistoryStatsUsage: View {
 
     var groups: [Part] {
         if metric == .quota {
+            // Two entries a row, so the second needs no name of its own.
+            let paired = overview.quota.allSatisfy { $0.locals.contains { $0 != nil } }
             return overview.quota.flatMap { q -> [Part] in
                 let color = HistoryPalette.quota(q.meter), name = q.meter.name, key = q.provider.rawValue + (q.group.map { "/" + $0 } ?? "")
                 guard q.locals.contains(where: { $0 != nil }) else {
@@ -279,7 +293,8 @@ struct HistoryStatsUsage: View {
                 return [Part(id: key + "/local", name: name + " · " + historyLabel("local"), color: color,
                               values: q.locals, total: q.local ?? 0, column: key),
                         Part(id: key + "/other", name: name + " · " + historyLabel("other"), color: color.opacity(0.42),
-                              values: rest, total: max(0, (q.total ?? 0) - (q.local ?? 0)), column: key)]
+                              values: rest, total: max(0, (q.total ?? 0) - (q.local ?? 0)), column: key,
+                              short: paired ? historyLabel("other") : nil)]
             }
         }
         guard let series = overview.metric(metric) else { return [] }
@@ -357,8 +372,8 @@ struct HistoryStatsUsage: View {
                            reading: reading) { i in state.openTasks { $0.range = Self.range(overview, bin: i) } }
             HistoryLegend(entries: shown.map { g in
                 let value = focus.flatMap { g.values.indices.contains($0) ? g.values[$0] : nil }
-                return .init(name: g.name, color: g.color,
-                             value: focus == nil ? reading(g.total) : value.flatMap { $0 > 0 || !additive ? reading($0) : nil })
+                return .init(name: g.short ?? g.name, color: g.color,
+                             value: focus == nil ? reading(g.total) : value.flatMap { $0 > 0 || !additive ? reading($0) : nil }, spoken: g.name)
             }, minimum: metric == .quota ? 300 : grouping == .project ? 200 : 150)
         } else {
             Text(historyLabel(metric == .quota ? "noQuota" : "empty")).historyNote().frame(maxWidth: .infinity, minHeight: 120)

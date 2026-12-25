@@ -53,9 +53,9 @@ final class HistoryEstimatorTests: XCTestCase {
                         add("codex-auto-review", 6, (2, 0.1, 2, 10))
                     } else if provider == .antigravity {
                         // Both quotas fill at once, each from its own models.
-                        add("gemini-4-neon-tiered-high", 1250, (3, 0.15, 3, 15))
-                        add("gemini-4-carbon-low", 500, (4, 0.2, 4, 20))
-                        add("claude-opus-5-5-thinking", 1000, (4, 0.2, 4, 20))
+                        add("gemini-4-neon", 1250, (3, 0.15, 3, 15))
+                        add("gemini-4-carbon", 500, (4, 0.2, 4, 20))
+                        add("claude-opus-5-5", 1000, (4, 0.2, 4, 20))
                     } else {
                         add("claude-opus-5-5", 600, (4, 0.2, 8, 20))
                         add("claude-fable-5-2", 300, (8, 0.2, 16, 40))

@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "3c75d4bee3b2d906210e10d13b6ad75a77984e2346dc07d2d5c6b09acf60f525",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "bc1a7602284ef9d9c5df9d52c95f2b3a477c70ef40731b2821992e83fb64adb7",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "e4db6f214345bbf6512ce5ee663c63dd7e59c6e92d9ebac110ae132096d21da8"
   },
   "strings": {
@@ -903,6 +903,7 @@
     "history.allMessages": "\u5168\u90e8\u6d88\u606f",
     "history.allModels": "\u6240\u6709\u6a21\u578b",
     "history.allProjects": "\u6240\u6709\u9879\u76ee",
+    "history.allServices": "\u6240\u6709\u670d\u52a1",
     "history.alsoOther": "\u53ef\u80fd\u6709\u522b\u7684\u8bbe\u5907\u4e5f\u5728\u7528",
     "history.api": "API \u4ef7\u503c",
     "history.average": "\u5e73\u5747",
@@ -1060,6 +1061,7 @@
     "history.projected": "\u91cd\u7f6e\u65f6\u7ea6 %@",
     "history.projects": "\u9879\u76ee",
     "history.quota": "\u989d\u5ea6",
+    "history.quotaOf": "%@\uff08%@\uff09",
     "history.quotaOff": "\u8fd9\u4e2a\u670d\u52a1\u7684\u989d\u5ea6\u8bb0\u5f55\u5df2\u5173\u95ed\u3002",
     "history.quotaUsed": "\u7528\u4e86 %@",
     "history.quotaWeekly": "\u5360\u7528\u989d\u5ea6\uff08\u5468\u5747\uff09",
