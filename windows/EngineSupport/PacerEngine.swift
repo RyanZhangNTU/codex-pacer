@@ -253,10 +253,12 @@ actor EngineRuntime {
     private struct WSLDiscoveryRequest {
         var checkInstalled = false
         var forceProfiles = false
+        var recheckClocks = false
         var manual = false
         func merging(_ other: Self) -> Self {
             .init(checkInstalled: checkInstalled || other.checkInstalled,
-                  forceProfiles: forceProfiles || other.forceProfiles, manual: manual || other.manual)
+                  forceProfiles: forceProfiles || other.forceProfiles, recheckClocks: recheckClocks || other.recheckClocks,
+                  manual: manual || other.manual)
         }
     }
     private var pendingWSLDiscovery: WSLDiscoveryRequest?
@@ -2809,7 +2811,7 @@ actor EngineRuntime {
     private func startWSLMonitoring(checkInstalled: Bool = false) {
         wslNeedsReconcile = false
         watchWSLRegistrations()
-        scheduleWSLDiscovery(.init(checkInstalled: checkInstalled))
+        scheduleWSLDiscovery(.init(checkInstalled: checkInstalled, forceProfiles: checkInstalled))
     }
     private func watchWSLRegistrations() {
         guard monitorsWSLTasks, wslWatch == nil, let services = wslServices else { return }
@@ -2856,23 +2858,27 @@ actor EngineRuntime {
         guard monitorsWSLTasks, wslFallback == nil, let registry = wslServices?.registry else { return }
         let snapshot = registry.snapshot()
         let attached = Set(snapshot.profiles.filter { snapshot.covers($0, providers: enabled) }.map { $0.distro.lowercased() })
-        if wslWatch != nil, let installed = registry.installations, installed.prefix(8).allSatisfy({ attached.contains($0.lowercased()) }),
-           wslAvailability == .available { return }
+        if snapshot.clockOffsets.isEmpty, wslWatch != nil, let installed = registry.installations,
+           installed.prefix(8).allSatisfy({ attached.contains($0.lowercased()) }), wslAvailability == .available { return }
         let epoch = wslEpoch
         wslFallback = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
             await self?.runWSLFallback(epoch: epoch)
         }
     }
-    private func runWSLFallback(epoch: UInt64) {
-        guard !Task.isCancelled, epoch == wslEpoch else { return }
+    var wslFallbackEpoch: UInt64? { wslFallback == nil ? nil : wslEpoch }
+    func runWSLFallback(epoch: UInt64) {
+        guard !Task.isCancelled, epoch == wslFallbackEpoch else { return }
+        let timer = wslFallback
         wslFallback = nil
-        scheduleWSLDiscovery(.init(checkInstalled: wslWatch == nil || wslAvailability == .failed))
+        scheduleWSLDiscovery(.init(checkInstalled: wslWatch == nil || wslAvailability == .failed, recheckClocks: true))
+        timer?.cancel()
     }
+    var wslDiscovery: Task<Void, Never>? { ownedWork.task(.init(.discovery, identifier: "wsl")) }
     private func scheduleWSLDiscovery(_ request: WSLDiscoveryRequest = .init()) {
         let key = ApplicationWorkRegistry.Key(.discovery, identifier: "wsl")
         guard !demo, active, let services = wslServices, monitorsWSLTasks || request.manual else { return }
-        if ownedWork.task(key) != nil {
+        if wslDiscovery != nil {
             pendingWSLDiscovery = pendingWSLDiscovery?.merging(request) ?? request
             return
         }
@@ -2882,7 +2888,7 @@ actor EngineRuntime {
         let owner = ownedWork.begin(key, version: wslEpoch)
         let task = Task { [weak self] in
             let availability = await services.discover(checkInstalled: request.checkInstalled, monitoring: monitoring,
-                forceProfiles: request.forceProfiles, providers: providers, at: date)
+                forceProfiles: request.forceProfiles, recheckClocks: request.recheckClocks, providers: providers, at: date)
             await self?.receiveWSLDiscovery(owner, availability: availability)
         }
         ownedWork.attach(task, to: owner)
@@ -2902,6 +2908,14 @@ actor EngineRuntime {
             stopWSLMonitoring()
         }
         let epoch = wslEpoch
+        if availability == .available, monitorsWSLTasks, let registry = wslServices?.registry {
+            for helper in registry.takeClockRestarts() {
+                // Let the monitor close its own pipe and save its position before retrying.
+                await helper.ended()
+                guard active, epoch == wslEpoch else { return }
+                wslReconnects[helper.route.provider, default: []].insert(helper.route.source)
+            }
+        }
         for (id, state) in wslQuota {
             guard let profile = state.profile, let provider = AgentProvider(rawValue: String(id.prefix { $0 != ":" })) else { continue }
             if wslServices?.registry.profile(id: profile.id, provider: provider) != profile {
