@@ -123,6 +123,20 @@ internal static class HistoryTasksChecks
         Check(Find<Button>(root, "tasks.service.future").IsEnabled &&
             AutomationProperties.GetName(Opener(root, 0)).Contains(machine + ", " + data.Format.Labels.Text("viaClaude")),
             "additional service and full spoken machine before collaboration");
+        var services = Find<ComboBox>(root, "tasks.services.menu");
+        Check(services.Visibility == Visibility.Visible && services.Items.Count == 5 &&
+            AutomationProperties.GetName(services) == host.Ui.Text("layout.quota_component.service") &&
+            (string)services.Items[0] == data.Format.Labels.Text("allServices"), "narrow service menu");
+        services.SelectedIndex = 4;
+        await tasks.Work;
+        Check(tasks.Filter.Provider == "future", "service from the menu");
+        Layout(root, 900);
+        var chip = Find<Button>(root, "tasks.service.future");
+        Check(services.Visibility != Visibility.Visible && ((StackPanel)chip.Parent).Visibility == Visibility.Visible &&
+            AutomationProperties.GetItemStatus(chip) == host.Ui.Text("main.panel.selected"), "wide services keep the selection");
+        Click(Find<Button>(root, "tasks.service.all"));
+        await tasks.Work;
+        Check(tasks.Filter.Provider == null && services.SelectedIndex == 0, "all services from a chip");
         var range = Find<TaskMenuButton>(root, "tasks.range");
         range.Fill();
         Check(range.ContextMenu.Items.Count == 4, "picked span precedes normal ranges");
@@ -423,6 +437,7 @@ internal static class HistoryTasksChecks
             Count = 5, Total = 5, Pages = 1
         });
         Render("-services", data.List with { ProvidersInRange = [.. data.List.ProvidersInRange, "new-service", "future"] });
+        Render("-services-menu", data.List with { ProvidersInRange = ["codex", "claude", "antigravity", "deepseek", "workbuddy", "new-service"] });
         Render("-filter", Page(ended.Rows.Where(r => r.Task.Provider == "claude")),
             new(new("sevenDays"), Provider: "claude"));
         Render("-sorted", Page(ordered), new(new("sevenDays"), "value"));

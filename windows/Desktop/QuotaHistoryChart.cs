@@ -28,6 +28,7 @@ internal sealed class QuotaHistoryChart : Grid
     private readonly QuotaHistoryPlot plot;
     private readonly Canvas markers = new(), tooltip = new() { IsHitTestVisible = false };
     private readonly TextBlock start = ChartText("", 12), end = ChartText("", 12);
+    private TextBlock? historyReading;
     private QuotaChartPresentation data;
     private QuotaChartMarker[] layouts = [];
     private double layoutWidth = -1;
@@ -47,7 +48,18 @@ internal sealed class QuotaHistoryChart : Grid
         if (plot.LeadingAxis) return;
         plot.LeadingAxis = true;
         markers.Margin = tooltip.Margin = new Thickness(AxisWidth, 0, 0, 0);
-        if (start.Parent is FrameworkElement dates) dates.Margin = new Thickness(AxisWidth + 4, 8, 4, 0);
+        var dates = (Grid)start.Parent;
+        dates.Margin = new Thickness(AxisWidth + 4, 8, 4, 0);
+        dates.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        dates.ColumnDefinitions.Add(new());
+        dates.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        historyReading = ChartText("", 10);
+        historyReading.TextAlignment = TextAlignment.Center;
+        historyReading.TextTrimming = TextTrimming.CharacterEllipsis;
+        historyReading.Margin = new(8, 0, 8, 0);
+        SetColumn(historyReading, 1);
+        SetColumn(end, 2);
+        dates.Children.Add(historyReading);
         start.FontSize = end.FontSize = 10;
         start.ToolTip = end.ToolTip = null;
         plot.InvalidateVisual();
@@ -161,6 +173,11 @@ internal sealed class QuotaHistoryChart : Grid
         var marker = selectedExpiry is double id ? layouts.FirstOrDefault(value => value.Id == id) : null;
         if (shownMarker == marker && shownPoint == selected && shownWidth == PlotWidth) return;
         shownMarker = marker; shownPoint = selected; shownWidth = PlotWidth; tooltip.Children.Clear();
+        if (historyReading != null)
+        {
+            historyReading.Text = marker?.AccessibilityLabel ?? (selected == null ? "" : selected.DateText + "  " + selected.ValueText);
+            return;
+        }
         if (marker != null)
         {
             var rows = new StackPanel { Width = 174, Margin = new Thickness(11, 9, 11, 9) };

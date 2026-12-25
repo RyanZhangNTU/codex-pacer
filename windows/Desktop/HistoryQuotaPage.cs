@@ -19,10 +19,13 @@ internal sealed partial class HistoryQuotaPage : HistoryPage
     private HistoryServiceChips services = null!;
     private HistoryControls kit = null!;
     private QuotaHistoryView? cycle;
-    private string? cycleProvider;
+    private HistoryMeter? cycleMeter;
+    private readonly Dictionary<string, string> selectedGroups = [];
+    private Border picker = null!;
+    private HistoryQuotaGroup[] options = [];
     private SolidColorBrush? cycleInk;
-    private Border account = null!;
-    private StackPanel balances = null!, reports = null!;
+    private Border account = null!, reports = null!;
+    private StackPanel balances = null!;
     private HistoryQuotaReply? recorded;
     internal string? SelectedProvider { get; private set; }
 
@@ -44,13 +47,16 @@ internal sealed partial class HistoryQuotaPage : HistoryPage
     protected override void OnOpen()
     {
         kit = new(Format);
-        services = new(kit, Prefix + "provider", p => { if (p != null) Select(p); }, alignRight: true);
+        services = new(kit, Prefix, p => { if (p != null) Select(p); }, alignRight: true);
         SetHeader(Row(12, 1, Heading(Labels.Text("quota"), Prefix + "title"), services));
         ResetBody();
     }
 
+    protected override void OnLeave() => services.CloseMenu();
+
     protected override void OnSourcesChanged()
     {
+        services.CloseMenu();
         recorded = null;
         ResetBody();
     }
@@ -58,12 +64,14 @@ internal sealed partial class HistoryQuotaPage : HistoryPage
     private void ResetBody()
     {
         cycle = null;
-        cycleProvider = null;
+        cycleMeter = null;
+        picker = new() { HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 0, 0, 22) };
         account = new();
         balances = new();
         reports = new();
         balanceViews.Clear();
-        groups.Clear();
+        report = null;
+        Body.Children.Add(picker);
         Body.Children.Add(account);
         Body.Children.Add(balances);
         Body.Children.Add(reports);
@@ -99,18 +107,56 @@ internal sealed partial class HistoryQuotaPage : HistoryPage
         var selection = SelectedProvider;
         bool balance = selection != null && (wallets.Contains(selection) || credits.Contains(selection));
         var current = dashboard.FirstOrDefault(p => p.Provider == selection);
-        UpdateAccount(selection, current, selection != null && windows.Contains(selection), balance);
+        var island = modules.FirstOrDefault(m => m.Provider == selection)?.QuotaGroups;
+        var meter = UpdatePicker(balance ? null : selection, island);
+        UpdateAccount(meter, current, snapshot, selection != null && windows.Contains(selection));
         UpdateBalances(snapshot, wallets, credits);
-        UpdateGroups(snapshot, balance ? null : selection);
+        UpdateReport(meter);
     }
 
-    private void UpdateAccount(string? provider, DashboardProvider? dashboard, bool enabled, bool balance)
+    private HistoryMeter? UpdatePicker(string? provider, EngineQuotaGroups? island)
     {
-        if (provider == null || balance || !enabled)
+        var groups = provider == null ? [] : recorded?.QuotaGroups.GetValueOrDefault(provider)
+            ?? island?.Options.Select(o => new HistoryQuotaGroup(o.Id, o.Label)).ToArray() ?? [];
+        if (provider == null || groups.Length == 0)
+        {
+            picker.Visibility = Visibility.Collapsed;
+            picker.Child = null;
+            return provider == null ? null : new HistoryMeter(provider);
+        }
+        string? Valid(string? id) => groups.FirstOrDefault(g => g.Id == id)?.Id;
+        string? selected = Valid(island?.Selected);
+        string? first = recorded?.Allowances.FirstOrDefault(a => a.Provider == provider)?.Group;
+        string group = Valid(selectedGroups.GetValueOrDefault(provider)) ?? selected ?? Valid(first) ?? groups[0].Id;
+        // The snapshot can arrive before the first history reply.
+        if (recorded != null || selected != null) selectedGroups[provider] = group;
+        string name = NameOf(provider);
+        picker.Visibility = Visibility.Visible;
+        if (picker.Child == null || !Equals(picker.Tag, (provider, name, group)) || !options.SequenceEqual(groups))
+        {
+            options = groups;
+            picker.Tag = (provider, name, group);
+            var track = Segmented(name, groups.Select(g => (g.Id, g.Name)).ToArray(), group, id =>
+            {
+                picker.Tag = (provider, name, id);
+                selectedGroups[provider] = id;
+                SnapshotChanged(Host.Snapshot);
+            });
+            var row = (StackPanel)track.Child;
+            for (int i = 0; i < groups.Length; i++)
+                Identify((RadioButton)row.Children[i], Prefix + "group." + groups[i].Id);
+            picker.Child = Identify(track, Prefix + "group");
+        }
+        return new(provider, group);
+    }
+
+    private void UpdateAccount(HistoryMeter? meter, DashboardProvider? dashboard, EngineSnapshot? snapshot, bool enabled)
+    {
+        if (meter is not HistoryMeter current || !enabled)
         {
             cycle = null;
-            cycleProvider = null;
-            if (provider != null && !balance)
+            cycleMeter = null;
+            if (meter != null)
             {
                 if (account.Child == null || account.Tag as string != "off")
                     account.Child = Identify(Card(Text(Labels.Text("quotaOff"))), Prefix + "off");
@@ -123,18 +169,21 @@ internal sealed partial class HistoryQuotaPage : HistoryPage
             }
             return;
         }
-        var color = new HistoryPalette(this).Service(provider).Color;
-        if (cycle == null || cycleProvider != provider)
+        string provider = current.Provider;
+        int place = recorded?.QuotaGroups.ContainsKey(provider) == true ? recorded.GroupPlace(current) :
+            current.Group == null ? 0 : Array.FindIndex(options, g => g.Id == current.Group);
+        var color = new HistoryPalette(this).Quota(provider, place).Color;
+        if (cycle == null || cycleMeter != current)
         {
-            cycleProvider = provider;
+            cycleMeter = current;
             cycleInk = new(color);
             cycle = new QuotaHistoryView(Host.Ui, cycleInk, () => Host.Send("retryQuota", new { provider }), 0);
             account.Tag = null;
             account.Child = cycle.HistorySection(Labels.Text("remaining"), Prefix + "account");
         }
         else if (cycleInk != null && cycleInk.Color != color) cycleInk.Color = color;
-        cycle.UpdateAccount(dashboard, Host.Snapshot);
-        cycle.SetInteractionEnabled(!Host.Busy && Host.Snapshot != null);
+        cycle.UpdateAccount(dashboard, snapshot, current.Group);
+        cycle.SetInteractionEnabled(!Host.Busy && snapshot != null);
         if (showResets && provider == requested && dashboard?.History?.Account != null)
         {
             cycle.SetHistoryExpiries(true);
@@ -199,19 +248,25 @@ internal sealed partial class QuotaHistoryView
         ExpiryHelp();
     }
 
-    internal void UpdateAccount(DashboardProvider? provider, EngineSnapshot? snapshot)
+    internal void UpdateAccount(DashboardProvider? provider, EngineSnapshot? snapshot, string? group)
     {
         var next = provider?.History;
         if (next?.Account is { } current && data?.Account is { } previous &&
             (current with { Expiries = previous.Expiries }) == previous && current.Expiries.SequenceEqual(previous.Expiries))
             next = next with { Account = previous };
-        var weeks = provider?.GroupWeeks;
-        Update(next, weeks);
+        if (group != null && next != null)
+        {
+            var curve = provider?.GroupWeeks?.FirstOrDefault(w => w.Id == group)?.Chart;
+            next = next with
+            {
+                Chart = curve, Placeholder = curve == null ? next.Placeholder : null,
+                Buckets = next.Buckets.Where(b => b.Id == group).Select(b => b with { Title = null }).ToArray()
+            };
+        }
+        Update(next);
         chart?.UseLeadingAxis();
-        foreach (var row in groupRows.Values)
-            if (row.Chart.Child is QuotaHistoryChart group) group.UseLeadingAxis();
         var weekly = provider?.Weekly;
-        SetText(projection, weeks is { Count: > 0 } ? null : weekly?.ProjectionText);
+        SetText(projection, group == null ? weekly?.ProjectionText : null);
         projection.SetResourceReference(TextBlock.ForegroundProperty, weekly?.ProjectionWarns == true ? "SettingsWarning" : "SettingsSecondary");
         warning.ToolTip = resets.ToolTip = null;
         ExpiryHelp();

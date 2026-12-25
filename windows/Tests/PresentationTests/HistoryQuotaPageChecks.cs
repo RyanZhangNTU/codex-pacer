@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using CodexPacer.Windows;
 
 internal static class HistoryQuotaPageChecks
@@ -15,7 +17,7 @@ internal static class HistoryQuotaPageChecks
         if (!ok) throw new InvalidOperationException("History Quota " + message);
     }
 
-    private static EngineSnapshot Snapshot(HistorySamples samples)
+    private static EngineSnapshot Snapshot(HistorySamples samples, string selected = "3p")
     {
         var f = samples.Format;
         var ui = f.Labels.Catalog;
@@ -48,13 +50,18 @@ internal static class HistoryQuotaPageChecks
         var detail = new LegacyQuotaWindow("week", f.Labels.Text("week"), 55, 50, 110, "55", "3d", f.Day(current.Reset), "110%", "55%");
         var history = new QuotaHistoryPresentation("Codex", null, now, false, null, null, chart,
             [new("main", null, [detail])], account, null, ui.Text("common.refresh"), false);
-        var grouped = new EngineQuotaGroups("pools", "Pools", [new("a", "Gemini"), new("b", "Claude + GPT")], "a");
+        var groups = samples.QuotaGroups["antigravity"];
+        var grouped = new EngineQuotaGroups("pools", "Pools", groups.Select(g => new EngineGroupOption(g.Id, g.Name)).ToArray(), selected);
+        var buckets = groups.Select(g => new LegacyQuotaBucket(g.Id, g.Name,
+            [detail with { Id = g.Id, AccessibilityLabel = "window-" + g.Id }])).ToArray();
+        var weeks = groups.Select(g => new GroupWeek(g.Id, g.Name, "55%",
+            chart with { AccessibilityLabel = "curve-" + g.Id })).ToArray();
         var dashboard = new EngineQuotaDashboard(1, new("split", []), new("classic", []),
         [
             new("codex", reading, reading, History: history),
             new("claude", reading, reading, History: history with { Title = "Claude", Account = null }),
-            new("antigravity", reading, reading, History: history with { Title = "Antigravity", Account = null },
-                GroupWeeks: [new("a", "Gemini", "55%", chart), new("b", "Claude + GPT", "55%", chart)])
+            new("antigravity", reading, reading, History: history with { Title = "Antigravity", Account = null, Buckets = buckets },
+                GroupWeeks: weeks)
         ]);
         EngineModule[] modules =
         [
@@ -78,11 +85,13 @@ internal static class HistoryQuotaPageChecks
         var shortTerm = data.Allowances[1];
         return data with
         {
+            QuotaGroups = samples.QuotaGroups,
             Allowances =
             [
                 week, shortTerm, week with { Provider = "claude" }, shortTerm with { Provider = "claude" },
-                week with { Provider = "antigravity", Group = "a" }, week with { Provider = "antigravity", Group = "b" },
-                shortTerm with { Provider = "antigravity", Group = "b" },
+                week with { Provider = "antigravity", Group = "gemini", AverageUsed = 34, Total = new(week.Total.Start, 27, 18, 9) },
+                week with { Provider = "antigravity", Group = "3p", Models = [new("orbit", 1, 2_000_000)] },
+                shortTerm with { Provider = "antigravity", Group = "3p" },
                 week with { Provider = "new-service" }
             ]
         };
@@ -123,7 +132,20 @@ internal static class HistoryQuotaPageChecks
                 .Any(track => track.ToolTip == null), "snapshot details");
             var cycleChart = HistoryPageSampleHost.Tree(host.Root).OfType<QuotaHistoryChart>().Single();
             cycleChart.SelectAt(new(QuotaHistoryChart.AxisWidth + 4, 60));
-            Check(cycleChart.SelectionText == "100%", "left axis keeps current-cycle hit testing aligned");
+            Check(cycleChart.SelectionText == "100%" && host.Says(f.Day(samples.Quota.Allowances[0].Cycles[^1].Start) + " " +
+                f.Time(samples.Quota.Allowances[0].Cycles[^1].Start) + "  100%"), "left axis and inline current-cycle reading");
+            Check(!host.Says(labels.Text("cycleValueNote")), "cycle explanation stays behind info");
+            host.Click(Id + "codex.pastCycles.info");
+            Check(host.Says(labels.Text("cycleValueNote")), "cycle value explanation");
+            var cycles = host.Find<HistoryCycles>(Id + "codex.cycles");
+            var text = string.Concat(HistoryGallery.Drawings(VisualTreeHelper.GetDrawing(cycles)!).OfType<GlyphRunDrawing>()
+                .Select(d => new string(d.GlyphRun.Characters.ToArray())));
+            Check(text.Contains(labels.Text("cycle")) && text.Contains(labels.Text("earlyReset")), "full cycle labels at 640");
+            host.Layout(900);
+            var amount = HistoryPageSampleHost.Tree(host.Root).OfType<TextBlock>().Single(b =>
+                b.Text == labels.Text("quotaUsed", "45%") + " · " + labels.Text("projected", "88%"));
+            Check(amount.TextAlignment == TextAlignment.Right && amount.TextWrapping == TextWrapping.Wrap &&
+                amount.TextTrimming == TextTrimming.None, "wrapped cycle amount stays right aligned");
             host.Click(Id + "account.refresh");
             Check(host.Commands.SequenceEqual(["retryQuota"]), "independent refresh");
             var chart = host.Find<HistoryWindows>(Id + "codex.windows.chart");
@@ -162,15 +184,43 @@ internal static class HistoryQuotaPageChecks
             host.Client = Client(Grouped(samples));
             page.Refresh();
             await page.Work;
-            page.Select("antigravity");
+            var menu = host.Find<ComboBox>(Id + "services.menu");
+            host.Layout(500);
+            Check(menu.Visibility == Visibility.Visible && (string)menu.Items[0] == "Codex" && !menu.Items.Contains(labels.Text("allServices")),
+                "the Quota header menu starts with the first service");
+            menu.SelectedItem = "Antigravity";
             host.Layout();
-            var groupCharts = HistoryPageSampleHost.Tree(host.Root).OfType<QuotaHistoryChart>().ToArray();
-            Check(groupCharts.Length == 2 && host.Says("Gemini") && host.Says("Claude + GPT") &&
-                HistoryPageSampleHost.Tree(host.Root).OfType<HistoryDots>().Count() == 2 &&
-                HistoryPageSampleHost.Tree(host.Root).OfType<HistoryWindows>().Count() == 1, "separate grouped windows and facts");
-            host.Find<HistoryWindows>(Id + "antigravity.b.windows.chart").HandleKey(Key.Home);
-            host.Find<HistoryWindows>(Id + "antigravity.b.windows.chart").HandleKey(Key.Space);
+            var picker = host.Find<RadioButton>(Id + "group.3p");
+            Check(picker.IsChecked == true && AutomationProperties.GetName(picker) == samples.QuotaGroups["antigravity"][1].Name &&
+                AutomationProperties.GetName(host.Find<Border>(Id + "group")) == "Antigravity", "group starts on the island selection");
+            CheckGroup(host, "3p");
+            host.Find<HistoryWindows>(Id + "antigravity.3p.windows.chart").HandleKey(Key.Home);
+            host.Find<HistoryWindows>(Id + "antigravity.3p.windows.chart").HandleKey(Key.Space);
             Check(host.Selection?.Provider == "antigravity", "group uses its service");
+            var gemini = host.Find<RadioButton>(Id + "group.gemini");
+            gemini.IsChecked = true;
+            CheckGroup(host, "gemini");
+            var curve = host.Find<QuotaHistoryPlot>("quota.chart.samples");
+            host.Client = Client(Grouped(samples));
+            page.Refresh();
+            await page.Work;
+            page.SnapshotChanged(host.Snapshot);
+            Check(host.Find<RadioButton>(Id + "group.gemini") == gemini && gemini.IsChecked == true &&
+                curve == host.Find<QuotaHistoryPlot>("quota.chart.samples") && host.Find<Expander>(Id + "account.details").IsExpanded,
+                "recording and snapshot refresh keep the picker, curve and details");
+            CheckGroup(host, "gemini");
+            page.Select("codex");
+            page.Select("antigravity");
+            Check(host.Find<RadioButton>(Id + "group.gemini").IsChecked == true, "group survives another service");
+            var reduced = Grouped(samples) with { QuotaGroups = new Dictionary<string, HistoryQuotaGroup[]>
+                { ["antigravity"] = [samples.QuotaGroups["antigravity"][1]] } };
+            host.Client = Client(reduced);
+            page.Refresh();
+            await page.Work;
+            Check(host.Find<RadioButton>(Id + "group.3p").IsChecked == true, "a removed group cannot stay selected");
+            CheckGroup(host, "3p");
+            await Fallbacks(samples);
+            CheckPlans(samples);
             page.Select("new-service");
             host.Layout();
             Check(host.Says(labels.Text("quotaOff")) && page.SelectedProvider == "new-service" &&
@@ -210,6 +260,75 @@ internal static class HistoryQuotaPageChecks
         }
     }
 
+    private static void CheckGroup(HistoryPageSampleHost host, string group)
+    {
+        host.Find<Expander>(Id + "account.details").IsExpanded = true;
+        host.Layout();
+        var tree = HistoryPageSampleHost.Tree(host.Root).ToArray();
+        var plot = tree.OfType<QuotaHistoryPlot>().Single();
+        Check(AutomationProperties.GetName(plot) == "curve-" + group &&
+            AutomationProperties.GetName(tree.OfType<QuotaReadingHost>().Single(r =>
+                AutomationProperties.GetName(r).StartsWith("window-", StringComparison.Ordinal))) == "window-" + group &&
+            host.Find<TextBlock>(Id + "account.projection").Visibility == Visibility.Collapsed,
+            "one curve and one set of details, no island projection");
+        var title = host.Ui.Text("antigravity.quota." + group);
+        Check(!HistoryPageSampleHost.Tree(host.Find<StackPanel>(Id + "account")).OfType<TextBlock>()
+            .Any(b => b.Text.StartsWith(title, StringComparison.Ordinal)), "no second group heading");
+        var charts = tree.OfType<HistoryChart>().ToArray();
+        bool shortTerm = group == "3p";
+        Check(charts.All(c => AutomationProperties.GetAutomationId(c).StartsWith(Id + "antigravity." + group + ".", StringComparison.Ordinal)) &&
+            charts.OfType<HistoryQuotaStrip>().Count() == 1 && charts.OfType<HistoryWindows>().Count() == (shortTerm ? 1 : 0) &&
+            charts.OfType<HistoryCycles>().Count() == 1 && charts.OfType<HistoryDots>().Count() == 1 &&
+            host.Says(shortTerm ? "58%" : "27%") && host.Says(shortTerm ? "72%" : "34%") && host.Says("orbit") == shortTerm,
+            "only that group's hours, windows, cycles and weekly facts");
+    }
+
+    private static async Task Fallbacks(HistorySamples samples)
+    {
+        var reply = Grouped(samples);
+        foreach (bool readings in new[] { true, false })
+        {
+            var data = reply with { Allowances = readings ? reply.Allowances.Reverse().ToArray() : [] };
+            var host = new HistoryPageSampleHost(samples) { Client = Client(data), Snapshot = Snapshot(samples, "missing") };
+            var page = new HistoryQuotaPage(host, "antigravity", false);
+            host.Mount(page);
+            await page.Work;
+            Check(host.Find<RadioButton>(Id + (readings ? "group.3p" : "group.gemini")).IsChecked == true,
+                "without an island choice use the first reading, then the first group");
+            page.Leave();
+        }
+    }
+
+    private static void CheckPlans(HistorySamples samples)
+    {
+        var plain = samples.PlanChange(-1);
+        foreach (bool weekly in new[] { false, true })
+        {
+            HistoryCycleChart Chart(HistoryAllowance a)
+            {
+                HistoryCycleChart chart = weekly ? new HistoryDots(samples.Format, a) : new HistoryCycles(samples.Format, a);
+                TaskHistoryFixture.Layout(chart, 416);
+                return chart;
+            }
+            var original = Chart(plain);
+            var first = Chart(samples.PlanChange(0));
+            Check(first.Height == original.Height && first.Plot.Height == original.Plot.Height, "no change before the first week");
+            foreach (int index in new[] { 1, plain.Cycles.Length / 2, plain.Cycles.Length - 1 })
+            {
+                var chart = Chart(samples.PlanChange(index));
+                Check(chart.Height == original.Height + 14 && chart.Plot.Height == original.Plot.Height &&
+                    chart.Plot.Top == original.Plot.Top + 14, "plan label grows the chart, keeping the plot height");
+                var labels = HistoryGallery.Drawings(VisualTreeHelper.GetDrawing(chart)!).OfType<GlyphRunDrawing>()
+                    .Select(d => d.Bounds).ToArray();
+                var line = labels.Where(r => r.Top < 14).Aggregate(Rect.Empty, Rect.Union);
+                double x = chart.Plot.Left + index * chart.Plot.Width / plain.Cycles.Length;
+                Check(!line.IsEmpty && line.Bottom < labels.Where(r => r.Top >= 14).Min(r => r.Top),
+                    "plan label stays above the full week and axis");
+                if (weekly) Check(index > plain.Cycles.Length / 2 ? line.Right < x : line.Left > x, "plan label side");
+            }
+        }
+    }
+
     internal static void Save(HistorySamples samples, bool dark, Action<string, FrameworkElement> save)
     {
         var host = new HistoryPageSampleHost(samples, dark) { Snapshot = Snapshot(samples), Client = Client(Grouped(samples)) };
@@ -224,6 +343,15 @@ internal static class HistoryQuotaPageChecks
         {
             page.Select(provider);
             Capture(provider);
+            if (provider == "antigravity")
+            {
+                foreach (var group in samples.QuotaGroups[provider])
+                {
+                    host.Find<RadioButton>(Id + "group." + group.Id).IsChecked = true;
+                    host.Find<Expander>(Id + "account.details").IsExpanded = true;
+                    Capture(provider + "-" + group.Id);
+                }
+            }
             if (provider is "deepseek" or "workbuddy")
             {
                 host.Find<Expander>(Id + provider + ".history").IsExpanded = true;
@@ -233,6 +361,12 @@ internal static class HistoryQuotaPageChecks
         page.Select("codex");
         var week = samples.Quota.Allowances[0];
         var shortTerm = samples.Quota.Allowances[1];
+        foreach (int i in new[] { 1, week.Cycles.Length - 1 })
+        {
+            host.Client = Client(samples.Quota with { Allowances = [samples.PlanChange(i), shortTerm] });
+            page.Refresh();
+            Capture(i == 1 ? "plan-first-full" : "plan-last");
+        }
         var current = week.Cycles[^1] with { ChangePercent = -15, PossibleReduction = true, Partial = true };
         var reduced = week with { Cycles = [.. week.Cycles[..^1], current], Models = [new("astra", 3, 16_000_000)] };
         host.Client = Client(samples.Quota with { Allowances = [reduced, shortTerm] });

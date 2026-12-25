@@ -104,8 +104,10 @@ internal sealed class HistoryWindows : HistoryChart
 }
 
 internal abstract class HistoryCycleChart(HistoryFormat format, HistoryAllowance allowance, string name, double height, HistoryInk? ink)
-    : HistoryChart(format, name, height)
+    : HistoryChart(format, name, height + PlanLine(allowance))
 {
+    private static double PlanLine(HistoryAllowance series) => series.Cycles.Skip(1).Any(r => r.PlanChanged) ? 14 : 0;
+    protected double PlanHeight => PlanLine(allowance);
     protected HistoryCycle[] Rows => allowance.Cycles;
     protected SolidColorBrush Ink => ink?.Invoke(Palette) ?? Palette.Service(allowance.Provider);
     protected override int Count => Rows.Length;
@@ -115,14 +117,16 @@ internal abstract class HistoryCycleChart(HistoryFormat format, HistoryAllowance
     {
         "plan" => "planChange", "redeemed" => "redeemed", "early" => "earlyReset", _ => null
     };
-    protected void PlanChanges(DrawingContext dc)
+    protected void PlanChanges(DrawingContext dc, bool weekly = false)
     {
         for (int i = 1; i < Count; i++)
         {
             if (!Rows[i].PlanChanged) continue;
             double x = (Center(i) + Center(i - 1)) / 2;
-            Rule(dc, x, Plot.Top, x, Plot.Bottom, Palette.Reference, true);
-            Label(dc, Labels.Text("planChange"), x + 4, 7, TextAlignment.Left);
+            Rule(dc, x, 0, x, Plot.Bottom, Palette.Reference, true);
+            string label = Labels.Text("planChange");
+            bool left = weekly ? i > Count / 2 : x + 4 + Text(label).Width > ActualWidth;
+            Label(dc, label, x + (left ? -4 : 4), PlanHeight / 2, left ? TextAlignment.Right : TextAlignment.Left);
         }
     }
 }
@@ -143,13 +147,14 @@ internal sealed class HistoryCycles(HistoryFormat format, HistoryAllowance allow
     protected override void Draw(DrawingContext dc)
     {
         bool ended = Rows.Any(r => r.Ended is "redeemed" or "early");
-        Axes(dc, [0, 50, 100], v => Format.Percent(v), top: Rows.Skip(1).Any(r => r.PlanChanged) ? 36 : 24, bottom: ended ? 44 : 32, right: Count > 4 ? 26 : 0);
+        Axes(dc, [0, 50, 100], v => Format.Percent(v), top: 24 + PlanHeight,
+            bottom: ended ? 44 : 32, right: Count > 4 ? 26 : 0);
         PlanChanges(dc);
         if (Count == 0 || Plot.Width == 0) return;
         double slot = Plot.Width / Count, width = Math.Min(28, slot * .8);
-        double wide = slot * 1.35; // Words may pass their slot where the neighbors leave room.
         var dim = Fade(Ink, .32);
-        string? Ending(int i) => Rows.ElementAtOrDefault(i)?.Ended is string ended && ended != "plan" ? EndKey(ended) : null;
+        string? Ending(int i) => Rows.ElementAtOrDefault(i)?.Ended is string reason && reason != "plan" ? EndKey(reason) : null;
+        double DateWidth(int i) => (uint)i >= Count ? 0 : Rows[i].Provisional ? slot : Text(Format.Day(Begin(Rows, i))).Width;
         for (int i = 0; i < Count; i++)
         {
             var row = Rows[i];
@@ -162,11 +167,15 @@ internal sealed class HistoryCycles(HistoryFormat format, HistoryAllowance allow
             }
             HistoryDrawing.Bar(dc, new(x - width / 2, y, width, Plot.Bottom - y), row.Interrupted || row.CoverageGap ? dim : Ink);
             Label(dc, Format.Percent(row.Used), x + (projected ? width / 2 + 18 : 0), y - 10);
-            Label(dc, row.Provisional ? Labels.Text("cycle") : Format.Day(Begin(Rows, i)), x, Plot.Bottom + 10, maxWidth: row.Provisional ? wide : slot);
+            double room = row.Provisional ? 2 * slot - Math.Max(DateWidth(i - 1), DateWidth(i + 1)) - 4 : slot;
+            Label(dc, row.Provisional ? Labels.Text("cycle") : Format.Day(Begin(Rows, i)), x, Plot.Bottom + 10, maxWidth: Math.Max(slot, room));
             if (row.Value is double value) Label(dc, Format.WholeDollars(value), x, Plot.Bottom + 23, maxWidth: slot);
             if (Ending(i) is string key)
+            {
+                bool Occupied(int j) => Ending(j) != null || row.Value == null && Rows.ElementAtOrDefault(j)?.Value != null;
                 Label(dc, Labels.Text(key), x, Plot.Bottom + (row.Value == null ? 23 : 36), ink: Palette.Warning,
-                    maxWidth: Ending(i - 1) == null && Ending(i + 1) == null ? wide : slot);
+                    maxWidth: Occupied(i - 1) || Occupied(i + 1) ? slot : 2 * slot - 4);
+            }
         }
     }
 }
@@ -190,8 +199,8 @@ internal sealed class HistoryDots : HistoryCycleChart
     {
         double top = ticks[^1];
         int decimals = HistoryScale.Decimals(ticks);
-        Axes(dc, ticks, v => top >= 10 ? Format.WholeDollars(v) : "$" + Format.Number(v, decimals), top: 16);
-        PlanChanges(dc);
+        Axes(dc, ticks, v => top >= 10 ? Format.WholeDollars(v) : "$" + Format.Number(v, decimals), top: 16 + PlanHeight);
+        PlanChanges(dc, weekly: true);
         if (Count == 0) return;
         double width = Plot.Width / Count;
         var included = HistoryDrawing.Stroke(Palette.Card, .8);

@@ -62,7 +62,7 @@ internal sealed partial class HistoryStatsPage
             yield return (Labels.Text("most"), choices.Project(cache.TopProject, cache.TopHost) + " · " + Format.Count(count));
         yield return (Labels.Text("rewrites"), Format.Count(cache.Rewrites));
         foreach (var row in cache.Extra)
-            yield return (ProviderName(row.Provider) + " · " + Labels.Text(row.Cny == null ? "extra" : "extraCost"),
+            yield return (data!.MeterName(new(row.Provider, row.Group)) + " · " + Labels.Text(row.Cny == null ? "extra" : "extraCost"),
                 Labels.Text("estimate", row.Cny is double cost ? Format.Money(cost) : Format.Percent(row.Points)));
     }
 
@@ -128,7 +128,7 @@ internal sealed partial class HistoryStatsPage
                 var summary = new Border();
                 var highest = new Border();
                 var caption = Note("");
-                var section = kit.Section(Labels.Text("cost"), Card(summary, plot, highest), trailing: caption);
+                var section = kit.Section(Labels.Text("cost"), Card(summary, plot, highest), caption: caption);
                 section.Margin = new(0, 22, 0, 0);
                 view = new() { Section = Identify(section, id), Plot = plot, Summary = summary, Highest = highest, Caption = caption };
                 spends[spend.Provider] = view;
@@ -145,8 +145,10 @@ internal sealed partial class HistoryStatsPage
             string Amount(double value) => spend.Unit == "cny" ? Format.Money(value) : Format.Number(value, 2) + " " + Labels.Text("credits");
             HistoryInk ink = p => p.Service(spend.Provider);
             var bars = spend.Values.Select((v, i) => new HistoryBar(i, provider, ink, v ?? 0)).ToArray();
+            var ticks = HistoryScale.Ticks(Math.Max(HistoryColumns.Maximum(bars), spend.Average ?? 0));
+            int decimals = HistoryScale.Decimals(ticks);
             var chart = new HistoryColumns(Format, Labels.Text("cost") + " · " + provider, axis.Labels, bars,
-                HistoryScale.Ticks(Math.Max(HistoryColumns.Maximum(bars), spend.Average ?? 0)), v => Format.Number(v, 2), 120)
+                ticks, v => Format.Number(v, decimals), 120)
             {
                 Pick = OpenBin, Average = spend.Average, ValueLabel = Amount, Labeled = axis.Labeled, Current = axis.Current
             };
