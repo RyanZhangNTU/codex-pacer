@@ -66,7 +66,40 @@ The engine stores the installation key, manifest and UTC day shards in `%LOCALAP
 
 `EngineRuntime` owns `EngineHistory`, which binds Core's recorder to enabled Codex, Claude Code and DeepSeek readers at startup, on source changes and on wake. Disabling a module or changing its source retires its ticket and flushes the store. SSH and WSL readers attach through the shared remote factory. Only local Codex and Claude quota readings enter task history.
 
-Sleep and quit cancel the delayed read, drain readers, retire tickets and flush within the cleanup deadline. Twenty seconds after the last bind, Core reads local logs for gaps between readers. Reconnecting helpers read missed remote activity. Demo and read-only diagnostics have no recorder. Windows has no task history pages or pipe queries.
+Sleep and quit cancel the delayed read, drain readers, retire tickets and flush within the cleanup deadline. Twenty seconds after the last bind, Core reads local logs for gaps between readers. Reconnecting helpers read missed remote activity. Ordinary demo and read-only diagnostics have no recorder.
+
+### History queries
+
+Protocol 1 takes one object under `params.history`, even for an empty request. Commands still fit in 64 KiB. The host must allow 8 MiB plus the envelope for a History result and enforce the separate 1 MiB snapshot limit. Use integer Unix milliseconds for dates and decimal strings for revisions. Missing optional fields are absent. Treat service lists and readings per service as open sets. [Synthetic replies](../windows/Tests/Fixtures/History/replies.jsonl) use method names as correlation IDs, with `.poll` for unchanged results.
+
+| Method | Slot | Request and result |
+| --- | --- | --- |
+| `historyFormats` | — | Fetch once per launch for the language, locale, decimal and group separators and ICU date patterns. |
+| `historyStats` | stats | Send period (week, month or year), optional anchor, metric, grouping, axis and optional service, project and host filters. Returns Core’s `overview` and display names. |
+| `historyQuota` | quota | Returns `allowances` from today’s independent analysis, `now` and display names. |
+| `historyTasks` | tasks | Send range, sort, offset and filters. Returns the interval, page, totals, running rows, choices and names. A missing machine clears that source filter and sets `sourceDropped`. |
+| `historyTitles` | tasks | Resolve omitted titles of the last list page. Search and export match titles already resolved for this list. |
+| `historyTask` | task | Send id, day, optional last, provider/project/host filters, optional agent, offset and reuse. Returns a page when present, places, running state and names. Reuse keeps the same analysis across agents and request pages. |
+| `historyTaskText` | task | Resolve the last task’s title, commands and agent names. Set `refreshNames` to force another lookup. |
+| `historyOverview` | overview | Send the previous tag if available. Returns island cards, endings and today’s totals. Without a recorder it still returns island rows with `connected` false. |
+| `historyRecords`, `historyRetention` | records | Read retention and choices in days. Setting `days` stops import before changing retention. |
+| `historyEstimate` | records | Returns an optional `import` row. One observer sends `historyImport` frames at most four times a second until the page leaves, sleep or quit. |
+| `historyImport` | — | Send action `start` or `stop`. Start returns immediately. Estimate again after stopped or failed, then start to continue. |
+| `historyExport` | — | Send the displayed interval, list filters and absolute save path. The parent must exist. The worker writes Core’s task CSV atomically. |
+| `historyClear` | — | Clear all services and drop page state. |
+| `historyLeave` | — | Send a page name in `slot`. Cancels its work and drops its state. Leaving the last page releases Core’s decoded day cache. |
+
+The list’s `slot` filter is a Monday-based hour of the week (0–167). List and task reads accept `since` and can return only `revision` and `unchanged`. The list watches the preceding 48 hours and the task watches from its start, both through one second after now. Sample revisions before reading so a concurrent write causes another read. A new read cancels just that slot. Title and text requests queue behind the read they complete. A source, home, enabled module or Hide Project Names change invalidates cached results, as do Clear, sleep and quit. Read afresh on wake.
+
+The runtime captures the island’s presentation and links, owns the work tickets and writes whole frames in order. Detached work reads, projects and encodes each value once. The slot generation guards publication. Never log payloads, paths, lookup text or underlying errors. Bad inputs return `invalidCommand`. History errors are `historyUnavailable`, `historyCancelled`, `historyReadFailed`, `historyWriteFailed`, `historyExportFailed` and `historyTooLarge`. Only Formats and Overview work without a recorder.
+
+Use `machines`, `models` and `providers` for display. Keys are host digest, provider/model and provider ID respectively. The store’s digests are 22 unpadded base64 characters. Core encodes task transport as 0 (local), 1 (SSH) or 2 (WSL), while display machines use `ssh` or `wsl`. The engine ignores project and machine filters when names are hidden, skips text and machine lookups, empties folders and removes identifying places. For a hidden remote row whose island ID contains the host, match its opaque ID to the snapshot link’s `context` to open it.
+
+Core’s page models keep their original JSON. In `usage.tokens`, total tokens add read, write, input and output. The hit percentage uses only `splitRead` and `splitInput` when both exist (zero for a zero denominator). API dollars add `api.read`, `api.input` and `api.output`. Show a positive sum only when `api.unpriced` is at most 2% of total tokens. Apply the same rule to positive `share.points` using `share.unpriced` and `share.tokens`. In a task’s time split, combine generation, first output and model into a single model time if model exceeds 10% of their sum. Otherwise include model in generation.
+
+Request Overview only while visible and uncovered, every two seconds and after relevant snapshots. Each request makes one pass. Live pages follow writes and changed tasks or quota prices. Today refreshes on a write after a minute, at midnight or three seconds after the active set changes. Missing texts get up to three attempts at least ten seconds apart. The tag excludes the clock. A matching tag returns only `tag` and `unchanged`. The icon uses island row glyph and progress fields, with tone `provider`, `secondary`, `attention`, `danger` or `paused`. All History times, including icon times, are milliseconds.
+
+For offline UI tests, launch with `--demo --reference-fixture --history-fixture <absolute folder>`. Use an existing private temporary folder. The reference clock is fixed at 1800000000000 ms in GMT. The real recorder uses its `store` child. Only import and lookup use the `codex`, `claude` and `deepseek` subfolders. Import checks the first record’s timestamp because a test can create a file after the fixed clock. No live readers start. The engine refuses provider profile and app data directories, their descendants and reparse points.
 
 ## Time zone
 

@@ -5,7 +5,8 @@ import PacerCore
 struct EngineHistory: Sendable {
     private static let services: [AgentProvider] = [.codex, .claude, .deepseek]
     let recorder: HistoryRecorder
-    let hostTitles = HistoryHostTitles()
+    var hostTitles = HistoryHostTitles()
+    private let fixture: EngineHistoryFixture?
     var cycles: [AgentProvider: QuotaCycleHistory] = [:]
     private var homes: [AgentProvider: URL] = [:]
     private var providers = Set<AgentProvider>()
@@ -21,9 +22,10 @@ struct EngineHistory: Sendable {
     private let delay: Duration
     private var pending: Task<Void, Never>?
 
-    init(storage: any HistoryStorage, now: @escaping @Sendable () -> Date, delay: Duration) {
+    init(storage: any HistoryStorage, now: @escaping @Sendable () -> Date, delay: Duration, fixture: EngineHistoryFixture? = nil) {
         recorder = HistoryRecorder(storage: storage, clock: now)
         self.delay = delay
+        self.fixture = fixture
     }
 
     func source(_ provider: AgentProvider) -> HistorySource? {
@@ -34,6 +36,10 @@ struct EngineHistory: Sendable {
     mutating func bind(_ lifecycle: ApplicationLifecycleCoordinator, resetting changed: Set<AgentProvider>,
                        home: (AgentProvider) -> URL, readBack: @escaping @Sendable () async -> Void) -> Bool {
         providers = lifecycle.configuration.enabled
+        if let fixture {
+            homes = Dictionary(uniqueKeysWithValues: Self.services.map { ($0, fixture.root.appendingPathComponent($0.rawValue, isDirectory: true)) })
+            return false
+        }
         homes = Dictionary(uniqueKeysWithValues: Self.services.map { ($0, home($0)) })
         guard lifecycle.acceptsObservedWork else { return false }
         if !awake, !bindings.isEmpty { retireReaders(.sleep) }
@@ -122,13 +128,16 @@ struct EngineHistory: Sendable {
     }
 
     func importSources() -> HistoryImportSources {
-        HistoryImportSources(homes: homes.filter { providers.contains($0.key) }.mapValues { [$0] },
+        let enabled = homes.filter { providers.contains($0.key) }.mapValues { [$0] }
+        if let fixture { return HistoryImportSources(homes: enabled, files: fixture) }
+        return HistoryImportSources(homes: enabled,
             files: WindowsFileSystem(), currentCycles: cycles.filter { providers.contains($0.key) }) {
                 WindowsClaudeSessions.excluded($0, includingCloud: true)
             }
     }
 
     func lookup() -> HistoryDetailLookup {
-        HistoryDetailLookup(recorder: recorder, homes: homes, files: WindowsFileSystem(), hostTitles: hostTitles)
+        if let fixture { return HistoryDetailLookup(recorder: recorder, homes: homes, files: fixture, hostTitles: hostTitles) }
+        return HistoryDetailLookup(recorder: recorder, homes: homes, files: WindowsFileSystem(), hostTitles: hostTitles)
     }
 }

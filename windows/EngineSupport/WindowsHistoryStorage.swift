@@ -17,6 +17,11 @@ struct WindowsHistoryStorage: HistoryStorage {
         files = WindowsProgressPluginStorage(profile: root)
     }
 
+    init(fixture: EngineHistoryFixture) {
+        directory = fixture.root.appendingPathComponent("store", isDirectory: true)
+        files = WindowsProgressPluginStorage(profile: fixture.root)
+    }
+
     func prepare() throws {
         try files.validate(directory)
         if !files.exists(directory) { try files.createDirectory(directory, permissions: 0o700) }

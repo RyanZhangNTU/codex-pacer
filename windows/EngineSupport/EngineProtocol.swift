@@ -5,6 +5,7 @@ enum EngineProtocol {
     static let version = 1
     static let maximumCommandBytes = 64 * 1024
     static let maximumSnapshotBytes = 1024 * 1024
+    static let maximumHistoryBytes = 8 * 1024 * 1024
 }
 
 struct EngineCommand: Decodable {
@@ -19,6 +20,7 @@ struct EngineCommand: Decodable {
         var path: String?
         var sha256: String?
         var shell: EngineShellProjection.Request?
+        var history: EngineHistoryRequest?
         var expanded: Bool?
         var networkChanged: Bool?
         var discover: Bool?
