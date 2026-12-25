@@ -32,6 +32,8 @@ internal static class HistoryChecks
         HistoryGallery.CheckRendering(zh);
         await HistoryPipeChecks.Run();
         await HistoryShellChecks.Run();
+        await HistoryStatsChecks.Run();
+        await HistoryQuotaPageChecks.Run();
     }
     private static void Decode()
     {
