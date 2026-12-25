@@ -737,6 +737,31 @@ extension WorkBuddyHarnessTests {
         XCTAssertEqual(tools["Bash"], .background); XCTAssertEqual(tools["Read"], .foreground)
     }
 
+    /// Nothing is missing while a question waits for its answer or a command
+    /// runs. After any other long silence nobody knows what the task did.
+    func testImportTellsALongWaitFromASilence() async throws {
+        let fixture = try Fixture(), session = Fixture.session, home = fixture.home, provider = WorkBuddyHarness.id(.international)
+        let folder = home.appendingPathComponent("projects/work-sample", isDirectory: true), file = folder.appendingPathComponent(session + ".jsonl")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let lines = [try user("r1", 0), try call("AskUserQuestion", "r1", 5, "c1", metadata: bill("m1")), try result("r1", 2400, "c1"),
+                     try reply("r1", 2410, metadata: bill("m2")),
+                     try user("r2", 3000), try call("Bash", "r2", 3005, "c2", metadata: bill("m3")), try result("r2", 5000, "c2"),
+                     try reply("r2", 5005, metadata: bill("m4")),
+                     try user("r3", 6000), try call("Read", "r3", 6005, "c3", metadata: bill("m5")), try result("r3", 6006, "c3"),
+                     try reply("r3", 8100, metadata: bill("m6"))]
+        try lines.reduce(Data(), +).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: at.addingTimeInterval(8100)], ofItemAtPath: file.path)
+        let clock = Clock(at.addingTimeInterval(12_000)), recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock.now })
+        _ = recorder.bind(provider, home: home)
+        let imported = try await recorder.startImport(.init(homes: [provider: [home]], files: HistoryImportTestFiles()))
+        XCTAssertEqual(imported.requests, 6)
+        let days = await recorder.records(in: .init(start: at, duration: 12_000))
+        let turns = HistoryDay.joinedSegments(days).sorted { $0.start < $1.start }
+        XCTAssertEqual(turns.map(\.partial), [false, false, true])
+        XCTAssertEqual(turns.first?.marks.map(\.state), [.running, .waitingForUser, .running, .completed])
+        XCTAssertEqual(turns.last?.marks.map(\.state), [.running, .gap, .running, .completed])
+    }
+
     /// WorkBuddy AI goes on in the same request after a checkpoint, and a report
     /// line of the user belongs to it as well.
     func testARequestThatGoesOnAfterItsReplyIsOneTurn() throws {
