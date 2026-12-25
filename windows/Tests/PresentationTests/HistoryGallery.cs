@@ -142,6 +142,18 @@ internal static class HistoryGallery
                 SaveView(id, card);
             }
             SaveView("controls", Controls(data));
+            void SaveTaskPage(string id, FrameworkElement view)
+            {
+                var root = Host(view, data.Format.Labels.Catalog, dark, false, 1.5);
+                root.Padding = new(0, 20, 0, 20);
+                foreach (int width in new[] { 640, 900 })
+                {
+                    root.Width = width;
+                    Write(Path.Combine(path, $"{id}-{width}.png"), Render(root, 1.5));
+                }
+            }
+            HistoryTasksChecks.Gallery(data, SaveTaskPage);
+            HistoryTaskDetailChecks.Gallery(data, SaveTaskPage);
         }
     }
 

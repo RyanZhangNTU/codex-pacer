@@ -30,11 +30,11 @@ internal sealed class HistoryLiveChart : HistoryTracks
 
 internal abstract class HistoryTracks : HistoryChart
 {
-    private readonly HistoryTaskPage page;
-    private readonly HistoryLiveTask? live;
-    private readonly HistoryAgent? focused;
-    private readonly IReadOnlyDictionary<string, string>? commands;
-    private readonly int? selection;
+    private HistoryTaskPage page;
+    private HistoryLiveTask? live;
+    private HistoryAgent? focused;
+    private IReadOnlyDictionary<string, string>? commands;
+    private int? selection;
     private HistoryAgentStack stack = new([]);
     private HistorySpeedScale speed = new([]);
     private HistoryLane[] lanes = [];
@@ -54,6 +54,21 @@ internal abstract class HistoryTracks : HistoryChart
     protected override bool Interactive => base.Interactive || PickAgent != null || PickRequest != null;
     internal HistoryTimelineSample? RequestAt(int index) => samples.ElementAtOrDefault(index);
     internal HistoryAgent? AgentAt(int index) => agents.ElementAtOrDefault(index - samples.Length);
+    internal IReadOnlyList<HistoryTimelineSample> Samples => samples;
+    internal IReadOnlyList<HistoryLane> Lanes => lanes;
+
+    internal void UpdatePage(HistoryTaskPage next, IReadOnlyDictionary<string, string>? text,
+        HistoryMessage? zoom = null, int? selected = null, long? now = null)
+    {
+        if (page.Focus != next.Focus && !Live) SetFocus(null);
+        page = next;
+        commands = text;
+        selection = selected;
+        live = now == null ? null : next.Live;
+        focused = Live ? null : page.Agents.FirstOrDefault(a => a.Id == page.Focus);
+        Start = zoom?.At ?? focused?.Start ?? page.Task.Start;
+        SetWindow(now ?? zoom?.End ?? focused?.Last ?? page.Task.Last);
+    }
 
     protected HistoryTracks(HistoryFormat format, HistoryTaskPage page, long? now, HistoryMessage? zoom,
         int? selection, IReadOnlyDictionary<string, string>? commands)

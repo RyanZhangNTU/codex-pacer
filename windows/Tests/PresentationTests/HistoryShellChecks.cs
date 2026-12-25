@@ -99,6 +99,8 @@ internal static class HistoryShellChecks
                 if (body.GetProperty("slot").GetString() == "tasks") leaves++;
                 return Task.FromResult<object>(new HistoryEmpty());
             }
+            if (method == "historyEstimate") return Task.FromResult<object>(new HistoryEstimateReply(null));
+            if (method == "historyTitles") return Task.FromResult<object>(new HistoryTitlesReply(new Dictionary<string, string>()));
             if (method != "historyTasks") return Task.FromResult<object>(samples.Week);
             requests.Add(cancellation);
             replies.Add(new(TaskCreationOptions.RunContinuationsAsynchronously));
