@@ -42,7 +42,7 @@ internal static class AntigravityPresentationChecks
         var session = new PreferencesSession(initial, value => engine.SendAsync("configure", value), store.Save);
         Uri? website = null;
         var settings = new SettingsWindow(ui, session, new DemoStartupRegistration(), true, dark, engine,
-            guideLinkLauncher: uri => { website = uri; return true; }) { ShowActivated = false };
+            guideLinkLauncher: uri => { website = uri; return true; }, historyClient: new HistorySamples(language).Client()) { ShowActivated = false };
         var island = new IslandWindow(engine, true, language == "zh-Hans", animationOverride: false) { ShowActivated = false, IsHitTestVisible = false };
         try
         {
@@ -128,12 +128,12 @@ internal static class AntigravityPresentationChecks
             Click(Get<Button>(settings, tile));
             await PresentationWait.UntilAsync(() => Get<Button>(settings, tile) is { Tag: "added" }
                 && PresentationWait.Places(session.Current.ExpandedPanelLayout, Provider), "The editor must add Antigravity");
-            await settings.NavigateAsync("history");
+            await ((IHistoryHost)settings).OpenQuota(Provider);
             await Wait(settings, "quota.history.week.gemini");
             Check(Name(Get<TextBlock>(settings, "quota.history.week.gemini")).Contains(groups.Options[0].Label)
                 && Name(Get<TextBlock>(settings, "quota.history.week.3p")).Contains(thirdParty),
-                "History must keep both weekly groups when the selected group changes");
-            settings.CapturePreview(Path.Combine(output, $"antigravity-history-{language}-{(dark ? "dark" : "light")}.png"));
+                "Quota must keep both weekly groups when the selected group changes");
+            settings.CapturePreview(Path.Combine(output, $"antigravity-quota-{language}-{(dark ? "dark" : "light")}.png"));
 
             var reading = engine.LatestSnapshot!.QuotaDashboard!.Providers.Single(p => p.Provider == Provider);
             var weeks = reading.GroupWeeks!;

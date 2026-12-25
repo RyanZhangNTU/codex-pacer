@@ -78,12 +78,14 @@ internal sealed partial class SettingsWindow : Window
 
     internal SettingsWindow(UiText ui, PreferencesSession session, IStartupRegistration startup, bool demo, bool? darkOverride = null, EngineClient? engine = null, Task? sourceReady = null, NotificationSession? notifications = null,
         DeepSeekConnectionCoordinator? webConnection = null, ClaudeConnectionCoordinator? claudeConnection = null, Action? openNotificationSettings = null, IslandWindow? surfaceWindow = null, PreferencesStore? preferencesStore = null, IDisplayTopologySource? displayTopology = null, Func<Uri, bool>? guideLinkLauncher = null, Action<string>? guideCopyLink = null, ISystemAppearanceSource? appearanceSource = null, Func<Uri, bool>? systemSettingsLauncher = null, WindowsUpdateService? updater = null,
-        HarnessAccounts? harnessAccounts = null, TaskAlertSounds? taskAlertSounds = null, ITrayIconPromotionSource? taskbarPromotionSource = null)
+        HarnessAccounts? harnessAccounts = null, TaskAlertSounds? taskAlertSounds = null, ITrayIconPromotionSource? taskbarPromotionSource = null,
+        HistoryClient? historyClient = null)
     {
         if (darkOverride != null && !demo) throw new ArgumentException("Theme fixtures require demo mode.");
         WindowRendering.Prepare(this);
         this.ui = ui; this.session = session; this.startup = startup; this.demo = demo; this.darkOverride = darkOverride;
         this.engine = engine;
+        this.historyClient = historyClient ?? (engine == null ? null : HistoryClient.For(engine));
         this.harnessAccounts = harnessAccounts;
         this.updater = updater;
         this.webConnection = webConnection;
@@ -146,17 +148,23 @@ internal sealed partial class SettingsWindow : Window
         pane.Children.Add(paneScroller); RebuildPane(session.Current.LastSettingsPane);
         RefreshValues(); RefreshTheme();
         ShellProjection.Changed += OnShellProjectionChanged;
-        Loaded += (_, _) => OnShellProjectionChanged("");
+        Loaded += (_, _) => { OnShellProjectionChanged(""); HistoryVisibilityChanged(); };
         Closed += (_, _) => ShellProjection.Changed -= OnShellProjectionChanged;
+        IsVisibleChanged += (_, _) => HistoryVisibilityChanged();
+        LocationChanged += (_, _) => historyOcclusion?.Request();
+        SizeChanged += (_, _) => historyOcclusion?.Request();
         Activated += async (_, _) =>
         {
             RefreshSystemState();
+            if (historyActivated && CurrentHistoryPage is { Reading: false } current) current.Refresh();
+            historyActivated = true;
             await RefreshHarnessProgressConnectionAsync();
             if (notifications != null) await notifications.RefreshAsync();
         };
         Deactivated += (_, _) => RefreshTheme();
         StateChanged += (_, _) =>
         {
+            HistoryVisibilityChanged();
             guideContent?.SetHelpMotion(appearance.Current.Animations && WindowState != WindowState.Minimized, !settingsLight);
             UpdateCollapseExpandMotion();
         };
@@ -171,7 +179,7 @@ internal sealed partial class SettingsWindow : Window
         Closing += (_, e) => { if (busy && !AllowClose) e.Cancel = true; };
         Closed += (_, _) =>
         {
-            sourceClosed = true; inlineDownload?.Cancel(); IsEnabled = false; sourceInspectionRevision++; ClearProviderHome(); ClearCollapseExpand();
+            sourceClosed = true; LeaveHistory(); inlineDownload?.Cancel(); IsEnabled = false; sourceInspectionRevision++; ClearProviderHome(); ClearCollapseExpand();
             appearance.Changed -= OnAppearanceChanged; semanticPaint.Dispose(); if (ownsAppearance) appearance.Dispose(); session.Changed -= OnPreferencesChanged;
             if (notifications != null) notifications.Changed -= OnNotificationsChanged;
             if (surfaceWindow != null) surfaceWindow.SurfaceChanged -= RefreshSurfaceStatus;
@@ -185,7 +193,11 @@ internal sealed partial class SettingsWindow : Window
         KeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None && !composing && !editors.OfType<ComboBox>().Any(value => value.IsDropDownOpen))
-            { Close(); e.Handled = true; }
+            { if (!BackFromTask()) Close(); e.Handled = true; }
+        };
+        PreviewMouseDown += (_, e) =>
+        {
+            if (e.ChangedButton == MouseButton.XButton1 && BackFromTask()) e.Handled = true;
         };
         TextCompositionManager.AddPreviewTextInputStartHandler(this, (_, _) => composing = true);
         TextCompositionManager.AddPreviewTextInputHandler(this, (_, _) => composing = false);
@@ -388,6 +400,7 @@ internal sealed partial class SettingsWindow : Window
         var privacy = Toggle("settings.hide_projects", "settings.hide_projects_help", "settings.hide_projects", out var privacySwitch); hideProjects = privacySwitch;
         BindToggle(hideProjects, (p, value) => p with { HideProjects = value }); editors.Add(hideProjects);
         form.Children.Add(SectionTitle(ui.Text("main.privacy"))); form.Children.Add(Card(privacy));
+        MountHistory(new HistoryRecordsCard(Host));
     }
     private void BindToggle(CheckBox check, Func<DesktopPreferences, bool, DesktopPreferences> edit)
         => BindToggle(check, (value, enabled) => System.Threading.Tasks.Task.FromResult(edit(value, enabled)));
@@ -468,6 +481,7 @@ internal sealed partial class SettingsWindow : Window
         RefreshUpdates();
         RefreshBanner();
         codexHistory?.SetInteractionEnabled(enabled);
+        RefreshHistory();
         foreach (var item in navigation) item.Value.IsEnabled = enabled && PaneAvailable(item.Key);
         RefreshConnections();
     }
@@ -476,7 +490,11 @@ internal sealed partial class SettingsWindow : Window
     private void OnPreferencesChanged(DesktopPreferences value)
     {
         string look = value.AppTheme + "/" + value.AccentColor;
-        if (look != appliedLook) { appliedLook = look; PacerPalette.ApplyAccent(value.AccentColor); RefreshTheme(); overviewKey = historyKey = null; }
+        if (look != appliedLook)
+        {
+            appliedLook = look; PacerPalette.ApplyAccent(value.AccentColor); RefreshTheme(); overviewKey = null;
+            if (historyPage is HistoryQuotaPage { IsOpen: true } quota) quota.SnapshotChanged(Host.Snapshot);
+        }
         if (!ReadOnlyGuidePane(activePane) && (ResolvePane(value.LastSettingsPane) != activePane
             || activePane == "layout" && layoutTab != value.SelectedLayoutTab
             || CollapsedEditorOpen && paneTaskbar != value.TaskbarMode))
@@ -491,7 +509,7 @@ internal sealed partial class SettingsWindow : Window
             return HarnessPane(provider) ? provider : engine == null ? "general" : "overview";
         }
         value = CanonicalPane(value);
-        return value is "general" or "appearance" or "position" or "layout" or "about" or "support"
+        return value is "overview" or "tasks" or "stats" or "quota" or "general" or "appearance" or "position" or "layout" or "about" or "support"
             || (EnginePane(value) || HarnessPane(value)) && engine != null ? value : "general";
     }
     /// Opens a page; What's New and Help open as tabs of Help & Updates.
@@ -501,6 +519,7 @@ internal sealed partial class SettingsWindow : Window
         string tab = pane is "help" or "whatsNew" ? pane : aboutTab;
         pane = CanonicalPane(pane);
         if (sourceClosed || ResolvePane(pane) != pane || PendingPane(pane)) return;
+        if (pane == activePane && BackFromTask()) return;
         bool switchesTab = pane == "about" && activePane == "about" && tab != aboutTab;
         aboutTab = tab;
         if (ReadOnlyGuidePane(pane)) RebuildPane(pane);
@@ -523,6 +542,10 @@ internal sealed partial class SettingsWindow : Window
             bool pageChanged = activePane != nextPane || nextPane == "layout" && layoutTab != nextTab;
             if (nextPane == "about" && activePane != "about" && (updater?.CurrentOffer != null || updater?.CheckFailed == true))
                 aboutTab = "whatsNew";
+            ++overlayRevision;
+            LeaveHistory();
+            if (nextPane != "tasks") tasksFilter = null;
+            if (nextPane != "quota") { quotaSelection = null; resetSelection = false; }
             activePane = nextPane;
             layoutTab = nextTab;
             paneTaskbar = session.Current.TaskbarMode;
@@ -552,8 +575,10 @@ internal sealed partial class SettingsWindow : Window
             AutomationProperties.SetName(paneScroller, paneTitle.Text);
             switch (activePane)
             {
-                case "overview": BuildOverview(); break;
-                case "history": BuildHistory(); break;
+                case "overview": MountHistory(new HistoryOverviewPage(Host)); break;
+                case "tasks": MountHistory(new HistoryTasksPage(Host, tasksFilter ?? new())); break;
+                case "stats": MountHistory(new HistoryStatsPage(Host)); break;
+                case "quota": MountHistory(new HistoryQuotaPage(Host, quotaSelection, resetSelection)); break;
                 case "about": BuildAbout(); break;
                 case "support": BuildGuidePage("support"); break;
                 case "appearance": BuildAppearance(); break;
@@ -660,6 +685,7 @@ internal sealed partial class SettingsWindow : Window
         guideContent?.SetHelpMotion(system.Animations && WindowState != WindowState.Minimized, dark);
         UpdateCollapseExpandMotion();
         RefreshSurfaceStatus();
+        CurrentHistoryPage?.UpdateMotion();
         // Drawn parts take the page's tone when they are built; a new tone rebuilds them.
         if (settingsLight != !dark) { settingsLight = !dark; RefreshHarnessPage(); }
     }

@@ -13,6 +13,7 @@
     <Compile Include="../../Desktop/PricingUpdates.cs" Link="PricingUpdates.cs"/>
     <Compile Include="../../Desktop/ReleaseNotesMarkdown.cs" Link="ReleaseNotesMarkdown.cs"/>
     <Compile Include="../../Desktop/EngineClient.cs" Link="EngineClient.cs"/>
+    <Compile Include="../../Desktop/HistoryModels.cs" Link="HistoryModels.cs"/>
     <Compile Include="../../Desktop/EngineCommandWriter.cs" Link="EngineCommandWriter.cs"/>
     <Compile Include="../../Desktop/EngineLaunch.cs" Link="EngineLaunch.cs"/>
     <Compile Include="../../Desktop/ModuleIds.cs" Link="ModuleIds.cs"/>

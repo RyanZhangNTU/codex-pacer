@@ -22,7 +22,7 @@ internal static partial class SettingsPresentationChecks
 
         foreach (var (old, page, tab) in new[] { ("expandedPanel", "layout", "expandedPanel"), ("collapsed", "layout", "collapsedBar"),
             ("collapsedBar", "layout", "collapsedBar"),
-            ("showExpand", "position", ""), ("collapseExpand", "position", ""), ("appearance.position", "position", "") })
+            ("history", "tasks", ""), ("showExpand", "position", ""), ("collapseExpand", "position", ""), ("appearance.position", "position", "") })
         {
             await window.NavigateAsync(old);
             Check(SettingsWindow.CanonicalPane(old) == page && session.Current.LastSettingsPane == page

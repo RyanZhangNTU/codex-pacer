@@ -20,7 +20,7 @@ internal static class AccessibilitySettingsChecks
         // General holds the switches and picker this audit drives; Overview is checked with the other pages below.
         var session = new PreferencesSession(new() { LastSettingsPane = "general" }, _ => { configurations++; return Task.CompletedTask; }, _ => { saves++; return true; });
         var window = new SettingsWindow(UiText.For(language == "zh-Hans"), session, new Startup(), true, engine: engine,
-            surfaceWindow: island, appearanceSource: appearance) { ShowActivated = false, IsHitTestVisible = false };
+            surfaceWindow: island, appearanceSource: appearance, historyClient: new HistorySamples(language).Client()) { ShowActivated = false, IsHitTestVisible = false };
         try
         {
             window.Show(); await Drain();
@@ -108,7 +108,7 @@ internal static class AccessibilitySettingsChecks
             }
             await PresentationWait.UntilAsync(() => session.Current.HideProjects, "The privacy switch toggles");
             await session.WaitForChangesAsync();
-            foreach (string page in new[] { "overview", "history", "appearance", "position", "collapsedBar", "expandedPanel", "notifications", "codex", "claude", "deepseek", "remote", "whatsNew", "help", "support", "general" })
+            foreach (string page in new[] { "overview", "tasks", "stats", "quota", "appearance", "position", "collapsedBar", "expandedPanel", "notifications", "codex", "claude", "deepseek", "remote", "whatsNew", "help", "support", "general" })
             {
                 // What's New and Help are tabs of Help & Updates.
                 string pane = SettingsWindow.CanonicalPane(page);
