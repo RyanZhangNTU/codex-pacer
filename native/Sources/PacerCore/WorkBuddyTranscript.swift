@@ -51,7 +51,7 @@ struct WorkBuddyTranscript {
 
         mutating func observeResponse(_ metadata: [String: JSONFieldView], at time: Date) {
             guard let step = metadata["stepSeq"]?.integer(), step > 0,
-                  let message = WorkBuddyTranscript.identifier(metadata["messageId"]) else { return }
+                  let message = WorkBuddyRecord.identifier(metadata["messageId"]) else { return }
             if let previous = response, previous.step == step {
                 guard previous.id == message else { response = .init(step: step, id: message, start: nil, boundary: time); return }
             } else {
@@ -96,6 +96,9 @@ struct WorkBuddyTranscript {
     }
 
     private(set) var turn: Turn?
+    /// What the lines read since the last `drain` add to History.
+    private var history: WorkBuddyHistory?
+    private var rows: [HistoryObservation] = []
     private var identity: String?
     private var offset: UInt64 = 0
     private var droppingLine = false
@@ -109,10 +112,27 @@ struct WorkBuddyTranscript {
     private static let lineLimit = 8 * 1024 * 1024
     private static let searchChunk = 1024 * 1024
     private static let requestMark = Data(#""startsNewUserRequest":true"#.utf8)
-    private static let eventFields: Set<String> = ["type", "role", "status", "sessionId", "id", "parentId",
-        "timestamp", "providerData", "name", "callId", "content", "arguments", "output", "isError", "is_error"]
-    private static let metadataFields: Set<String> = ["conversationRequestId", "startsNewUserRequest", "isPartialAborted",
-        "skipRun", "model", "requestModelId", "requestModelName", "responseModelId", "responseModelName", "messageId", "stepSeq", "usage"]
+
+    init(recording: Bool = false) { history = recording ? .init() : nil }
+
+    /// The new rows for History, with how much context the task's model can hold.
+    mutating func drain(capacity: Int?) -> [HistoryObservation] {
+        defer { rows.removeAll() }
+        guard let capacity else { return rows }
+        return rows.map { row in
+            guard case .request(var request) = row.fact else { return row }
+            var row = row
+            request.capacity = capacity
+            row.fact = .request(request)
+            return row
+        }
+    }
+    mutating func recordWait(session: String, at: Date) {
+        if let row = history?.wait(thread: session, at: at) { rows.append(row) }
+    }
+    mutating func recordEnd(_ state: HistoryState, session: String, at: Date) {
+        if let row = history?.end(state, thread: session, at: at) { rows.append(row) }
+    }
 
     mutating func observeThoughtLevel(_ effort: String?, selectedModel: String?, updated: Date) {
         // The database holds the session's current selection. Keep the first
@@ -132,11 +152,13 @@ struct WorkBuddyTranscript {
     mutating func read(_ file: URL, session: String, files: any PlatformFileSystem, now: Date,
                        metadata supplied: PlatformFileMetadata? = nil) throws {
         guard let metadata = supplied ?? files.metadata(file), metadata.isRegularFile else {
-            self = Self()
+            self = Self(recording: history != nil)
             return
         }
         if identity != metadata.identity || offset > metadata.size || metadata.size - offset > UInt64(Self.catchUpLimit) {
-            self = Self()
+            let unsent = rows
+            self = Self(recording: history != nil)
+            rows = unsent
             identity = metadata.identity
             if metadata.size > UInt64(Self.readLimit) {
                 if let start = try Self.latestRequest(in: file, size: metadata.size, files: files) {
@@ -149,7 +171,7 @@ struct WorkBuddyTranscript {
         }
         guard metadata.size > offset else { return }
         let data = try files.read(file, offset: offset, maximumBytes: Int(metadata.size - offset))
-        guard files.metadata(file)?.identity == identity else { self = Self(); return }
+        guard files.metadata(file)?.identity == identity else { self = Self(recording: history != nil); return }
         var start = data.startIndex
         for end in data.indices where data[end] == 10 {
             if !droppingLine, end > start {
@@ -197,27 +219,25 @@ struct WorkBuddyTranscript {
     }
 
     @discardableResult mutating func consume(_ bytes: Data, session: String, now: Date) -> Bool {
-        guard let root = try? JSONFieldView.document(bytes, maximumBytes: Self.lineLimit),
-              let values = try? root.fields(Self.eventFields) else { return false }
-        guard let type = values["type"]?.string(), ["message", "reasoning", "function_call", "function_call_result"].contains(type),
-              values["sessionId"]?.string() == session,
-              let id = Self.identifier(values["id"]),
-              let stamp = values["timestamp"]?.integer(), stamp > 0,
-              let metadata = try? values["providerData"]?.fields(Self.metadataFields),
-              let request = Self.identifier(metadata["conversationRequestId"]) else { return true }
-        let time = Date(timeIntervalSince1970: Double(stamp) / 1000)
+        let record: WorkBuddyRecord
+        do {
+            guard let found = try WorkBuddyRecord(bytes, session: session, maximumBytes: Self.lineLimit) else { return true }
+            record = found
+        } catch { return false }
+        let id = record.id, request = record.request, time = record.time, values = record.values, metadata = record.metadata
         guard time <= now.addingTimeInterval(1) else {
             // Written after this read's clock; a stamp far ahead is not waited for.
             if time <= now.addingTimeInterval(300) { deferred = true }
             return true
         }
-        if type == "message", values["role"]?.matchesStringLiteral("user") == true {
+        if let added = history?.consume(record, thread: session) { rows += added }
+        if record.fromUser {
             // A user line inside the request (WorkBuddy AI 5.9.4 wrote one with
             // isMeta after a TaskOutput result) is a link of its chain; the rest
             // of the request, final reply included, hangs off it.
-            guard metadata["startsNewUserRequest"]?.boolean() == true else {
+            guard record.opensTurn else {
                 if var current = turn, current.id == request, time >= current.started, current.ending != .cancelled,
-                   Self.identifier(values["parentId"]) == current.tail {
+                   WorkBuddyRecord.identifier(values["parentId"]) == current.tail {
                     current.tail = id; turn = current
                 }
                 return true
@@ -227,10 +247,8 @@ struct WorkBuddyTranscript {
             return true
         }
         guard var current = turn, current.id == request, time >= current.started else { return true }
-        let parent = Self.identifier(values["parentId"])
-        let cancelled = metadata["isPartialAborted"]?.boolean() == true ||
-            (metadata["skipRun"]?.boolean() == true && values["status"]?.matchesStringLiteral("incomplete") == true)
-        if cancelled {
+        let parent = WorkBuddyRecord.identifier(values["parentId"])
+        if record.cancelled {
             current.ending = .cancelled
             current.ended = time
             current.question = nil
@@ -240,8 +258,7 @@ struct WorkBuddyTranscript {
         }
         guard parent == current.tail, current.ending != .cancelled else { return true }
         current.tail = id
-        if type == "reasoning" || type == "function_call" ||
-            (type == "message" && values["role"]?.matchesStringLiteral("assistant") == true && values["status"]?.matchesStringLiteral("completed") == true) {
+        if [.reasoning, .call].contains(record.kind) || record.fromModel && record.completed {
             if var model = Self.model(metadata) {
                 if let previous = current.model, previous.requestedID == model.requestedID {
                     if model.executedID == previous.executedID { model.label = model.label ?? previous.label }
@@ -250,21 +267,21 @@ struct WorkBuddyTranscript {
             }
             current.observeResponse(metadata, at: time)
         }
-        switch type {
-        case "function_call":
-            guard let call = Self.identifier(values["callId"]), current.calls.count < 64 else { return false }
+        switch record.kind {
+        case .call:
+            guard let call = record.call, current.calls.count < 64 else { return false }
             current.calls.insert(call)
             current.latestCall = Question(call: call, time: time)
             current.ending = nil
             current.ended = nil
-            if values["name"]?.matchesStringLiteral("AskUserQuestion") == true {
+            if record.asksUser {
                 current.question = Question(call: call, time: time)
             }
             if let percent = Self.progressPercent(name: values["name"], arguments: values["arguments"]) {
                 current.pendingProgress[call] = .init(percent: percent, at: time)
             }
-        case "function_call_result":
-            guard let call = Self.identifier(values["callId"]), current.calls.remove(call) != nil else { return false }
+        case .result:
+            guard let call = record.call, current.calls.remove(call) != nil else { return false }
             if let boundary = current.response?.boundary { current.response?.boundary = max(boundary, time) }
             if current.question?.call == call { current.question = nil }
             if current.latestCall?.call == call { current.latestCall = nil }
@@ -272,29 +289,27 @@ struct WorkBuddyTranscript {
             // persists the matching call. The call ID and parent still agree.
             if let estimate = current.pendingProgress.removeValue(forKey: call), time >= estimate.at.addingTimeInterval(-1),
                max(time, estimate.at) >= (current.progress?.at ?? .distantPast),
-               values["status"]?.matchesStringLiteral("completed") == true,
-               values["isError"]?.boolean() != true, values["is_error"]?.boolean() != true,
+               record.completed, values["isError"]?.boolean() != true, values["is_error"]?.boolean() != true,
                CodexProgressEvidence.textReceiptAccepted(values["output"]) {
                 current.progress = .init(percent: estimate.percent, at: max(time, estimate.at))
             }
-        case "message":
-            guard values["role"]?.matchesStringLiteral("assistant") == true else { return true }
-            if values["status"]?.matchesStringLiteral("completed") == true,
-               current.calls.isEmpty, Self.hasOutputText(values["content"]) {
+        case .message:
+            guard record.fromModel else { return true }
+            if record.completed, current.calls.isEmpty, record.hasOutputText {
                 current.ending = .reply
                 current.ended = time
             }
-            if values["status"]?.matchesStringLiteral("failed") == true {
+            if record.failed {
                 current.ending = .failed
                 current.ended = time
             }
-        default: break
+        case .reasoning: break
         }
         turn = current
         return true
     }
 
-    private static func model(_ metadata: [String: JSONFieldView]) -> Turn.Model? {
+    static func model(_ metadata: [String: JSONFieldView]) -> Turn.Model? {
         let requested = modelIdentifier(metadata["requestModelId"])
         let reported = modelIdentifier(metadata["responseModelId"]) ?? modelIdentifier(metadata["model"])
         guard let requestedID = requested ?? reported else { return nil }
@@ -309,13 +324,6 @@ struct WorkBuddyTranscript {
         guard let value = field?.string(limit: 257), !value.isEmpty, value.utf8.count <= 256,
               !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
               !value.hasPrefix("<") else { return nil }
-        return value
-    }
-
-    private static func identifier(_ value: JSONFieldView?) -> String? {
-        guard let value = value?.string(limit: 129), (1...128).contains(value.utf8.count),
-              value.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
-                  (97...122).contains($0) || $0 == 45 || $0 == 95 || $0 == 46 }) else { return nil }
         return value
     }
 
@@ -336,14 +344,6 @@ struct WorkBuddyTranscript {
         guard let wrapper = try? object.fields(["toolName", "params"], maximumCount: 4),
               wrapper["toolName"]?.matchesStringLiteral(CodexProgressEvidence.qualified) == true else { return nil }
         return CodexProgressEvidence.percent(wrapper["params"])
-    }
-
-    private static func hasOutputText(_ content: JSONFieldView?) -> Bool {
-        guard let items = try? content?.elements(maximumCount: 64) else { return false }
-        return items.contains {
-            guard let fields = try? $0.fields(["type", "text"]) else { return false }
-            return fields["type"]?.matchesStringLiteral("output_text") == true && fields["text"]?.hasNonemptyString == true
-        }
     }
 
 }

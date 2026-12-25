@@ -532,7 +532,8 @@ final class HistoryAnalyticsTests: XCTestCase {
         d.requests["x"]?.costNanoCNY = 120000000
         d.tools["t"] = .init(id: "t", name: "search", start: d.start + 5000, costNanoCNY: 5000000)
         var c = segment("c", 30, 20, provider: .workbuddy)
-        c.creditMicros = 2500000
+        c.requests["y"] = request("y", c.start)
+        c.requests["y"]?.creditMicros = 2500000
         var q = HistoryQuery(.week, anchor: monday.historyDate)
         let page = try source([c,d], q).periodPage()
         XCTAssertEqual(page.summary.spending.first { $0.unit == .credits }?.total, 2.5)

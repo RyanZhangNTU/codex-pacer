@@ -243,6 +243,18 @@ final class HistoryRecoveryTests: XCTestCase {
         factory.forget(nil)
         let all = try await resume("b")
         XCTAssertNil(all)
+        // The same for a WSL distribution.
+        func distribution() async throws -> Int? {
+            let connection = factory.connect(.init(id: ConnectionSource.wslPrefix + "Sample", name: "Sample", alias: "Sample", home: "~/.claude"), id: UUID())
+            defer { connection.close() }
+            return try await connection.ticket(.claude).resume
+        }
+        _ = try await distribution(); advance(60)
+        let kept = try await distribution(); advance(60)
+        XCTAssertNotNil(kept)
+        factory.forget(ConnectionSource.wslPrefix + "Sample")
+        let started = try await distribution()
+        XCTAssertNil(started)
         advance(31 * 86_400)
         let old = try await resume()
         XCTAssertNil(old, "The transcripts of a month are not read again")

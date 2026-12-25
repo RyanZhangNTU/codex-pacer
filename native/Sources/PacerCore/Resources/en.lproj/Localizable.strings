@@ -2005,6 +2005,7 @@
 "history.comparison.month" = "vs same time last month";
 "history.compare.week" = "the previous 7 days";
 "history.compare.month" = "the same time last month";
+"history.quotaOf" = "%@ (%@)";
 "history.insight.weekly" = "You used up your weekly %@ quota.";
 "history.insight.short" = "You used up your 5-hour %@ quota.";
 "history.insight.capDown" = "Your weekly %@ limit looks about %@%% lower than before.";
@@ -2027,6 +2028,7 @@
 "history.week" = "Last 7 days";
 "history.month" = "Month";
 "history.all" = "All";
+"history.allServices" = "All services";
 "history.allProjects" = "All projects";
 "history.insights" = "Highlights";
 "history.usage" = "Usage";
@@ -2100,6 +2102,7 @@
 "history.importResume" = "Continue";
 "history.importTwo" = "%@ and %@";
 "history.importThree" = "%@, %@ and %@";
+"history.importMore" = "%@, %@";
 "history.importIdle" = "Earlier records from %@ on this Mac, about %@";
 "history.importReading" = "Read %@ of %@";
 "history.importStopped" = "Partly imported, about %@ left";

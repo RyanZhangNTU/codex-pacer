@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "d9e433778a4fc1a6061ca9c51b77e1047787c8eb52a7f7f6463c172e7f70df37",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "5bf6f45a2c411616320b017ea33a22e74f311145d993a5b8d54d36c7b4db8deb",
     "windows/EngineSupport/Resources/Localization/en.json": "93ed15a018cac9e282b596f8f3bddd2bc6eaeaff9e3eb3bacf168d76e9b39ac9"
   },
   "strings": {
@@ -903,6 +903,7 @@
     "history.allMessages": "All messages",
     "history.allModels": "All models",
     "history.allProjects": "All projects",
+    "history.allServices": "All services",
     "history.alsoOther": "Other devices may have been in use",
     "history.api": "API value",
     "history.average": "Average",
@@ -983,6 +984,7 @@
     "history.importIdle": "Earlier records from %@ on this Mac, about %@",
     "history.importMiss": ", %@ files couldn\u2019t be read",
     "history.importMissOne": ", %@ file couldn\u2019t be read",
+    "history.importMore": "%@, %@",
     "history.importReading": "Read %@ of %@",
     "history.importResume": "Continue",
     "history.importStart": "Import",
@@ -1059,6 +1061,7 @@
     "history.projected": "About %@ by reset",
     "history.projects": "Projects",
     "history.quota": "Quota",
+    "history.quotaOf": "%@ (%@)",
     "history.quotaOff": "Quota tracking is off for this service.",
     "history.quotaUsed": "Used %@",
     "history.quotaWeekly": "Quota used per week",

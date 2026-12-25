@@ -152,6 +152,11 @@ enum HistoryScale {
         return [0, high / 2, high]
     }
 
+    /// The decimals that tell an axis's amounts of money apart.
+    static func decimals(_ ticks: [Double]) -> Int {
+        ticks.allSatisfy { abs(($0 * 100).rounded() - $0 * 100) < 1e-6 } ? 2 : 3
+    }
+
     /// Round clock times inside a range, counted from local midnight.
     struct Times {
         let marks: [Int]

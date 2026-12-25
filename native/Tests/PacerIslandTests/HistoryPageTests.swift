@@ -568,6 +568,40 @@ final class HistoryPageTests: XCTestCase {
         }
     }
 
+    /// Antigravity's page is about one of its quotas at a time.
+    func testQuotaPageShowsOneOfAServicesQuotas() async throws {
+        let now = Date(), at = now.historyMS
+        // Two past weeks of each quota, the second one's twice as large.
+        var days = HistoryDay()
+        for (group, model, tokens) in [("gemini", "gemini-4-neon", 200_000), ("3p", "claude-opus-5-5", 500_000)] {
+            var s = HistorySegment(id: group, session: group, provider: .antigravity, start: at - 40 * 900_000, last: at, partial: false)
+            for i in 0...30 {
+                let time = at - (32 - i) * 900_000
+                days.quota.append(.init(provider: .antigravity, scope: "a", window: group, minutes: 10080, reset: at + 3 * HistoryShard.span,
+                                        at: time, used: Double(i), group: group, rollout: true))
+                s.requests[String(i)] = .init(id: String(i), at: time, model: model, tokens: .init(input: tokens, read: 0, write: 0, output: 0), scope: "a")
+            }
+            days.segments[group] = s
+        }
+        let readings = try HistoryAnalytics(days: [days], query: .init(.week, anchor: now), now: now, pricing: .bundled()).periodPage().summary.quota
+        XCTAssertEqual(readings.map(\.group), ["gemini", "3p"])
+        let state = HistoryPageState(pane: .quota)
+        let host = NSHostingView(rootView: VStack { HistoryQuotaCard(state: state, readings: readings, model: nil) }
+            .frame(width: 695).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 695, height: 900), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func limit() -> [String] {
+            host.layoutSubtreeIfNeeded()
+            return labels(host).filter { ["60", "200"].map { historyLabel("oneWeek", "$" + $0) }.contains($0) }
+        }
+        XCTAssertEqual(limit(), [historyLabel("oneWeek", "$60")])
+        state.quotaGroup = "3p"
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(limit(), [historyLabel("oneWeek", "$200")])
+    }
+
     func testWalletOnlyDisclosureExpandsWithoutRecordedSpend() async throws {
         let (model, _, _) = try demo(at: Date())
         let week = try XCTUnwrap(DeepSeekSoloPresentation.week(model.deepseekWallet))
@@ -801,6 +835,9 @@ extension HistoryPageTests {
         let three = estimate.providers.union([.deepseek])
         XCTAssertEqual(HistoryImportRow.providerNames(three, language: .simplifiedChinese), "Codex、Claude Code 和 DeepSeek")
         XCTAssertEqual(HistoryImportRow.providerNames(three, language: .english), "Codex, Claude Code and DeepSeek")
+        let five = three.union([.antigravity, .workbuddy])
+        XCTAssertEqual(HistoryImportRow.providerNames(five, language: .simplifiedChinese), "Codex、Claude Code、DeepSeek、WorkBuddy 和 Antigravity")
+        XCTAssertEqual(HistoryImportRow.providerNames(five, language: .english), "Codex, Claude Code, DeepSeek, WorkBuddy and Antigravity")
         let reading = HistoryImportRow.running(3100, 8200)
         XCTAssertEqual(reading.action, "importStop")
         XCTAssertEqual(try XCTUnwrap(reading.fraction), 31.0 / 82, accuracy: 0.001)

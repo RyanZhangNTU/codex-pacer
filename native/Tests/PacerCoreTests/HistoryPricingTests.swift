@@ -4,7 +4,7 @@ import XCTest
 final class HistoryPricingTests: XCTestCase {
     func testBoundariesWriteLifetimesSpeedAndAliases() throws {
         let pricing = try HistoryPricing.bundled()
-        XCTAssertEqual(pricing.revision, "2026-12-23")
+        XCTAssertEqual(pricing.revision, "2026-12-25")
         var r = HistoryRequest(id: "1", at: 0, model: "claude-haiku-5-5", tokens: .init(input: 9000, read: 90000,
             write: 1000, write5m: 200, write1h: 800, output: 99))
         func check(_ provider: AgentProvider, _ weight: Double, file: StaticString = #filePath, line: UInt = #line) {
@@ -128,6 +128,50 @@ final class HistoryPricingTests: XCTestCase {
         r.model = "unpriced"
         XCTAssertNil(pricing.newestPrices(r, provider: .codex))
         XCTAssertEqual(pricing.weight(r, provider: .codex).quota, 0)
+    }
+
+    /// Antigravity and WorkBuddy offer several vendors' models.
+    func testModelsOfOtherVendorsKeepTheirPrices() throws {
+        let pricing = try HistoryPricing.bundled()
+        func value(_ provider: AgentProvider, _ model: String, _ at: String = "2026-12-20T04:00:00Z") throws -> HistoryValue {
+            let r = HistoryRequest(id: "r", at: try XCTUnwrap(ISO8601DateFormatter().date(from: at)).historyMS, model: model,
+                                   tokens: .init(input: 1_000_000, read: 1_000_000, write: 0, output: 1_000_000), scope: "a")
+            return pricing.value(r, provider: provider)
+        }
+        func dollars(_ value: HistoryValue) -> Double { value.read + value.input + value.output }
+        func check(_ provider: AgentProvider, _ model: String, _ price: Double, _ at: String = "2026-12-20T04:00:00Z", line: UInt = #line) throws {
+            XCTAssertEqual(try dollars(value(provider, model, at)), price, accuracy: 1e-9, model, line: line)
+        }
+        try check(.antigravity, "gemini-4-neon", 3 + 0.15 + 15)
+        try check(.antigravity, "claude-opus-5-5", 4 + 0.2 + 20)
+        try check(.workbuddy, "claude-opus-5.5", 4 + 0.2 + 20)
+        try check(.workbuddyAI, "gemini-4-neon", 3 + 0.15 + 15)
+        // Prices in yuan, some of which change on an announced date.
+        try check(.workbuddy, "hy4", (3 + 0.15 + 9) * HistoryPricing.usdPerCNY)
+        try check(.workbuddy, "hy4", (6 + 0.3 + 18) * HistoryPricing.usdPerCNY, "2026-12-31T16:00:00Z")
+        try check(.antigravity, "gemini-3.8-flash", 0.75 + 0.075 + 3.75, "2027-01-01T07:59:59Z")
+        try check(.antigravity, "gemini-3.8-flash", 1.5 + 0.15 + 7.5, "2027-01-01T08:00:00Z")
+        // DeepSeek's models follow DeepSeek's own prices, peak hours included.
+        let own = try dollars(value(.deepseek, "deepseek-flash"))
+        XCTAssertGreaterThan(own, 0)
+        try check(.workbuddy, "deepseek-v4.1-flash", own)
+        // Another service's model is unknown where it isn't sold.
+        for (provider, model) in [(AgentProvider.claude, "gemini-4-neon"), (.workbuddy, "gemini-9")] {
+            XCTAssertEqual(try value(provider, model).unpriced, 3_000_000)
+        }
+    }
+
+    func testEachAntigravityQuotaHasItsOwnNewestModels() throws {
+        let pricing = try HistoryPricing.bundled()
+        let gemini = HistoryQuotaMeter(.antigravity, model: "gemini-4-neon"), other = HistoryQuotaMeter(.antigravity, model: "claude-opus-5-5")
+        XCTAssertEqual([gemini.group, other.group], ["gemini", "3p"])
+        XCTAssertEqual(pricing.newest(gemini, at: 0).map(\.id), ["gemini-helium", "gemini-4-neon", "gemini-4-hydrogen"])
+        XCTAssertEqual(pricing.newest(other, at: 0).map(\.id), ["claude-opus-5-5", "claude-sonnet-5-5"])
+        let r = HistoryRequest(id: "r", at: 0, model: "claude-opus-5-5", tokens: .init(input: 1_000_000, read: 0, write: 0, output: 0), scope: "a")
+        let prices = try XCTUnwrap(pricing.newestPrices(r, provider: .antigravity))
+        XCTAssertEqual([prices.x, prices.y, prices.z], [4, 2, 0])
+        let share = pricing.share(r, provider: .antigravity, point: 2)
+        XCTAssertEqual(share, .init(points: 2, tokens: 1_000_000, group: "3p"))
     }
 
     func testFableAndTheHolidayPromotionChangePlanUsageButNotPrices() throws {

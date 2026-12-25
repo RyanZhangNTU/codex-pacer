@@ -394,7 +394,7 @@ final class HistoryOverviewTests: XCTestCase {
     /// uses the same estimate, so a task has one share wherever it is shown.
     func testATaskHasOneShareOnEveryPage() async throws {
         let recorder = try await recorder([]), today = monday + 3 * day
-        func points(_ now: Date) async throws -> [AgentProvider: HistoryQuotaPoint] {
+        func points(_ now: Date) async throws -> [HistoryQuotaMeter: HistoryQuotaPoint] {
             try await recorder.today(now: now, calendar: calendar).points
         }
         let unknown = try await points(now)
@@ -444,7 +444,7 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertEqual(known, [.claude: .init(scope: scope, dollars: 1)])
         let meter = try await recorder.today(now: now, calendar: calendar).quota
         XCTAssertEqual(meter, [.claude: 3])
-        func running(_ points: [AgentProvider: HistoryQuotaPoint]) async throws -> Double? {
+        func running(_ points: [HistoryQuotaMeter: HistoryQuotaPoint]) async throws -> Double? {
             try await recorder.liveTasks(["open"], points: points, now: now, calendar: calendar).pages["open"]?.live?.turn.estimatedPoints
         }
         let share = try await running(known), without = try await running([:])
@@ -459,6 +459,79 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertEqual(soon, known)
         XCTAssertEqual(try XCTUnwrap(later[.claude]?.dollars), 1.6, accuracy: 0.001)
         for share in try await shares(now + 3_700) { XCTAssertEqual(share, 0.5, accuracy: 0.001) }
+    }
+
+    /// A task can take from both of Antigravity's quotas. Each share counts
+    /// against its own weekly limit and they are never added up.
+    func testATaskCanTakeFromTwoQuotas() async throws {
+        let recorder = try await recorder([]), today = monday + 3 * day
+        recorder.bind(.antigravity, home: URL(fileURLWithPath: "/sample")).quota(
+            .init(buckets: [], capturedAt: now, accountScope: "demo", resetCredits: nil))
+        let scope = recorder.queue.sync { recorder.verifiedAccount(.antigravity)!.scope }
+        let gemini = HistoryQuotaMeter(.antigravity, group: "gemini"), other = HistoryQuotaMeter(.antigravity, group: "3p")
+        XCTAssertEqual(gemini.name, "Antigravity · Gemini")
+        XCTAssertNotEqual(gemini.phrase, gemini.name, "Within a sentence the quota stands in brackets")
+        XCTAssertEqual(HistoryQuotaMeter(.codex, group: nil).phrase, AgentProvider.codex.displayName)
+        // Neon input costs $3 per million tokens and Opus $4. A point of the
+        // first quota is worth $0.6 and one of the second $1.
+        func use(_ id: String, _ start: Int, _ counts: [(meter: HistoryQuotaMeter, points: Int)], reset: Int) {
+            var s = segment(id, start, minutes: 15 * 20, provider: .antigravity, model: "gemini-4-neon")
+            for (meter, points) in counts {
+                for i in 0...points {
+                    let at = start + 15 * i * minute, model = meter == gemini ? "gemini-4-neon" : "claude-opus-5-5"
+                    recorder.queue.sync {
+                        recorder.store.edit(HistoryStore.day(at)) {
+                            $0.quota.append(.init(provider: .antigravity, scope: scope, window: "w" + meter.group!, minutes: 10080, reset: reset,
+                                                  at: at, used: Double(i), group: meter.group, rollout: true))
+                        }
+                    }
+                    guard i > 0 else { continue }
+                    let key = id + meter.group! + String(i)
+                    s.requests[key] = .init(id: key, at: at, model: model,
+                                            tokens: .init(input: meter == gemini ? 200_000 : 250_000, read: 0, write: 0, output: 0), scope: scope)
+                }
+            }
+            recorder.queue.sync { recorder.store.edit(HistoryStore.day(start)) { $0.segments[id] = s } }
+        }
+        use("then", monday - 14 * day, [(gemini, 20), (other, 20)], reset: monday - 7 * day)
+        use("task", today + 6 * hour, [(gemini, 3), (other, 5)], reset: monday + 7 * day)
+
+        let page = try await recorder.today(now: now, calendar: calendar)
+        XCTAssertEqual(Set(page.points.keys), [gemini, other])
+        XCTAssertEqual(try XCTUnwrap(page.points[gemini]?.dollars), 0.6, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(page.points[other]?.dollars), 1, accuracy: 0.001)
+        XCTAssertEqual(page.quota, [gemini: 3, other: 5])
+        let list = try await recorder.taskIndex(.init(), now: now, calendar: calendar)
+        for usage in [page.ended.first?.usage, list.rows.first { $0.id == "task" }?.usage] {
+            let parts = Dictionary(uniqueKeysWithValues: try XCTUnwrap(usage).share.parts.map { ($0.group, $0.points) })
+            XCTAssertEqual(parts.count, 2)
+            XCTAssertEqual(try XCTUnwrap(parts["gemini"]), 3, accuracy: 0.001)
+            XCTAssertEqual(try XCTUnwrap(parts["3p"]), 5, accuracy: 0.001)
+            // Where one number fits, it is the larger share.
+            XCTAssertEqual(try XCTUnwrap(usage?.estimatedPoints), 5, accuracy: 0.001)
+        }
+        let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: calendar)
+        XCTAssertEqual(week.quota.map(\.meter), [gemini, other])
+        XCTAssertEqual(try week.quota.map { try XCTUnwrap($0.locals.compactMap { $0 }.last) }, [3, 5])
+        // Alone, the service shows both. Beside another, the one used most.
+        XCTAssertEqual(HistoryQuotaSeries.summary(week.quota).map(\.meter), [gemini, other])
+        let codex = HistoryQuotaSeries(provider: .codex, total: nil, previous: nil, local: nil, values: [], locals: [], heat: [], partial: true)
+        XCTAssertEqual(HistoryQuotaSeries.summary(week.quota + [codex]).map(\.meter), [.codex, other])
+    }
+
+    func testSharesOfTwoQuotasStayApart() throws {
+        var total = HistoryShare()
+        total.add(.init(points: 2, tokens: 100, group: "gemini"))
+        total.add(.init(points: 1, tokens: 50, group: "3p"))
+        var more = HistoryShare(points: 4, tokens: 100, group: "3p")
+        more.add(.init(points: 1, tokens: 10, group: "gemini"))
+        total.add(more)
+        XCTAssertEqual(total.parts, [.init(points: 3, tokens: 110, group: "gemini"), .init(points: 5, tokens: 150, group: "3p")])
+        XCTAssertEqual(total.shown, 5)
+        // Too many unpriced tokens hide only their own quota's share.
+        total.add(.init(tokens: 50, unpriced: 50, group: "3p"))
+        XCTAssertEqual(total.shown, 3)
+        XCTAssertEqual(try JSONDecoder().decode(HistoryShare.self, from: JSONEncoder().encode(total)), total)
     }
 
     func testTheCacheCardFollowsItsFilters() async throws {

@@ -232,7 +232,8 @@ struct HistoryScreen: View {
         return tags
     }
 
-    /// The services, once there are two to choose from.
+    /// The services, once there are two to choose from. A menu takes the
+    /// buttons' place where they have no room.
     @ViewBuilder private func chips(_ values: [AgentProvider], selection: Binding<AgentProvider?>) -> some View {
         let active = selection.wrappedValue
         let providers = values + (active.map { values.contains($0) ? [] : [$0] } ?? [])
@@ -241,7 +242,11 @@ struct HistoryScreen: View {
                 HistoryChip(provider: nil, selected: active == nil) { selection.wrappedValue = nil }
                 ForEach(providers, id: \.self) { p in HistoryChip(provider: p, selected: p == active) { selection.wrappedValue = p } }
             }
-            ViewThatFits(in: .horizontal) { row; ScrollView(.horizontal, showsIndicators: false) { row } }.frame(height: 26)
+            ViewThatFits(in: .horizontal) {
+                row
+                OutlineMenu(title: L10n.text("layout.quota_component.service"), selection: selection,
+                            options: [(nil, historyLabel("allServices"))] + providers.map { ($0, $0.displayName) })
+            }.frame(height: 26)
         }
     }
 
@@ -349,8 +354,10 @@ enum HistoryImportRow {
         return nil
     }
     static func providerNames(_ providers: Set<AgentProvider>, language: AppLanguage = L10n.language) -> String {
-        let names = [AgentProvider.codex, .claude, .deepseek].filter(providers.contains)
-            .map { $0 == .claude ? "Claude Code" : $0.displayName }
+        var names = providers.sorted(by: HarnessRegistry.orderedBefore).map { $0 == .claude ? "Claude Code" : $0.displayName }
+        while names.count > 3 {
+            names.replaceSubrange(0..<2, with: [L10n.text("history.importMore", names[0], names[1], language: language)])
+        }
         switch names.count {
         case 3: return L10n.text("history.importThree", names[0], names[1], names[2], language: language)
         case 2: return L10n.text("history.importTwo", names[0], names[1], language: language)

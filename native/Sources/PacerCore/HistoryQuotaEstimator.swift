@@ -62,6 +62,8 @@ package struct HistoryModelCap: Codable, Sendable, Equatable {
 }
 package struct HistoryAllowance: Codable, Sendable {
     package let provider: AgentProvider
+    /// Which of the service's quotas it is, for one with several.
+    package var group: String?
     package let minutes: Int
     package let cycles: [HistoryCycle]
     /// The latest window's limit in each of the newest models, newest first.
@@ -77,6 +79,7 @@ package struct HistoryAllowance: Codable, Sendable {
     package let bars: [HistoryQuotaBar]
     /// Five-hour windows of the last seven days, oldest first.
     package var windows: [HistoryWindowUse] = []
+    package var meter: HistoryQuotaMeter { .init(provider, group: group) }
 }
 
 func historyMedian(_ numbers: [Double]) -> Double? {
@@ -189,7 +192,8 @@ struct HistoryQuotaEstimator: Sendable {
             return now >= reset && last.used < 100 && reset - last.at > tolerance
         }
     }
-    let provider: AgentProvider
+    let meter: HistoryQuotaMeter
+    var provider: AgentProvider { meter.provider }
     let minutes: Int
     let scope: String
     private(set) var cycles: [Cycle]
@@ -210,20 +214,22 @@ struct HistoryQuotaEstimator: Sendable {
 
     init?(samples: [HistoryQuota], requests: [HistoryRequest], pricing: HistoryPricing,
           calendar: Calendar, now: Int, through: Int? = nil) {
-        guard let provider = samples.first?.provider else { return nil }
-        let charges = requests.map { HistoryCharge($0, provider: provider, pricing: pricing) }.sorted { $0.at < $1.at }
-        self.init(samples: samples, sortedCharges: charges, newest: pricing.newest(provider, at: min(now, through ?? now)),
+        guard let meter = samples.first?.meter else { return nil }
+        let charges = requests.filter { HistoryQuotaMeter(meter.provider, model: $0.model) == meter }
+            .map { HistoryCharge($0, provider: meter.provider, pricing: pricing) }.sorted { $0.at < $1.at }
+        self.init(samples: samples, sortedCharges: charges, newest: pricing.newest(meter, at: min(now, through ?? now)),
                   calendar: calendar, now: now, through: through)
     }
 
+    /// One quota's readings and the usage that counts against it.
     init?(samples: [HistoryQuota], sortedCharges: [HistoryCharge], newest: [(id: String, times: Double)],
           calendar: Calendar, now: Int, through: Int? = nil) {
         let cutoff = min(now, through ?? now)
         let usable = samples.filter { $0.serviceWide && $0.at <= now && ($0.reset ?? 0) > $0.at &&
             [300, 10080].contains($0.minutes) && (0...100).contains($0.used) }.sorted { $0.at < $1.at }
         guard let latest = usable.last(where: { $0.at <= cutoff }), let reset = latest.reset else { return nil }
-        let provider = latest.provider, minutes = latest.minutes, scope = latest.scope
-        self.provider = provider; self.minutes = minutes; self.scope = scope; self.now = now; self.newest = newest
+        let meter = latest.meter, minutes = latest.minutes, scope = latest.scope
+        self.meter = meter; self.minutes = minutes; self.scope = scope; self.now = now; self.newest = newest
         lastReadingAt = latest.at
         let weights = HistoryWeights(sortedCharges, scope: scope)
         self.weights = weights
@@ -234,7 +240,7 @@ struct HistoryQuotaEstimator: Sendable {
         // One account and window. Readings of other windows are skipped, so
         // interleaved ones, such as a model's own weekly window, cannot
         // restart the series.
-        for q in usable where q.provider == provider && q.minutes == minutes && q.scope == scope && q.window == latest.window {
+        for q in usable where q.meter == meter && q.minutes == minutes && q.scope == scope && q.window == latest.window {
             // Later readings can complete only the window already observed on
             // the selected day. Never switch the historical series to a new plan.
             if q.at > cutoff {
@@ -304,8 +310,12 @@ struct HistoryQuotaEstimator: Sendable {
             // A long interval only blurs this crossing: the next one still
             // counts every point since the last clear crossing.
             guard !step.long else { list[i].hasGap = true; continue }
+            // Antigravity's meter can move by fractions of a point, too little
+            // against how late it reports. Whole points count for every service.
+            let level = q.used.rounded(.down)
+            guard level > prior.used.rounded(.down) else { continue }
             // A reporting request belongs to the rise it reports.
-            let next = (lower: q.rollout ? q.at : prior.at, upper: q.at, level: q.used)
+            let next = (lower: q.rollout ? q.at : prior.at, upper: q.at, level: level)
             // Each crossing happened at some moment between two readings. Take
             // the shortest stretch whose usage that leaves within 15%.
             for start in open.reversed() {
@@ -440,7 +450,7 @@ struct HistoryQuotaEstimator: Sendable {
     mutating func adopt(_ prices: HistoryPrices) {
         guard minutes == 10080 else { return }
         for i in cycles.indices {
-            if let dollars = prices.dollars(cycles[i], provider: provider, scope: scope) { cycles[i].point = dollars }
+            if let dollars = prices.dollars(cycles[i], meter: meter, scope: scope) { cycles[i].point = dollars }
         }
     }
 
@@ -590,7 +600,7 @@ struct HistoryQuotaEstimator: Sendable {
         if let days = monthDays, days > 0, minutes == 10080, let observed = total.observed {
             weeklyAverage = observed * 7 / Double(days)
         }
-        return .init(provider: provider, minutes: minutes, cycles: rows,
+        return .init(provider: provider, group: meter.group, minutes: minutes, cycles: rows,
                      models: displayed.last?.point.map { models($0 * 100) } ?? [],
                      typicalDollars: typical.count >= 2 ? historyMedian(typical) : nil,
                      exhaustedCount: cycles.compactMap(\.exhausted).filter(period.contains).count, averageUsed: average,

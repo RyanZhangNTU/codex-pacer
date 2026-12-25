@@ -42,10 +42,21 @@ package struct HistoryMetricSeries: Codable, Sendable {
 /// Observed weekly quota points. Month and Year values are weekly averages.
 package struct HistoryQuotaSeries: Codable, Sendable {
     package let provider: AgentProvider
+    /// Which of the service's quotas it is, for one with several.
+    package var group: String?
     package let total, previous, local: Double?
     package let values, locals: [Double?]
     package let heat: [Double?]
     package let partial: Bool
+    package var meter: HistoryQuotaMeter { .init(provider, group: group) }
+
+    /// What fits beside other numbers: one per service, the quota used most.
+    /// A single service shows all of its quotas.
+    package static func summary(_ all: [Self]) -> [Self] {
+        guard Set(all.map(\.provider)).count > 1 else { return all }
+        return Dictionary(grouping: all, by: \.provider).compactMap { _, own in own.max { ($0.total ?? -1) < ($1.total ?? -1) } }
+            .sorted { HistoryQuotaMeter.orderedBefore($0.meter, $1.meter) }
+    }
 }
 
 package struct HistoryActivity: Codable, Sendable {
@@ -258,13 +269,13 @@ struct HistoryOverviewBuilder {
                           previous: HistoryUsage?, models: [HistoryModelStat], cache: HistoryCache?) -> [HistoryInsight] {
         var list = HistoryInsightList(period: query.period)
         if query.project == nil, query.host == nil {
-            var counts: [AgentProvider: [Int: Int]] = [:]
+            var counts: [HistoryQuotaMeter: [Int: Int]] = [:]
             for day in days {
-                for (p, windows) in day.exhausted where query.provider == nil || query.provider == p {
+                for (p, windows) in day.exhausted where query.provider == nil || query.provider == p.provider {
                     for (minutes, times) in windows { counts[p, default: [:]][minutes, default: 0] += times.filter(current.contains).count }
                 }
             }
-            for p in counts.keys.sorted(by: HarnessRegistry.orderedBefore) {
+            for p in counts.keys.sorted(by: HistoryQuotaMeter.orderedBefore) {
                 for (minutes, count) in (counts[p] ?? [:]).sorted(by: { $0.key < $1.key }) {
                     list.exhausted(p, minutes: minutes, count: count)
                 }
@@ -430,12 +441,12 @@ struct HistoryOverviewBuilder {
                              bins: [HistoryOverviewBin], index: (Int) -> Int?) -> [HistoryQuotaSeries] {
         // Quota follows the account, not a folder or machine.
         guard query.project == nil, query.host == nil else { return [] }
-        var providers = Set<AgentProvider>()
-        for day in days { providers.formUnion(day.quota.keys) }
-        if let p = query.provider { providers = providers.intersection([p]) }
+        var meters = Set<HistoryQuotaMeter>()
+        for day in days { meters.formUnion(day.quota.keys) }
+        if let p = query.provider { meters = meters.filter { $0.provider == p } }
         let weekly = query.period == .month || query.period == .year
         let elapsed = bins.reduce(0) { $0 + $1.days }
-        return providers.sorted(by: HarnessRegistry.orderedBefore).map { p in
+        return meters.sorted(by: HistoryQuotaMeter.orderedBefore).map { p in
             var values = Array(repeating: Double?.none, count: bins.count)
             var locals = Array(repeating: Double?.none, count: bins.count)
             var heat = Array(repeating: Double?.none, count: 168)
@@ -472,7 +483,7 @@ struct HistoryOverviewBuilder {
                                                            to: bounds.previous.upperBound.historyDate).day ?? 0
                 prior = previousDays > 0 ? prior.map { $0 * 7 / Double(previousDays) } : nil
             }
-            return HistoryQuotaSeries(provider: p, total: total, previous: total == nil ? nil : prior, local: local,
+            return HistoryQuotaSeries(provider: p.provider, group: p.group, total: total, previous: total == nil ? nil : prior, local: local,
                                       values: values, locals: locals, heat: heat, partial: partial)
         }
     }

@@ -37,7 +37,7 @@ extension HistoryRecorder {
     /// followed them. Call it once the new readers have found what is running.
     package func readBack(_ sources: HistoryImportSources) {
         importQueue.async {
-            for provider in [AgentProvider.codex, .claude, .deepseek] {
+            for provider in HistoryImportFile.providers {
                 self.store.files.withImportBatch { HistoryReadBack(self, provider: provider, sources: sources)?.run() }
             }
         }
@@ -97,7 +97,7 @@ final class HistoryReadBack {
 
     func run() {
         do {
-            for root in HistoryImportFile.roots(provider) { find(home.appendingPathComponent(root), depth: 0) }
+            for root in HistoryImportFile.roots(provider, home: home, sources: sources) { find(root, depth: 0) }
             if provider == .claude, !files.isEmpty {
                 let excluded = sources.excludedClaude(home)
                 files.removeAll { excluded.contains($0.parent ?? $0.thread) }
@@ -132,13 +132,13 @@ final class HistoryReadBack {
                 if info.isDirectory { find(url, depth: depth + 1); return }
                 guard info.isRegularFile, info.size > 0, info.size <= UInt64(Int64.max) else { return }
                 if provider == .codex { rollouts.append(url) }
-                guard info.modified.historyMS >= since, let file = file(url, info), found.insert(file.id).inserted else { return }
+                guard HistoryImportFile.modified(url, info, provider: provider, files: sources.files) >= since, let file = file(url, info), found.insert(file.id).inserted else { return }
                 files.append(file)
             }
         }
     }
     private func file(_ url: URL, _ info: PlatformFileMetadata) -> HistoryImportFile? {
-        guard let (thread, parent) = HistoryImportFile.conversation(url, provider: provider) else { return nil }
+        guard let (thread, parent) = HistoryImportFile.conversation(url, provider: provider, sources: sources) else { return nil }
         let compressed = provider == .codex && url.pathExtension == "zst"
         return .init(provider: provider, home: home, url: url, info: info,
                      id: HistoryImportFile.id(url, home: home, provider: provider, key: parts.key), thread: thread, parent: parent,
@@ -232,7 +232,7 @@ final class HistoryReadBack {
         lazy var logs: [String: URL] = {
             let session = parts.key.session(.codex, home: home)
             return Dictionary(rollouts.compactMap { url in
-                HistoryImportFile.conversation(url, provider: .codex).map { (session($0.thread), url) }
+                HistoryImportFile.conversation(url, provider: .codex, sources: sources).map { (session($0.thread), url) }
             }, uniquingKeysWith: { first, _ in first })
         }()
         var known = Set(files.map { parts.key.session(.codex, home: home, thread: $0.thread) })

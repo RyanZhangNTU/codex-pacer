@@ -41,6 +41,7 @@ public final class RemoteHistoryFactory: Sendable {
 
     var recordsCodex: Bool { records(.codex) }
     var recordsClaude: Bool { records(.claude) }
+    var recordsAntigravity: Bool { records(.antigravity) }
 
     private func records(_ provider: AgentProvider) -> Bool {
         recorder.queue.sync {
@@ -58,8 +59,10 @@ public final class RemoteHistoryFactory: Sendable {
 }
 
 enum RemoteHistoryReader: String, Sendable {
-    case codex, delegation, claude
-    var provider: AgentProvider { self == .claude ? .claude : .codex }
+    case codex, delegation, claude, antigravity
+    var provider: AgentProvider {
+        switch self { case .codex, .delegation: .codex; case .claude: .claude; case .antigravity: .antigravity }
+    }
 }
 
 struct RemoteHistoryHandshake: Sendable {
@@ -139,7 +142,7 @@ struct RemoteHistoryConnection: Sendable {
                     owner.codex = state.counterpart(slot)?.codex ?? RemoteCodexCoordinator()
                 }
                 state.connections[id]?.pinned = true
-                if host.transport == .ssh { state.resume.hosts[host.alias] = host.digest }
+                state.resume.hosts[host.alias] = host.digest
                 state.owners[slot] = owner
                 state.remember(host)
                 state.revision &+= 1
@@ -285,7 +288,11 @@ private struct RemoteHistorySlot: Hashable {
     }
 
     func session(_ raw: String, key: HistoryKey) -> String? {
-        let thread = reader.provider == .codex ? UUID(uuidString: raw)?.uuidString.lowercased() : ClaudeActivityRecord.identifier(raw)
+        let thread: String? = switch reader {
+        case .codex, .delegation: UUID(uuidString: raw)?.uuidString.lowercased()
+        case .claude: ClaudeActivityRecord.identifier(raw)
+        case .antigravity: AntigravitySession.cliConversation(raw) == nil ? AntigravityStore.uuid(raw) : raw
+        }
         guard let thread else { return nil }
         return key.digest("history-remote-session", reader.provider.rawValue, host, root, thread)
     }
@@ -611,7 +618,8 @@ extension HistoryRecorder {
     /// join the same reply of the same turn. This finds the rest: a turn that
     /// the first read knew under another ID, and a copied conversation.
     private func repeats(_ row: HistoryObservation, id: String, owner: RemoteHistoryOwner, key: HistoryKey) -> Bool {
-        guard let recovery = owner.recovery else { return false }
+        // Antigravity counts the steps of each conversation from zero, and both reads name them alike.
+        guard owner.reader != .antigravity, let recovery = owner.recovery else { return false }
         let domain: String, raw: String
         switch row.fact {
         case .request(let request):

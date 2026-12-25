@@ -87,6 +87,7 @@ struct HistoryImportReader {
     /// Some file systems supply no creation date. Only examine the first
     /// timestamp in a bounded prefix. Probes do not advance import progress.
     func firstTimestamp(in file: HistoryImportFile) -> Date? {
+        guard file.provider != .antigravity else { return nil }
         let limit = 64 << 10, count = min(file.compressed ? 256 << 10 : limit, Int(file.info.size))
         guard var bytes = try? readBytes(file, offset: 0, count: count) else { return nil }
         if file.provider == .deepseek {
@@ -107,15 +108,43 @@ struct HistoryImportReader {
             if end == bytes.endIndex && !whole { break }
             if let document = try? JSONFieldView.document(Data(bytes[start..<end]), maximumBytes: bytes.count),
                let fields = try? document.fields(["timestamp"]),
-               let stamp = fields["timestamp"]?.string(limit: 80),
-               let date = SessionActivity.parseDate(stamp) { return date }
+               let stamp = fields["timestamp"] {
+                // WorkBuddy writes milliseconds.
+                if let ms = stamp.integer(), ms > 0 { return ms.historyDate }
+                if let date = stamp.string(limit: 80).flatMap(SessionActivity.parseDate) { return date }
+            }
             start = end + 1
         }
         return nil
     }
 
+    /// Antigravity keeps a conversation in a database, which is read at once.
+    private func conversation(_ file: HistoryImportFile, since: Int) throws -> [HistoryObservation] {
+        let folder = file.url.deletingLastPathComponent().deletingLastPathComponent(), cli = AntigravitySession.cliConversation(file.thread)
+        let id = cli ?? file.thread, store = AntigravityStore(home: folder, files: files, owner: cli == nil ? .app : .cli)
+        for _ in 0..<4 where !stopping() {
+            do {
+                var cursor: AntigravityHistoryCursor?
+                let origin = try store.historyOrigin(id, longer: true)
+                var history = AntigravityHistory(thread: file.thread, parent: origin.parent.map { cli == nil ? $0 : AntigravitySession.cli($0) },
+                                                 project: origin.project, owner: store.owner)
+                return history.consume(try store.history(id, from: &cursor, since: since, longer: true))
+            } catch AntigravityStore.Failure.retrySoon {
+                // Its program is opening or closing it.
+                Thread.sleep(forTimeInterval: 0.25)
+            } catch { break }
+        }
+        throw HistoryImportReadError()
+    }
+
     /// `checkpoint` takes what the parser has gathered up to a position.
     func read(_ file: HistoryImportFile, parser: HistoryImportParser, checkpoint: (UInt64) throws -> Void) throws {
+        guard file.provider != .antigravity else {
+            parser.consume(try conversation(file, since: parser.since))
+            report(Int(file.info.size))
+            parser.finish()
+            return try checkpoint(file.info.size)
+        }
         var offset = file.checkpoint.offset
         // Positions in the text, which are those in the file unless it is compressed.
         var boundary = file.checkpoint.text ?? offset, saved = boundary, position = offset

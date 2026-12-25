@@ -60,6 +60,8 @@ package struct HistoryRequest: Equatable, Sendable {
     package var context: Int?
     package var capacity: Int?
     package var costNanoCNY: Int?
+    /// What the service charged in its account credits, in millionths.
+    package var creditMicros: Int?
     package var scope: String?
     package var partial = false
     package var origin: HistoryOrigin = .direct
@@ -116,6 +118,7 @@ package struct HistoryRequest: Equatable, Sendable {
         if model == nil || next.tokens.input != nil { model = next.model ?? model }
         context = next.context ?? context; capacity = next.capacity ?? capacity
         costNanoCNY = next.costNanoCNY ?? costNanoCNY
+        creditMicros = next.creditMicros ?? creditMicros
         // A linked import can supply a missing account; a later one never moves it.
         if scope == nil { scope = next.scope }
         partial = partial || next.partial
@@ -185,8 +188,6 @@ package struct HistorySegment: Equatable, Sendable {
     }
     var accountingOnly: Bool { !requests.isEmpty && requests.values.allSatisfy(\.accountingOnly) }
 
-    /// Matched charge per conversation request, supplied by credit-based collectors.
-    package var creditMicros: Int?
     package var origin: HistoryOrigin = .direct
     package var transport: HistoryTransport = .local
 
@@ -213,6 +214,37 @@ package struct HistorySegment: Equatable, Sendable {
         return !requests.isEmpty
     }
 }
+/// One of a service's quotas. Antigravity counts Gemini models and the others
+/// apart; every other service has one quota for all of its models.
+extension AgentProvider {
+    /// Antigravity and WorkBuddy offer several vendors' models.
+    package var mixesVendors: Bool { [.antigravity, .workbuddy, .workbuddyAI].contains(self) }
+}
+package struct HistoryQuotaMeter: Hashable, Sendable {
+    package let provider: AgentProvider
+    package let group: String?
+    package init(_ provider: AgentProvider, group: String? = nil) { self.provider = provider; self.group = group }
+    /// The quota that a model's requests count against.
+    package init(_ provider: AgentProvider, model: String?) {
+        self.init(provider, group: provider == .antigravity ? AntigravityQuotaGroup(model: model).rawValue : nil)
+    }
+    package static let codex = Self(.codex), claude = Self(.claude)
+
+    /// The group's name, for a service with several quotas.
+    package var groupName: String? {
+        group.flatMap { HarnessRegistry.descriptor(for: provider)?.quotaGroups?.name($0) }
+    }
+    /// "Codex", or "Antigravity · Gemini".
+    package var name: String { [provider.displayName, groupName].compactMap { $0 }.joined(separator: " · ") }
+    /// Its name within a sentence: "Antigravity (Gemini)".
+    package var phrase: String { groupName.map { L10n.text("history.quotaOf", provider.displayName, $0) } ?? provider.displayName }
+    package static func orderedBefore(_ a: Self, _ b: Self) -> Bool {
+        guard a.provider == b.provider else { return HarnessRegistry.orderedBefore(a.provider, b.provider) }
+        let ids = HarnessRegistry.descriptor(for: a.provider)?.quotaGroups?.ids ?? []
+        func place(_ group: String?) -> Int { group.flatMap(ids.firstIndex) ?? -1 }
+        return place(a.group) < place(b.group)
+    }
+}
 package struct HistoryQuota: Hashable, Sendable {
     package var provider: AgentProvider
     package var scope: String
@@ -221,11 +253,14 @@ package struct HistoryQuota: Hashable, Sendable {
     package var reset: Int?
     package var at: Int
     package var used: Double
+    /// Which of the service's quotas it is, for one with several.
+    package var group: String?
     package var serviceWide = true
     package var rollout = false
     package var gap = false
     package var redeemed = false
     package var plan: String?
+    package var meter: HistoryQuotaMeter { .init(provider, group: group) }
 }
 /// One graph per reader or set of home-scoped digests. An ancestor can
 /// arrive after a child, in another file, checkpoint or UTC day.
@@ -320,7 +355,6 @@ package struct HistoryDay: Equatable, Sendable {
                 old.parent = next.parent ?? old.parent
                 if next.origin == .delegated { old.origin = .delegated }
                 if old.transport == .local { old.transport = next.transport }
-                old.creditMicros = next.creditMicros ?? old.creditMicros
                 if let at = next.contextAt, at >= (old.contextAt ?? 0) {
                     old.context = next.context; old.contextAt = at; old.capacity = next.capacity
                 }

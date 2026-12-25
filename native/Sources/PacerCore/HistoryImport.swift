@@ -2,14 +2,16 @@ import Foundation
 
 package struct HistoryImportSources: Sendable {
     package let homes: [AgentProvider: [URL]]
+    /// The agy CLI's own folder. Its conversations belong to the App's folder.
+    package let antigravityCLI: URL?
     let files: any PlatformFileSystem
     let currentCycles: [AgentProvider: QuotaCycleHistory]
     let excludedClaude: @Sendable (URL) -> Set<String>
 
-    package init(homes: [AgentProvider: [URL]], files: any PlatformFileSystem,
+    package init(homes: [AgentProvider: [URL]], antigravityCLI: URL? = nil, files: any PlatformFileSystem,
                  currentCycles: [AgentProvider: QuotaCycleHistory] = [:],
                  excludedClaude: @escaping @Sendable (URL) -> Set<String> = { _ in [] }) {
-        self.homes = homes; self.files = files
+        self.homes = homes; self.antigravityCLI = antigravityCLI; self.files = files
         self.currentCycles = currentCycles; self.excludedClaude = excludedClaude
     }
 }
@@ -151,21 +153,35 @@ struct HistoryImportFile {
                      checkpoint: checkpoint.moved(to: key.digest("import-inode", info.identity), info, compressed: true))
     }
 
-    static func roots(_ provider: AgentProvider) -> [String] {
-        provider == .codex ? ["sessions", "archived_sessions"] : [provider == .claude ? "projects" : "sessions"]
+    /// The services whose own logs can be read back and imported.
+    static let providers: [AgentProvider] = [.codex, .claude, .deepseek, .antigravity, .workbuddy, .workbuddyAI]
+    /// The folders below which a service keeps its logs.
+    static func roots(_ provider: AgentProvider, home: URL, sources: HistoryImportSources) -> [URL] {
+        switch provider {
+        case .codex: [home.appendingPathComponent("sessions"), home.appendingPathComponent("archived_sessions")]
+        case .deepseek: [home.appendingPathComponent("sessions")]
+        case .antigravity: [home, sources.antigravityCLI].compactMap { $0?.appendingPathComponent("conversations") }
+        default: [home.appendingPathComponent("projects")]
+        }
     }
     /// Whose log this is, by its place and name. Nil for any other file.
-    static func conversation(_ url: URL, provider: AgentProvider) -> (thread: String, parent: String?)? {
+    static func conversation(_ url: URL, provider: AgentProvider, sources: HistoryImportSources) -> (thread: String, parent: String?)? {
         let log = provider == .codex && url.pathExtension == "zst" ? url.deletingPathExtension() : url
         let name = log.deletingPathExtension().lastPathComponent, folder = url.deletingLastPathComponent()
         var thread: String?, parent: String?
         if provider == .deepseek {
             guard url.lastPathComponent == DeepSeekSessionReader.logName else { return nil }
             thread = DeepSeekSessionLog.sessionID(folder.lastPathComponent)
+        } else if provider == .antigravity {
+            guard url.pathExtension == "db", let id = AntigravityStore.uuid(name) else { return nil }
+            let cli = sources.antigravityCLI?.standardizedFileURL.path == folder.deletingLastPathComponent().standardizedFileURL.path
+            thread = cli ? AntigravitySession.cli(id) : id
         } else if log.pathExtension == "jsonl" {
             if provider == .codex {
                 guard name.hasPrefix("rollout-") else { return nil }
                 thread = CodexRolloutName.threadID(in: name)
+            } else if provider != .claude {
+                thread = UUID(uuidString: name).map { _ in name }
             } else if let agents = ClaudeActivityRecord.subagentFolder(folder) {
                 parent = ClaudeActivityRecord.identifier(agents.deletingLastPathComponent().lastPathComponent)
                 guard parent != nil else { return nil }
@@ -173,6 +189,11 @@ struct HistoryImportFile {
             } else { thread = ClaudeActivityRecord.identifier(name) }
         }
         return thread.map { ($0, parent) }
+    }
+    /// When something was last written to it. A database's newest records are in a file beside it.
+    static func modified(_ url: URL, _ info: PlatformFileMetadata, provider: AgentProvider, files: any PlatformFileSystem) -> Int {
+        guard provider == .antigravity, let log = files.metadata(URL(fileURLWithPath: url.path + "-wal")) else { return info.modified.historyMS }
+        return max(info.modified, log.modified).historyMS
     }
     /// Archiving moves a rollout without changing its file name, and
     /// compressing it only adds to the name.
@@ -255,15 +276,15 @@ final class HistoryImportJob {
         now = recorder.clock().historyMS
         floor = HistoryStore.day(now) - (retention.rawValue - 1) * HistoryShard.span
         journal = try data.map { try JSONDecoder().decode(HistoryImportJournal.self, from: $0) } ?? .init()
-        for provider in [AgentProvider.codex, .claude, .deepseek] {
+        for provider in HistoryImportFile.providers {
             let homes = sources.homes[provider] ?? []
             guard !homes.isEmpty else { continue }
             let saved = journal.boundaries[provider.rawValue]
             journal.boundaries[provider.rawValue] = min(live[provider.rawValue] ?? now, saved ?? now)
             for home in homes where home.isFileURL {
-                for root in HistoryImportFile.roots(provider) {
+                for root in HistoryImportFile.roots(provider, home: home, sources: sources) {
                     recorder.store.files.withImportBatch {
-                        discover(home.appendingPathComponent(root), home: home, provider: provider, depth: 0, starting: starting)
+                        discover(root, home: home, provider: provider, depth: 0, starting: starting)
                     }
                 }
             }
@@ -299,8 +320,8 @@ final class HistoryImportJob {
             return
         }
         guard info.isRegularFile, info.size > 0, info.size <= UInt64(Int64.max),
-              info.modified.historyMS >= floor else { return }
-        guard let (thread, parent) = HistoryImportFile.conversation(url, provider: provider) else { return }
+              HistoryImportFile.modified(url, info, provider: provider, files: sources.files) >= floor else { return }
+        guard let (thread, parent) = HistoryImportFile.conversation(url, provider: provider, sources: sources) else { return }
         let compressed = provider == .codex && url.pathExtension == "zst"
         let id = HistoryImportFile.id(url, home: home, provider: provider, key: key)
         guard seen.insert(id).inserted else { return }
@@ -550,7 +571,7 @@ extension HistoryImportJob {
             if owner.delegated { owners.delegated.insert(owner.session) }
         }
         let account = recorder.queue.sync { recorder.verifiedAccount(.codex) }
-        for provider in [AgentProvider.codex, .claude] {
+        for provider in [AgentProvider.codex, .claude, .antigravity] {
             guard let verified = provider == .codex ? account : recorder.queue.sync(execute: { recorder.verifiedAccount(provider) }),
                   let upper = journal.boundaries[provider.rawValue] else { continue }
             for window in verified.windows {
@@ -564,14 +585,14 @@ extension HistoryImportJob {
                   }) == true else { continue }
             var parts = [Int: HistoryDay]()
             for cycle in history.cycles where cycle.resetsAt.historyMS > now {
-                let window = key.digest("window", cycle.id)
+                let window = key.digest("window", cycle.id), group = provider.quotaGroups?.group(ofWindow: cycle.id)
                 for point in cycle.points {
                     let at = point.timestamp.historyMS, deadline = cycle.resetsAt.historyMS
                     guard at >= floor, at < upper, at < deadline, deadline - at <= 7 * HistoryShard.span,
                           (0...100).contains(point.remaining) else { continue }
                     let q = HistoryQuota(provider: provider, scope: verified.scope, window: window, minutes: 10080,
-                        reset: deadline, at: at, used: 100 - point.remaining, serviceWide: cycle.id.hasPrefix(provider.rawValue + "/"),
-                        plan: verified.plan)
+                        reset: deadline, at: at, used: 100 - point.remaining, group: group,
+                        serviceWide: group != nil || cycle.id.hasPrefix(provider.rawValue + "/"), plan: verified.plan)
                     graph.observe(q); parts[HistoryStore.day(at), default: .init()].quota.append(q)
                     journal.result.cover(at)
                 }
