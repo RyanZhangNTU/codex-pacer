@@ -87,7 +87,7 @@ internal sealed partial class HistoryRecordsCard : HistoryPage
         card.Visibility = Visibility.Collapsed;
         error.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Polite);
-        var retry = new Button { Content = Host.Ui.Text("connections.retry") };
+        var retry = new Button { Content = Host.Ui.Text("connections.retry"), VerticalAlignment = VerticalAlignment.Center };
         Identify(error, "error", "");
         Identify(retry, "retry", Host.Ui.Text("connections.retry"));
         retry.Click += (_, _) => Refresh();

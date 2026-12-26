@@ -437,6 +437,10 @@ final class EngineHistoryTests: XCTestCase {
                        [mirror, "cloud", "spawn"])
     }
 
+    func testSmallImportSizesNeedNoEnglishWords() {
+        XCTAssertEqual([0, 1, 999, 1_000, 5_700_000].map(EngineHistoryImport.size), ["0 KB", "1 KB", "1 KB", "1 KB", "5.7 MB"])
+    }
+
     func testJSONBooleansAndRemoteClaudeToolModes() async throws {
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(#"{"flag":true,"count":1}"#.utf8)) as? [String: NSNumber])
         let flag = try XCTUnwrap(fields["flag"]), count = try XCTUnwrap(fields["count"])

@@ -85,7 +85,7 @@ internal abstract class HistoryPage : StackPanel
         note = HistoryControls.Note("");
         note.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetLiveSetting(note, AutomationLiveSetting.Polite);
-        var retry = new Button { Content = host.Ui.Text("connections.retry") };
+        var retry = new Button { Content = host.Ui.Text("connections.retry"), VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(retry, host.Ui.Text("connections.retry"));
         AutomationProperties.SetAutomationId(retry, id + ".retry");
         retry.Click += (_, _) => Refresh();

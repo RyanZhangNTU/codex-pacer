@@ -21,9 +21,9 @@ struct EngineHistoryImport: Encodable, Sendable {
          started: Bool, result: HistoryImportResult? = nil) {
         self.state = state
         self.bytes = bytes
-        bytesText = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        bytesText = Self.size(bytes)
         self.total = total
-        totalText = total.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        totalText = total.map(Self.size)
         self.providers = providers.sorted(by: HarnessRegistry.orderedBefore).map {
             Provider(id: $0.rawValue, name: $0 == .claude ? "Claude Code" : $0.displayName)
         }
@@ -31,6 +31,11 @@ struct EngineHistoryImport: Encodable, Sendable {
         first = result?.first
         last = result?.last
         failures = result?.skippedFiles.values.reduce(0, +)
+    }
+
+    /// Foundation on Windows spells out small sizes in English ("Zero KB", "512 bytes"), whatever the language.
+    static func size(_ bytes: Int64) -> String {
+        bytes < 1_000 ? (bytes > 0 ? "1 KB" : "0 KB") : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     init?(_ estimate: HistoryImportEstimate) {

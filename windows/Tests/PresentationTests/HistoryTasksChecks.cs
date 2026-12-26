@@ -137,6 +137,7 @@ internal static class HistoryTasksChecks
         Click(Find<Button>(root, "tasks.service.all"));
         await tasks.Work;
         Check(tasks.Filter.Provider == null && services.SelectedIndex == 0, "all services from a chip");
+        Check(Find<Button>(root, "tasks.export").ActualHeight is > 0 and < 30, "the export button keeps its own height beside the title");
         var range = Find<TaskMenuButton>(root, "tasks.range");
         range.Fill();
         Check(range.ContextMenu.Items.Count == 4, "picked span precedes normal ranges");

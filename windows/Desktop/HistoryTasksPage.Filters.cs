@@ -23,7 +23,7 @@ internal sealed partial class HistoryTasksPage
         applied.Clear();
         var title = Identify(Heading(Labels.Text("tasks"), 1), "tasks.title");
         total = Identify(Text(" ", 12.5, true), "tasks.total");
-        export = Identify(new Button { Content = Labels.Text("export"), IsEnabled = false }, "tasks.export", Labels.Text("export"));
+        export = Identify(new Button { Content = Labels.Text("export"), IsEnabled = false, VerticalAlignment = VerticalAlignment.Center }, "tasks.export", Labels.Text("export"));
         export.Click += async (_, _) => await Save();
         range = new("tasks.range", Labels.Text("timeRange"), Ranges) { MaxWidth = 260 };
         SetHeader(Row(8, 0, Stack(3, title, total), range, export));
@@ -64,7 +64,7 @@ internal sealed partial class HistoryTasksPage
         Show(import, false);
         var exportFailure = Identify(Note(Labels.Text("exportFailed")), "tasks.exportError");
         AutomationProperties.SetLiveSetting(exportFailure, AutomationLiveSetting.Polite);
-        var retry = Identify(new Button { Content = Host.Ui.Text("connections.retry") }, "tasks.retryExport", Host.Ui.Text("connections.retry"));
+        var retry = Identify(new Button { Content = Host.Ui.Text("connections.retry"), VerticalAlignment = VerticalAlignment.Center }, "tasks.retryExport", Host.Ui.Text("connections.retry"));
         retry.Click += async (_, _) => await Save();
         error = Row(10, 0, exportFailure, retry);
         error.Margin = new(0, 22, 0, 0);
