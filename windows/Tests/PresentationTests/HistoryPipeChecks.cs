@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Threading;
 using CodexPacer.Windows;
 
 internal static class HistoryPipeChecks
@@ -19,6 +21,7 @@ internal static class HistoryPipeChecks
         if (mode == "historyFixtureEarly") { Send(progress); return 0; }
         Send(new { protocolVersion = 1, type = "hello", engine = "PacerEngine" });
         int formats = 0, sequence = 0;
+        string? statsId = null;
         while (Console.ReadLine() is { } line)
         {
             using var command = JsonDocument.Parse(line);
@@ -70,6 +73,8 @@ internal static class HistoryPipeChecks
                     else if (mode == "historyFixtureHuge") Reply(new { tag = new string('a', 8 * MiB + 1024) });
                     else Reply(new { tag = "large", unchanged = true, padding = new string('a', 8 * MiB - 64) });
                     break;
+                case "historyStats" when mode == "historyFixtureLate":
+                    statsId = id; Send(progress); break;
                 case "historyStats": Reject("historyCancelled"); break;
                 case "historyQuota": Reject("historyUnavailable"); break;
                 case "historyRecords": Reply(new { retention = 30, retentionChoices = new[] { 30, 90 } }); break;
@@ -78,6 +83,13 @@ internal static class HistoryPipeChecks
                 case "historyTask": Reply(new { revision = "8", running = false }); break;
                 case "historyTitles": Reply(new { titles = new { } }); break;
                 case "historyTaskText": Reply(new { agents = new { }, commands = new { } }); break;
+                case "historyLeave" when statsId != null && body.GetProperty("slot").GetString() == "stats":
+                    Send(new { protocolVersion = 1, type = "error", id = statsId, code = "historyCancelled" });
+                    statsId = null;
+                    Reply(new { }); break;
+                case "historyClear" when mode == "historyFixtureLate":
+                    Send(new { protocolVersion = 1, type = "error", code = "snapshotLimit" });
+                    Reply(new { }); break;
                 case "historyLeave" when body.GetProperty("slot").GetString() == "tasks":
                 case "historyImport" when body.GetProperty("action").GetString() is "start" or "stop":
                 case "historyExport" when body.TryGetProperty("interval", out _) && !body.TryGetProperty("offset", out _):
@@ -119,6 +131,29 @@ internal static class HistoryPipeChecks
             catch (HistoryException error) when (error.Error == HistoryError.Unavailable) { }
             try { await client.TasksAsync(new(), cancellation: new CancellationToken(true)); throw new InvalidOperationException(); }
             catch (OperationCanceledException) { }
+        }
+
+        await using (var engine = new EngineClient())
+        {
+            await engine.StartAsync(Environment.ProcessPath!, true, "historyFixtureLate", referenceFixture: true);
+            var client = new HistoryClient(engine);
+            var statuses = new List<string>();
+            engine.Status += statuses.Add;
+            var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.ImportChanged += _ => received.TrySetResult();
+            using var cancellation = new CancellationTokenSource();
+            var stats = client.StatsAsync(new(), cancellation.Token);
+            await received.Task.WaitAsync(PresentationWait.Limit);
+            cancellation.Cancel();
+            try { await stats; throw new InvalidOperationException(); }
+            catch (OperationCanceledException) { }
+            await client.LeaveAsync(HistorySlot.Stats);
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(statuses.Count == 0);
+
+            await client.ClearAsync();
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(statuses is ["engineError"]);
         }
 
         foreach (string mode in new[] { "Early", "BadImport", "Snapshot", "Huge" })

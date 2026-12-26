@@ -338,8 +338,11 @@ internal sealed class EngineClient : IAsyncDisposable
                 string code = root.GetProperty("code").GetString() ?? "engineError";
                 if (code.Length > 64 || code.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
                     throw new InvalidDataException("Invalid engine error code.");
-                if (root.TryGetProperty("id", out var errorId) && errorId.GetString() is string commandId
-                    && pending.TryGetValue(commandId, out var failure)) failure.TrySetException(new EngineCommandException(code));
+                // A command error belongs to its caller even if the caller cancelled or timed out.
+                if (root.TryGetProperty("id", out var errorId) && errorId.GetString() is string commandId)
+                {
+                    if (pending.TryGetValue(commandId, out var failure)) failure.TrySetException(new EngineCommandException(code));
+                }
                 else Publish(() => Status?.Invoke("engineError"));
                 break;
             default: throw new InvalidDataException("Unknown engine message.");
