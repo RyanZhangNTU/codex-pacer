@@ -92,6 +92,7 @@ struct EngineHistoryListing: Encodable {
         let id, title: String
         let step: Step?
         let model, effort: String?
+        let speedMode: HistorySpeed
         let rate: Double?
         let usage: HistoryUsage?
         let since: Int?
@@ -114,6 +115,7 @@ struct EngineHistoryListing: Encodable {
         let turnStart: Int?
         let model: String
         let effort: String?
+        let speedMode: HistorySpeed
         let places: [EngineHistoryPlace]
         let rate: Double?
         let rateIsFresh: Bool
@@ -134,6 +136,7 @@ struct EngineHistoryListing: Encodable {
         let places: [EngineHistoryPlace]
         let model: String
         let effort: String?
+        let speedMode: HistorySpeed
         let icon: Icon
         let unread: Bool
         let runningMS: Int?
@@ -198,7 +201,7 @@ struct EngineHistoryListing: Encodable {
                     let link = icon == nil ? nil : pages[line.id].map { Page($0, now: now) }
                     let fallback = branch.kind == .subagents ? L10n.text("history.agentFallback", String(index + 1)) : branch.kind.name
                     return Line(id: identifier(line.id), title: hidden ? fallback : line.title, step: line.step.map(Step.init),
-                                model: line.model, effort: line.effort, rate: line.rate, usage: line.usage,
+                                model: line.model, effort: line.effort, speedMode: line.speedMode, rate: line.rate, usage: line.usage,
                                 since: line.since.map(historyMilliseconds), needsUser: line.needsUser, page: link, icon: icon)
                 }
                 return Branch(kind: branch.kind == .codex ? "codex" : "subagents", name: branch.kind.name,
@@ -211,7 +214,8 @@ struct EngineHistoryListing: Encodable {
             }
             items.append(Card(id: identifier(id), provider: task.provider.rawValue, title: hidden ? placeholder : task.title,
                 state: state, step: Step(task.step), lastCommand: task.lastCommand, turnStart: task.turnStart.map(historyMilliseconds),
-                model: task.model, effort: task.effort, places: hidden ? [] : task.places.map(EngineHistoryPlace.init),
+                model: task.model, effort: task.effort, speedMode: task.speedMode,
+                places: hidden ? [] : task.places.map(EngineHistoryPlace.init),
                 rate: task.rate, rateIsFresh: task.rateIsFresh, usage: task.usage, cost: task.cost, jobs: task.jobs.map(Step.init),
                 branches: branches, page: page.map { Page($0, now: now) }, icon: Icon(row), canOpen: identifier.links[id] != nil))
         }
@@ -223,7 +227,7 @@ struct EngineHistoryListing: Encodable {
             Ending(id: identifier(item.id), activity: item.activity.map { identifier($0) }, page: item.page.map(Page.init),
                    provider: item.provider.rawValue, title: hidden ? placeholder : item.title,
                    places: hidden ? [] : item.places.map(EngineHistoryPlace.init), model: item.model, effort: item.effort,
-                   icon: Icon(item), unread: item.unread, runningMS: item.runningMS, usage: item.usage,
+                   speedMode: item.speedMode, icon: Icon(item), unread: item.unread, runningMS: item.runningMS, usage: item.usage,
                    ended: historyMilliseconds(item.ended), canOpen: item.activity.flatMap { identifier.links[$0] } != nil)
         }
     }

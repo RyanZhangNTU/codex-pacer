@@ -18,15 +18,16 @@ internal sealed partial class HistoryStatsPage
     private StackPanel modelTable = null!, projectTable = null!;
     private Button showAll = null!;
     private Border showAllDivider = null!;
-    private HistoryModelChoice? chosen;
+    private readonly record struct ModelKey(string Provider, string Model, HistorySpeed Mode);
+    private ModelKey? chosen;
     private string measure = "speed";
     private bool expanded;
-    private readonly Dictionary<HistoryModelChoice, (Grid Row, Button Pick, Button Open)> modelRows = new();
+    private readonly Dictionary<ModelKey, (Grid Row, Button Pick, Button Open)> modelRows = new();
     private readonly Dictionary<HistoryFolder, (Button Button, Border Divider)> projectRows = new();
     private HistoryBand?[] bands = [];
     private string[] rangeLabels = [];
     private HistoryModelColors? rangeColors;
-    private (HistoryModelChoice Choice, string Measure, string Axis, int? Today, double? Before)? rangeKey;
+    private (ModelKey Choice, string Measure, string Axis, int? Today, double? Before)? rangeKey;
 
     private void BuildModels()
     {
@@ -73,7 +74,9 @@ internal sealed partial class HistoryStatsPage
             var color = colors.Color(m.Provider, m.Model);
             var dot = Mark(color);
             dot.Width = dot.Height = 8;
-            name = Row(7, 1, dot, Text(m.Name, TableFont));
+            var label = Text(m.Name, 12.5);
+            SpeedMark.Append(label, m.SpeedMode, Host.Ui, spoken: true, after: color);
+            name = Row(7, 1, dot, label);
             var bar = new HistoryRangeBar(Format, Labels.Text("speed"), m.Speed, top, color)
             {
                 Width = 96, Focusable = false, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center
@@ -87,7 +90,9 @@ internal sealed partial class HistoryStatsPage
             Cell(m == null ? Labels.Text("ttft") : Format.SecondsCell(m.Ttft?.Median), 60, m == null));
     }
 
-    private static HistoryModelChoice Choice(HistoryModelStat m) => new(m.Provider, m.Model);
+    private IEnumerable<HistoryModelStat> VisibleModels => Overview.Models.Take(10);
+    private static ModelKey Choice(HistoryModelStat m) => new(m.Provider, m.Model, m.SpeedMode);
+    private string SpokenModel(HistoryModelStat m) => m.SpeedMode.Name(Host.Ui) is string mode ? m.Name + " " + mode : m.Name;
     private HistoryBand? Overall(HistoryModelStat m) => measure == "speed" ? m.Speed : m.Ttft;
 
     private void UpdateModels()
@@ -98,7 +103,7 @@ internal sealed partial class HistoryStatsPage
             return;
         }
         models.Visibility = Visibility.Visible;
-        var visibleModels = Overview.Models.Take(8).ToArray();
+        var visibleModels = VisibleModels.ToArray();
         var model = visibleModels.FirstOrDefault(m => Choice(m) == chosen) ??
             visibleModels.FirstOrDefault(m => Overall(m) != null) ?? visibleModels[0];
         double top = HistoryScale.Ticks(visibleModels.Select(m => m.Speed?.High ?? 0).Max())[^1];
@@ -109,6 +114,7 @@ internal sealed partial class HistoryStatsPage
         {
             var key = Choice(m);
             string id = Prefix + "model." + key.Provider + "." + key.Model;
+            if (key.Mode.Bolts() > 0) id += "." + key.Mode.ToString().ToLowerInvariant();
             if (!modelRows.TryGetValue(key, out var row))
             {
                 var pick = Flat(id, () =>
@@ -118,13 +124,13 @@ internal sealed partial class HistoryStatsPage
                     UpdateModels();
                 }, 34);
                 pick.Padding = new(9, 0, 0, 0);
-                var open = Flat(id + ".open", () => OpenTasks(Span, model: m), 34);
+                var open = Flat(id + ".open", () => OpenTasks(Span, model: key), 34);
                 open.Content = Glyph("chevron.right", 11);
                 open.Width = 26;
                 row = (Selection(Row(0, 0, pick, open), 8), pick, open);
                 modelRows[key] = row;
             }
-            string spoken = string.Join(", ", m.Name, Labels.Text("tokens") + " " + Format.TokensCell(m.Usage.Tokens.Total),
+            string spoken = string.Join(", ", SpokenModel(m), Labels.Text("tokens") + " " + Format.TokensCell(m.Usage.Tokens.Total),
                 Labels.Text("value") + " " + Format.Dollars(m.Usage.ApiDollars), Labels.Text("speed") + " " + Format.Rate(m.Speed?.Median),
                 Labels.Text("ttft") + " " + Format.SecondsCell(m.Ttft?.Median));
             if (row.Pick.Tag is not ValueTuple<string, HistoryBand?, double, HistoryModelColors> state ||
@@ -133,9 +139,9 @@ internal sealed partial class HistoryStatsPage
                 row.Pick.Content = ModelCells(m, top);
                 row.Pick.Tag = (spoken, m.Speed, top, colors);
                 AutomationProperties.SetName(row.Pick, spoken);
-                AutomationProperties.SetName(row.Open, Labels.Text("openTasks") + " " + m.Name);
+                AutomationProperties.SetName(row.Open, Labels.Text("openTasks") + " " + SpokenModel(m));
             }
-            Selected(row.Row, row.Pick, m == model, Host.Ui);
+            Selected(row.Row, row.Pick, key == Choice(model), Host.Ui);
             rows.Add(row.Row);
         }
         ArrangeRows(modelTable, rows);
@@ -162,6 +168,7 @@ internal sealed partial class HistoryStatsPage
         string[] labels = hours ? Enumerable.Range(0, 24).Select(i => FormattableString.Invariant($"{i:00}")).ToArray() : axis.Labels;
         var color = colors.Color(model.Provider, model.Model);
         double? reference = !hours && measure == "speed" ? model.Previous?.Median : null;
+        string chartName = SpokenModel(model) + " · " + Labels.Text(measure);
         var key = (Choice(model), measure, shown.Axis, hours ? null : axis.Current, reference);
         if (rangeKey != key || !values.SequenceEqual(bands) || !labels.SequenceEqual(rangeLabels) || rangeColors != colors)
         {
@@ -172,7 +179,7 @@ internal sealed partial class HistoryStatsPage
             rangeColors = colors;
             if (values.Any(b => b != null))
             {
-                var chart = new HistoryRangeChart(Format, model.Name + " · " + Labels.Text(measure), labels, values, color,
+                var chart = new HistoryRangeChart(Format, chartName, labels, values, color,
                     v => v == 0 ? "0" : measure == "ttft" ? Format.Seconds(v) : Format.Rate(v),
                     sample => BandValue(sample.Median) + ", " + Most(sample), reference)
                 {
@@ -209,6 +216,7 @@ internal sealed partial class HistoryStatsPage
             var dot = Mark(color);
             dot.Height = dot.Width = 9;
             var name = Value(model.Name, 13);
+            SpeedMark.Append(name, model.SpeedMode, Host.Ui, after: color);
             name.MaxWidth = 178;
             modelReadout.Child = Row(9, 2, Row(7, 1, dot, name), Value(reading == null ? "—" : BandValue(reading.Median), 20),
                 Note(note), Text(title, 12, true));
@@ -216,7 +224,7 @@ internal sealed partial class HistoryStatsPage
         }
         if (rangePlot.Child is HistoryRangeChart current)
         {
-            AutomationProperties.SetName(current, model.Name + " · " + Labels.Text(measure));
+            AutomationProperties.SetName(current, chartName);
             current.FocusChanged = Update;
             Update(current.FocusedIndex);
         }

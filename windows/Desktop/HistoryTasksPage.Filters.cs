@@ -153,7 +153,11 @@ internal sealed partial class HistoryTasksPage
         if (!Host.HideProjects && Filter.Project is string project)
             yield return ("project", choices.Project(project, Filter.Host), q => q with { Project = null, Host = null });
         if (Filter.Model is string model)
-            yield return ("model", Models().FirstOrDefault(m => m.Id == model).Title ?? model, q => q with { Model = null });
+        {
+            string name = Models().FirstOrDefault(m => m.Id == model).Title ?? model;
+            if (Filter.SpeedMode is { } mode) name += " · " + (mode.Name(Host.Ui) ?? Host.Ui.Text("delegation.detail.standard"));
+            yield return ("model", name, q => q with { Model = null });
+        }
         if (Filter.Result is string result)
             yield return ("result", Labels.Text(result), q => q with { Result = null });
         if (Filter.Slot is int slot)

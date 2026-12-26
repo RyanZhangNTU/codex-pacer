@@ -35,7 +35,7 @@ internal sealed partial class HistoryTaskDetail : HistoryPage
     private HistoryRequestDetail? Selected => page?.Requests.ElementAtOrDefault(index) ?? page?.Requests.FirstOrDefault();
     private HistoryMessage? Zoom => page?.Messages.FirstOrDefault(m => m.Id == message);
     private readonly TextBlock missing;
-    private (string Provider, string Model, HistoryPlace[] Places)? lastPlace;
+    private (string Provider, string Model, HistorySpeed Mode, HistoryPlace[] Places)? lastPlace;
 
     internal HistoryTaskDetail(IHistoryHost host, HistoryPageLink link, HistoryTaskQuery? filter) : base(host, HistorySlot.Task)
     {
@@ -171,10 +171,10 @@ internal sealed partial class HistoryTaskDetail : HistoryPage
             " · " + Labels.Text(Host.Ui.Has("history." + task.Result) ? task.Result : "unknown"));
         var places = Places(Host, task, data.Places, name);
         string model = task.Model == null ? data.ProviderName(task.Provider) : data.ModelName(task.Provider, task.Model);
-        if (lastPlace is { } previous && previous.Provider == task.Provider && previous.Model == model &&
+        if (lastPlace is { } previous && previous.Provider == task.Provider && previous.Model == model && previous.Mode == task.SpeedMode &&
             previous.Places.SequenceEqual(places)) return;
-        lastPlace = (task.Provider, model, places);
-        var end = HistoryTaskTable.Model(model, null, task.Provider, 12.5);
+        lastPlace = (task.Provider, model, task.SpeedMode, places);
+        var end = table.Model(model, null, task.Provider, task.SpeedMode, 12.5);
         end.MaxWidth = 180;
         var head = HistoryTaskTable.Places(places, name);
         head.HorizontalAlignment = HorizontalAlignment.Left;

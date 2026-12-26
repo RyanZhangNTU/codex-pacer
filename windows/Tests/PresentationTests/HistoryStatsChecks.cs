@@ -217,6 +217,7 @@ internal static class HistoryStatsChecks
             page.Leave();
             await Quotas(samples);
             await ModelColors(samples);
+            await SpeedModes(samples);
         }
         await Navigation();
         if (!PresentationInput.SkipForeground("HistoryStatsChecks.RefreshFocus")) await RefreshFocus();
@@ -288,6 +289,47 @@ internal static class HistoryStatsChecks
         host.Layout();
         Check(Amounts(20).SequenceEqual(["12.3%"]) && !AutomationProperties.GetName(tile).Contains(f.Labels.Text("was", "")),
             "single quota without a prior");
+        page.Leave();
+    }
+
+    private static async Task SpeedModes(HistorySamples samples)
+    {
+        var week = samples.Week.Overview;
+        var standard = week.Models[0];
+        var fast = standard with { SpeedMode = HistorySpeed.Fast };
+        var ultra = standard with { SpeedMode = HistorySpeed.Ultrafast };
+        HistoryClient Models(params HistoryModelStat[] rows) => Reply(samples.Week with { Overview = week with { Models = rows } });
+        var host = new HistoryPageSampleHost(samples) { Client = Models(standard, fast, ultra) };
+        var page = new HistoryStatsPage(host);
+        host.Mount(page);
+        await page.Work;
+        const string id = Id + "model.codex.astra";
+        var initial = host.Find<HistoryRangeChart>(Id + "range");
+        var pick = host.Find<Button>(id + ".fast");
+        host.Click(id + ".fast");
+        string name = "Astra " + host.Ui.Text("collab.fast");
+        Check(AutomationProperties.GetItemStatus(pick) == host.Ui.Text("main.panel.selected") &&
+            AutomationProperties.GetItemStatus(host.Find<Button>(id)).Length == 0 &&
+            AutomationProperties.GetName(pick).StartsWith(name, StringComparison.Ordinal) &&
+            AutomationProperties.GetName(host.Find<Button>(id + ".fast.open")).EndsWith(name, StringComparison.Ordinal) &&
+            host.Find<HistoryRangeChart>(Id + "range") != initial, "each mode selects its own chart even for identical samples");
+        host.Click(id + ".fast.open");
+        Check(host.Selection is { Provider: "codex", Model: "astra", SpeedMode: HistorySpeed.Fast }, "open only Fast tasks");
+        host.Click(id + ".ultrafast");
+        Check(AutomationProperties.GetItemStatus(pick).Length == 0 &&
+            HistoryPageSampleHost.Tree(host.Find<Border>(Id + "model.readout")).OfType<SpeedMark>().Single().Width == 14 * 1.52,
+            "Ultrafast has its own selection and readout");
+        host.Click(id + ".open");
+        Check(host.Selection?.SpeedMode == HistorySpeed.Standard, "the unmarked row opens Standard tasks");
+
+        var others = Enumerable.Range(1, 9).Select(i => standard with { Model = "other-" + i }).ToArray();
+        host.Client = Models([.. others, fast, ultra]);
+        page.Refresh();
+        await page.Work;
+        Check(host.Find<Button>(id + ".fast") == pick && !HistoryPageSampleHost.Tree(host.Root)
+            .Any(e => AutomationProperties.GetAutomationId(e) == id + ".ultrafast"), "the table stops after ten rows");
+        host.Click(id + ".fast.open");
+        Check(host.Selection is { Model: "astra", SpeedMode: null }, "a cached row ignores a second mode outside the table");
         page.Leave();
     }
 
@@ -526,10 +568,12 @@ internal static class HistoryStatsChecks
         host.Find<RadioButton>(Id + "period.month").IsChecked = true;
         host.Click(Id + "metric.tokens");
         host.Find<ComboBox>(Id + "grouping").SelectedIndex = 1;
+        host.Click(Id + "model.codex.astra.fast");
         Capture("month");
         host.Find<RadioButton>(Id + "period.year").IsChecked = true;
         host.Click(Id + "metric.value");
         host.Find<ComboBox>(Id + "grouping").SelectedIndex = 3;
+        host.Click(Id + "model.codex.astra.ultrafast");
         Capture("year");
         host.Click(Id + "metric.hit");
         host.Find<RadioButton>(Id + "measure.ttft").IsChecked = true;

@@ -188,13 +188,15 @@ internal sealed partial class HistoryStatsPage : HistoryPage
     private HistoryTaskRange Span => HistoryTaskRange.Span(Overview.Start, Overview.End);
 
     private void OpenTasks(HistoryTaskRange range, int? slot = null, HistoryFolder? folder = null,
-        HistoryModelStat? model = null)
+        ModelKey? model = null)
     {
         if (!IsOpen || data == null) return;
+        bool split = model is { } key && VisibleModels.Any(m =>
+            m.Provider == key.Provider && m.Model == key.Model && m.SpeedMode != key.Mode);
         var selection = new HistoryTaskQuery(range, Provider: model?.Provider ?? shown.Provider,
             Project: Host.HideProjects ? null : folder?.Name ?? shown.Project,
             Host: Host.HideProjects ? null : folder == null ? shown.Host : folder.Host,
-            Model: model?.Model, Slot: slot);
+            Model: model?.Model, Slot: slot, SpeedMode: split ? model?.Mode : null);
         _ = Host.OpenTasks(selection);
     }
 

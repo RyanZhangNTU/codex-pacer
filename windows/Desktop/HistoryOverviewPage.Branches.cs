@@ -101,7 +101,7 @@ internal sealed partial class HistoryOverviewPage
         private readonly Grid details;
         private readonly HistoryDecoration dot;
         private HistoryPageLink? link;
-        private (string?, string?, string)? previous;
+        private (string?, string?, string, HistorySpeed)? previous;
         private string provider = "";
         internal Cells Numbers { get; }
         internal StepView Step { get; }
@@ -146,10 +146,10 @@ internal sealed partial class HistoryOverviewPage
             details.Visibility = line.Step != null || line.Model != null ? Visibility.Visible : Visibility.Collapsed;
             Step.Visibility = line.Step == null ? Visibility.Collapsed : Visibility.Visible;
             if (line.Step != null) Step.Update(page.VisibleStep(line.Step), line.NeedsUser);
-            if (previous != (line.Model, line.Effort, provider))
+            if (previous != (line.Model, line.Effort, provider, line.SpeedMode))
             {
-                previous = (line.Model, line.Effort, provider);
-                model.Child = line.Model == null ? null : HistoryTaskTable.Model(line.Model, line.Effort, provider);
+                previous = (line.Model, line.Effort, provider, line.SpeedMode);
+                model.Child = line.Model == null ? null : page.table.Model(line.Model, line.Effort, provider, line.SpeedMode);
             }
         }
     }

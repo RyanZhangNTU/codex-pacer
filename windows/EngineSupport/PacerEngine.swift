@@ -3486,6 +3486,12 @@ actor EngineRuntime {
             var rows = (demoSubagents ? DemoScenario.subagentTasks(stage: stage, at: date) : DemoScenario.tasks(stage: stage, at: date))
                 + [DemoScenario.claudeTask(stage: stage, at: date), DemoScenario.deepseekTask(stage: stage, at: date)]
                 + (enabled.contains(.workbuddy) ? [DemoScenario.workbuddyTask(stage: stage, at: date)] : [])
+            // Core owns the turn's speed. Supply the same tier metadata as a remote Codex reader.
+            for i in rows.indices where rows[i].provider == .codex {
+                guard let thread = rows[i].threadID, let turn = rows[i].turnID else { continue }
+                let tier = i == 0 ? "ultrafast" : "fast"
+                rows[i].consume(Data(#"{"type":"event_msg","payload":{"thread_id":"\#(thread)","turn_id":"\#(turn)","_service_tier":"\#(tier)"}}"#.utf8))
+            }
             var requests: [PendingAttentionRequest] = []
             if !claudeWebReference {
                 let cloud = DemoScenario.claudeCloud(stage: stage, at: date)

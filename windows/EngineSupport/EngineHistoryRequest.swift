@@ -82,6 +82,7 @@ struct EngineHistoryRequest: Decodable, Sendable {
     let metric: HistoryMetric?
     let grouping: HistoryTokenGrouping?
     let axis: HistorySpeedAxis?
+    let speedMode: HistorySpeed?
     let range: RangeFilter?
     let sort: HistoryTaskSort?
     let slot: Slot?
@@ -109,6 +110,7 @@ struct EngineHistoryRequest: Decodable, Sendable {
         if let since, UInt64(since).map({ String($0) }) != since { return false }
         if let day, let last, last < day || last - day > 732 * 86_400_000 { return false }
         if let days, HistoryRetention(rawValue: days) == nil { return false }
+        if speedMode != nil, method != .historyTasks, method != .historyExport { return false }
         if let slot {
             switch slot {
             case .page: guard method == .historyLeave else { return false }
@@ -153,6 +155,7 @@ struct EngineHistoryRequest: Decodable, Sendable {
         query.sort = sort ?? .newest
         query.provider = provider
         query.model = model
+        query.speedMode = speedMode
         query.result = result
         query.source = source?.selection
         if case .hour(let hour) = slot { query.slot = hour }

@@ -89,6 +89,10 @@ Protocol 1 takes one object under `params.history`, even for an empty request. C
 | `historyClear` | — | Clear all services and drop page state. |
 | `historyLeave` | — | Send a page name in `slot`. Cancels its work and drops its state. Leaving the last page releases Core’s decoded day cache. |
 
+Snapshot tasks, island task rows and delegated runs carry `speedMode`. A subagent line uses `row.speedMode`. Overview cards, branch lines and endings, task rows, agents, request details and Stats model rows use the same integer field. The values are 0 for unspecified, 1 for Standard, 2 for Fast and 3 for Ultrafast. Stats groups replies with no recorded speed under Standard and returns adjacent rows for each model's modes.
+
+`historyTasks` and `historyExport` accept an optional `speedMode` to match the main conversation's latest reply. Omit it to include all modes. An unknown value returns `invalidCommand`.
+
 The list’s `slot` filter is a Monday-based hour of the week (0–167). List and task reads accept `since` and can return only `revision` and `unchanged`. The list watches the preceding 48 hours and the task watches from its start, both through one second after now. Sample revisions before reading so a concurrent write causes another read. A new read cancels just that slot. Title and text requests queue behind the read they complete. A source, home, enabled module or Hide Project Names change invalidates cached results, as do Clear, sleep and quit. Read afresh on wake.
 
 The runtime captures the island’s presentation and links, owns the work tickets and writes whole frames in order. Detached work reads, projects and encodes each value once. The slot generation guards publication. Never log payloads, paths, lookup text or underlying errors. Bad inputs return `invalidCommand`. History errors are `historyUnavailable`, `historyCancelled`, `historyReadFailed`, `historyWriteFailed`, `historyExportFailed` and `historyTooLarge`. Only Formats and Overview work without a recorder.

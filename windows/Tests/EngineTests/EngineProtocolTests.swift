@@ -326,6 +326,7 @@ final class EngineProtocolTests: XCTestCase {
         _ = await runtime.receive(try command("initialize"))
         let visible = try XCTUnwrap(capture.snapshots().last)
         XCTAssertEqual(Set(visible.tasks.map(\.provider)), Set(["codex", "claude", "deepseek"]))
+        XCTAssertEqual(Set(visible.presentation.rows.filter { $0.provider == "codex" }.map(\.speedMode)), [.fast, .ultrafast])
         XCTAssertTrue(visible.sources.allSatisfy { $0.transport == "demo" })
         XCTAssertGreaterThan(visible.runningCount, 0)
         _ = await runtime.receive(try command("configure", ["hideProjects": true]))
@@ -359,10 +360,12 @@ final class EngineProtocolTests: XCTestCase {
         activity.applyRuntime(["method": "turn/started", "threadId": session, "turnId": "t", "at": 990.0])
         activity.context.measure(TaskContextLevel(used: 64, capacity: 100, at: now))
         activity.context.preCompact(turn: "t", at: now)
+        activity.speedMode = .ultrafast
         func check<T: Codable>(_ value: T) throws {
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
             XCTAssertEqual(object["contextLevel"] as? [String: Double], ["usedTokens": 64, "capacityTokens": 100, "fraction": 0.64, "measuredAt": 1000])
             XCTAssertEqual(object["compactingSince"] as? Double, 1000)
+            XCTAssertEqual(object["speedMode"] as? Int, 3)
             object.removeValue(forKey: "contextLevel")
             object.removeValue(forKey: "compactingSince")
             _ = try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: object))

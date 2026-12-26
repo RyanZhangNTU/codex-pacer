@@ -20,6 +20,7 @@ internal static class HistoryChecks
     internal static async Task Run()
     {
         Decode();
+        SpeedMarks();
         var en = new HistorySamples();
         var zh = new HistorySamples("zh-Hans");
         Formats(en.Format, zh.Format);
@@ -90,17 +91,45 @@ internal static class HistoryChecks
         Check(live.LastCommand?.Id == "b" && live.Timeline[0].Trend == 84 && live.Timeline[0].Midpoint == 166, "timeline coding");
         var overview = Read<HistoryOverviewReply>("""
             {"tag":"abc","active":1,"connected":false,"cards":[{"id":"card","provider":"future","title":"Example","state":"running",
-             "step":{"text":"Checking","others":0},"model":"One","places":[],"rateIsFresh":true,"jobs":[],
-             "branches":[{"kind":"codex","name":"Codex","lines":[{"id":"line","title":"Nested","needsUser":false}],"rest":"2 more"}],
+             "step":{"text":"Checking","others":0},"model":"One","speedMode":97,"places":[],"rateIsFresh":true,"jobs":[],
+             "branches":[{"kind":"codex","name":"Codex","lines":[{"id":"line","title":"Nested","speedMode":3,"needsUser":false}],"rest":"2 more"}],
              "icon":{"symbol":"terminal","provider":"future","tone":"provider","progressFraction":0.4},"canOpen":true}],"endings":[]}
             """);
         Check(overview.Cards[0].Branches[0].Rest == "2 more" &&
             HistoryTaskTable.GlyphRow(overview.Cards[0].Icon, "card").ProgressFraction == .4 && overview.Today == null, "overview");
+        Check(task.SpeedMode == HistorySpeed.Unspecified && overview.Cards[0].SpeedMode == HistorySpeed.Unspecified &&
+            overview.Cards[0].Branches[0].Lines[0].SpeedMode == HistorySpeed.Ultrafast,
+            "missing and future speed modes leave the other readings intact");
         var query = new HistoryTaskQuery(new("day", 45), Source: new("machine", "abc"), Slot: 0);
         var listBody = HistoryClient.Parameters(HistoryClient.ListParameters(query, 0)).GetProperty("history");
         Check(listBody.GetProperty("source").GetProperty("host").GetString() == "abc" && listBody.GetProperty("offset").GetInt32() == 0
-            && !listBody.TryGetProperty("since", out _) && !listBody.GetProperty("range").TryGetProperty("end", out _), "list envelope");
+            && !listBody.TryGetProperty("speedMode", out _) && !listBody.TryGetProperty("since", out _) && !listBody.GetProperty("range").TryGetProperty("end", out _), "list envelope");
         Check(!HistoryClient.Parameters(new HistoryStatsQuery()).GetProperty("history").TryGetProperty("anchor", out _), "anchor omitted");
+    }
+
+    private static void SpeedMarks()
+    {
+        var ui = UiText.For(false);
+        foreach (var mode in Enum.GetValues<HistorySpeed>())
+        {
+            var mark = new SpeedMark(mode, 11.5, ui);
+            mark.Measure(new Size(100, 100));
+            int bolts = mode == HistorySpeed.Fast ? 1 : mode == HistorySpeed.Ultrafast ? 2 : 0;
+            if (bolts == 0)
+            {
+                Check(mark.DesiredSize == new Size() && SpeedMark.Advance(mode, 11.5) == 0 && mode.Name(ui) == null,
+                    "unmarked speeds reserve no space");
+                continue;
+            }
+            Check(mark.DesiredSize == new Size(bolts == 1 ? 13 : 13 * 1.52, 13) &&
+                TextBlock.GetBaselineOffset(mark) == 13 - .2 * 11.5 &&
+                AutomationProperties.GetName(mark) == ui.Text(bolts == 1 ? "collab.fast" : "model.ultrafast"), "speed mark size and name");
+            var shape = new SpeedMark(mode, 91, ui).Shape;
+            Check(shape.IsFrozen && ReferenceEquals(shape, new SpeedMark(mode, 91, ui).Shape), "shared frozen speed geometry");
+            var row = Enumerable.Range(1, (int)shape.Bounds.Width - 1).Select(x => shape.FillContains(new Point(x, 50))).ToArray();
+            Check(row.First() && row.Last() && row.Zip(row.Skip(1)).Count(pair => pair.First && !pair.Second) == bolts,
+                "one cutout per bolt across the middle of the box");
+        }
     }
 
     private static void Formats(HistoryFormat f, HistoryFormat zh)

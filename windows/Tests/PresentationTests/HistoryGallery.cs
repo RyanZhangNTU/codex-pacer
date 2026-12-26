@@ -73,7 +73,7 @@ internal static class HistoryGallery
             kit.Chip("Claude Code", "claude", false, () => { }), new Border(), kit.ShadeScale(HistoryActivityGrid.Shades));
         var cells = table.Cells(columns, c => c == HistoryColumn.Speed ? f.Rate(task.Rate.Median) : table.Cell(c, task.Usage));
         var row = Stack(4, Row(10, 0, Text(data.Finished.Title!), table.AgentCount(task.Agents), cells),
-            Row(10, 1, Note(f.Times(task)), HistoryTaskTable.Places(data.Finished.Places, data.Finished.Title!), HistoryTaskTable.Model("Astra", "High", "codex")));
+            Row(10, 1, Note(f.Times(task)), HistoryTaskTable.Places(data.Finished.Places, data.Finished.Title!), table.Model("Astra", "High", "codex", task.SpeedMode)));
         row.Margin = new(16, 9, 16, 9);
         var second = Row(10, 0, Text(data.Running.Title!), table.Cells(columns, c => table.Cell(c, task.Usage), secondary: true));
         second.Margin = new(16, 9, 16, 9);

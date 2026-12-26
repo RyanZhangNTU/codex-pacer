@@ -234,7 +234,12 @@ internal sealed partial class HistoryTaskDetail
             var cell = readings[i];
             cell.Value.Text = values[i];
             AutomationProperties.SetName(cell.Value, cell.Name.Text + " " + values[i]);
-            cell.Hint.Text = i == 4 && r.Context != null ? Format.Tokens(r.Context) : "";
+            cell.Hint.Text = i switch
+            {
+                3 => r.SpeedMode.Name(Host.Ui) ?? "",
+                4 when r.Context != null => Format.Tokens(r.Context),
+                _ => ""
+            };
             Show(cell.Hint, cell.Hint.Text.Length > 0);
         }
         var lane = current.Lanes.FirstOrDefault(l => l.Id == r.NextTool);

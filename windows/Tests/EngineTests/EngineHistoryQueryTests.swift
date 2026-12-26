@@ -155,10 +155,11 @@ final class EngineHistoryQueryTests: XCTestCase {
             var value = HistorySegment(id: segment, session: id, provider: provider, parent: parent, host: remote?.host, project: "PrivateFolder",
                                        model: model, start: at - 60_000, last: at - 500, partial: false,
                                        marks: [.init(at: at - 60_000, state: .running)], transport: remote?.transport ?? .local)
+            let speed: HistorySpeed = provider == .codex ? .ultrafast : finished ? .standard : .fast
             for index in 0..<requests {
                 let name = key.digest("request", segment, String(index))
                 value.requests[name] = .init(id: name, at: at - 40_000 + index, model: model,
-                    tokens: .init(input: 10, read: 0, write: 0, output: 40))
+                    tokens: .init(input: 10, read: 0, write: 0, output: 40), speed: speed)
             }
             if session == thread {
                 let call = key.digest("tool", segment, "call")
@@ -222,7 +223,7 @@ final class EngineHistoryQueryTests: XCTestCase {
         let runtime = try await engine()
         let cases: [Object] = [
             ["range": ["kind": "span", "start": 12, "end": 1]], ["range": ["kind": "day"]], ["sort": "latest"],
-            ["provider": "unknown"], ["result": "pending"], ["slot": 168], ["slot": -1], ["offset": -1],
+            ["provider": "unknown"], ["result": "pending"], ["speedMode": 4], ["slot": 168], ["slot": -1], ["offset": -1],
             ["source": ["kind": "machine"]], ["source": ["kind": "remote"]], ["host": missing + "A"],
             ["text": "one\ntwo"], ["text": String(repeating: "é", count: 513)], ["since": "18446744073709551616"]
         ]
@@ -254,6 +255,23 @@ final class EngineHistoryQueryTests: XCTestCase {
         }
         try await ask(runtime, "historyTask", ["id": id, "day": at, "offset": 0, "reuse": false], error: "historyTooLarge")
         try await ask(runtime, "historyClear")
+    }
+
+    func testTasksFilterTheSameModelBySpeed() async throws {
+        let runtime = try await engine()
+        let ids = try await seed(runtime, delegation: .task)
+        var filter = list
+        filter["model"] = "claude-opus-5-5"
+        let both = try await ask(runtime, "historyTasks", filter)
+        XCTAssertEqual(both["total"] as? Int, 2)
+        for (mode, session) in [(1, ended), (2, thread)] {
+            filter["speedMode"] = mode
+            let reply = try await ask(runtime, "historyTasks", filter)
+            XCTAssertEqual(reply["total"] as? Int, 1)
+            let task = try XCTUnwrap((reply["rows"] as? [Object])?.first?["task"] as? Object)
+            XCTAssertEqual(task["id"] as? String, ids[session])
+            XCTAssertEqual(task["speedMode"] as? Int, mode)
+        }
     }
 
     func testListTitlesRevisionDetailReuseAndLeave() async throws {
@@ -366,6 +384,7 @@ final class EngineHistoryQueryTests: XCTestCase {
         let cards = try XCTUnwrap(overview["cards"] as? [Object])
         let parent = try XCTUnwrap(cards.first { ($0["page"] as? Object)?["id"] as? String == ids[thread] })
         XCTAssertTrue(parent["canOpen"] as? Bool == true)
+        XCTAssertEqual(parent["speedMode"] as? Int, 2)
         XCTAssertTrue((parent["step"] as? Object)?["command"] as? String == "echo PrivateCommand")
         for (session, card) in [(thread, parent["id"] as? String), (runThread, AgentProvider.codex.activityID(sessionID: runThread))] {
             let task = try await ask(runtime, "historyTask", ["id": try XCTUnwrap(ids[session]), "day": now.historyMS - 60_000, "offset": 0, "reuse": false])
@@ -381,11 +400,14 @@ final class EngineHistoryQueryTests: XCTestCase {
         let line = try XCTUnwrap((runs?["lines"] as? [Object])?.first)
         XCTAssertTrue((line["page"] as? Object)?["id"] as? String == ids[runThread])
         XCTAssertEqual((line["icon"] as? Object)?["provider"] as? String, "codex")
+        XCTAssertEqual(line["speedMode"] as? Int, 3)
         XCTAssertEqual((line["usage"] as? Object)?["requests"] as? Int, 1)
         let agents = branches.first { $0["kind"] as? String == "subagents" }
         XCTAssertTrue((agents?["lines"] as? [Object])?.first?["title"] as? String == "IslandAgent")
+        XCTAssertEqual((agents?["lines"] as? [Object])?.first?["speedMode"] as? Int, 2)
         let endings = try XCTUnwrap(overview["endings"] as? [Object])
-        XCTAssertTrue(endings.contains { ($0["page"] as? Object)?["id"] as? String == ids[ended] })
+        let ending = try XCTUnwrap(endings.first { ($0["page"] as? Object)?["id"] as? String == ids[ended] })
+        XCTAssertEqual(ending["speedMode"] as? Int, 1)
         XCTAssertNotNil(overview["today"])
         let tag = try XCTUnwrap(overview["tag"] as? String)
         let previous = try await ask(runtime, "historyOverview", ["tag": tag])
@@ -598,6 +620,9 @@ final class EngineHistoryQueryTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["export.csv"])
         try await ask(runtime, "historyExport", fields.merging(["path": folder.path]) { _, b in b }, error: "historyExportFailed")
         XCTAssertTrue(try Data(contentsOf: url) == expected)
+        try await ask(runtime, "historyExport", fields.merging(["speedMode": 4]) { _, b in b }, error: "invalidCommand")
+        try await ask(runtime, "historyExport", fields.merging(["speedMode": 3]) { _, b in b })
+        XCTAssertNil(try Data(contentsOf: url).range(of: Data("PrivateFolder".utf8)))
     }
 
     func testCancellationIsPerSlotFollowUpsWaitAndWakeReadsAgain() async throws {

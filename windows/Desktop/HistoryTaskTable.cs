@@ -104,9 +104,10 @@ internal sealed class HistoryTaskTable(HistoryFormat format)
         path.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "SettingsSecondary");
         return path;
     }
-    internal static FrameworkElement Model(string name, string? effort, string provider, double size = 11.5)
+    internal FrameworkElement Model(string name, string? effort, string provider, HistorySpeed mode, double size = 11.5, bool spoken = false)
     {
-        var model = new HistoryModelText(name, provider, size);
+        var model = new HistoryModelText("", provider, size);
+        SpeedMark.SetModel(model, name, mode, Labels.Catalog, spoken);
         if (effort == null) return model;
         var detail = new HistoryModelText(effort, provider, size) { Opacity = .62 };
         return Row(4, 0, model, detail);

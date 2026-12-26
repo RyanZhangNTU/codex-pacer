@@ -162,6 +162,7 @@ struct EngineTask: Codable, Equatable {
     let stage: String
     let stageLabel: String
     let model: String?
+    let speedMode: HistorySpeed
     let effort: String?
     let tokensPerSecond: Double?
     let contextLevel: EngineContextLevel?
@@ -188,7 +189,8 @@ struct EngineTask: Codable, Equatable {
         contextLevel = activity.contextLevel.map(EngineContextLevel.init)
         compactingSince = activity.compactingSince(at: now)?.timeIntervalSince1970
         stageLabel = compactingSince != nil ? L10n.text("activity.compacting_context") : [.completed, .interrupted].contains(activity.phase) ? activity.endingLabel : activity.stage.label
-        model = activity.modelName.map { ModelDisplay.name($0, provider: activity.provider) }; effort = activity.reasoningEffort
+        model = activity.modelName.map { ModelDisplay.name($0, provider: activity.provider) }
+        speedMode = activity.speedMode; effort = activity.reasoningEffort
         tokensPerSecond = rate?.value; rateReportedAt = rate?.reportedAt.timeIntervalSince1970
         rateIsFresh = rate?.isFresh == true; rateIsEstimated = activity.displayedRateIsEstimated(at: now)
         firstTokenLatency = activity.firstTokenLatency

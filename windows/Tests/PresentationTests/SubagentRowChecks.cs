@@ -36,14 +36,28 @@ internal static class SubagentRowChecks
             Title: "Run migrations", Model: "Sonnet 5.5", StatusText: "Waiting for approval · Bash", Time: "2m");
         // A Codex subagent, as in the Codex app: its task name as the colored tag, its role as the grey one,
         // what it is doing as the title, and its model with its effort.
-        var running = new EngineSubagentLine(Child("sub-run", "Network tests", "running"), "running", "24.1", true, "", "Network tests, worker, Thinking, 24.1 t/s, 3m",
+        var running = new EngineSubagentLine(Child("sub-run", "Network tests", "running") with { SpeedMode = HistorySpeed.Fast },
+            "running", "24.1", true, "", "Network tests, worker, Thinking, 24.1 t/s, 3m, Sol 6.1 high, Fast mode",
             TypeTag: "Network tests", NameTag: "worker", Title: "Thinking", Model: "Sol 6.1 high", Time: "3m");
         var failed = new EngineSubagentLine(Child("sub-fail", "Search old docs", "completed", failed: true), "failed", null, false, "", "Explore, Search old docs, Failed, 30s",
             TypeTag: "Explore", Title: "Search old docs", Model: "Haiku 5.5", StatusText: "Failed", Time: "30s");
         string[] dots = ["attention", "running", "running", "failed", .. Enumerable.Repeat("completed", 8)];
         var parent = new EngineTaskRow("codex-parent", "codex", "Rename the API", "Waiting for subagents", null, null, null, "running", "sparkle", null,
             "Sol 6.1", "high", 96.4, true, null, "7:00", 0, false, false, false, null, false, RateText: "96.4",
-            SubagentDots: dots, SubagentDotsText: "12 subagents, 2 running", SubagentLines: [approval, running, failed], SubagentsFolded: "9 more done");
+            SubagentDots: dots, SubagentDotsText: "12 subagents, 2 running", SubagentLines: [approval, running, failed], SubagentsFolded: "9 more done",
+            SpeedMode: HistorySpeed.Ultrafast);
+        var probe = parent with { Model = "A long model name", SpeedMode = HistorySpeed.Unspecified };
+        var measure = new TaskRow(probe);
+        double plain = measure.IdealWidth();
+        measure.Update(probe with { SpeedMode = HistorySpeed.Standard }, null);
+        Check(measure.IdealWidth() == plain && !measure.ModelText.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Any(),
+            "Standard leaves no mark or gap");
+        measure.Update(probe with { SpeedMode = HistorySpeed.Fast }, null);
+        Check(Math.Abs(measure.IdealWidth() - plain - 16) < .01, "The width includes one 12-point bolt and its gap");
+        measure.Update(probe with { SpeedMode = HistorySpeed.Ultrafast }, null);
+        Check(Math.Abs(measure.IdealWidth() - plain - 12 * 1.52 - 4) < .01 &&
+            ((TaskRowState)measure.DataContext).AccessibleName.Contains("A long model name, Ultrafast mode, high"),
+            "Changing only the mode updates the width and reads it between model and effort");
         var row = new TaskRow(parent, showsDelegations: true); row.SetAnimations(false);
         var surface = new Border { Child = row, Padding = new Thickness(12), Background = new SolidColorBrush(Color.FromRgb(18, 19, 22)) };
         var window = new Window { Content = surface, Width = 460, Height = TaskRow.RowHeight(parent, null) + 60, ShowActivated = false, ShowInTaskbar = false };
@@ -76,6 +90,9 @@ internal static class SubagentRowChecks
                 && Math.Abs(lines[3].ActualHeight - TaskRow.FoldedHeight) < 0.5, "Subagent lines take the Codex runs' heights");
             Check(Readings(lines[1]) == "24.1 t/s · 3m · Sol 6.1 high" && Readings(lines[0]) == "Waiting for approval · Bash · 2m · Sonnet 5.5"
                 && Readings(lines[2]) == "Failed · 30s · Haiku 5.5", "Speed or state, then time and model, joined by dots");
+            Check(SelfAndDescendants(Content(lines[1]).ShownReadings).OfType<SpeedMark>().Single().Width == 12 &&
+                AutomationProperties.GetName(lines[1]).EndsWith("Sol 6.1 high, Fast mode", StringComparison.Ordinal),
+                "A subagent uses its own mark and the engine's spoken mode");
             Check(Runs(lines[1])[0].Foreground == PacerPalette.Primary && Runs(lines[1])[^1].Foreground == PacerPalette.Provider("codex")
                 && Runs(lines[0])[0].Foreground == PacerPalette.Attention && Runs(lines[2])[0].Foreground == PacerPalette.Danger
                 && Runs(lines[2])[^1].Foreground == PacerPalette.Secondary, "Fresh speed, waiting and failed states and the running model take their colors");
@@ -125,6 +142,8 @@ internal static class SubagentRowChecks
             Check(narrow.Where(line => Content(line).Chosen == 1).All(line => !Readings(line).Contains("Sol") && !Readings(line).Contains("Sonnet") && !Readings(line).Contains("Haiku"))
                 && narrow.Where(line => Content(line).Chosen == 2).All(line => Readings(line) is "24.1 t/s" or "Waiting for approval · Bash" or "Failed"),
                 "The model goes first, then the time; the speed or state stays");
+            Check(narrow.Where(line => Content(line).Chosen > 0).All(line =>
+                !SelfAndDescendants(Content(line).ShownReadings).OfType<SpeedMark>().Any()), "Dropping a child model drops its mark");
             // The task row itself: each line decides on its own width. A long time drops while the model still fits...
             var bare = parent with { SubagentLines = null, SubagentsFolded = null };
             row = await Shown(bare with { TurnTime = "12 hours 34 minutes 56 seconds" }, null);
@@ -149,6 +168,10 @@ internal static class SubagentRowChecks
                 && TaskRow.MiddleTrim("abcdefghij", 30, value => value.Length * 6) == "ab…ij", "Middle truncation keeps as much of both ends as fits");
             Check(row.IdealWidth() >= 22 + 12 + 20 + 8 + 2 * TaskRow.TagWidthLimit - 1 + 2 * TaskLinePanel.TagGap + 220,
                 "Each tag counts in the panel's width on its own, beside a title measured up to 220 points");
+            var standard = tagged with { Row = tagged.Row with { SpeedMode = HistorySpeed.Standard } };
+            double markedWidth = row.IdealWidth();
+            row.Update(parent with { SubagentLines = [standard] }, null);
+            Check(Math.Abs(markedWidth - row.IdealWidth() - 16) < .01, "The subagent width includes its own mark and gap");
             // Only the variants that read differently: no model leaves two, no model or time leaves one.
             row = await Shown(parent with { SubagentLines = [running with { Model = null }, failed with { Model = null, Time = null }] }, null);
             var spare = row.Subagents.Children.OfType<Grid>().Where(line => line.Tag is EngineSubagentLine).ToList();
@@ -163,6 +186,9 @@ internal static class SubagentRowChecks
                 && Math.Abs(Content(endedLine).ShownReadings.ActualWidth - Content(endedLine).ShownReadings.DesiredSize.Width) < 0.5,
                 "An ended Codex subagent keeps its grey tags and whole readings with an empty title");
 
+            row = await Shown(bare, PanelOptions.Default with { RowFields = ["rate", "turnTime"] });
+            Check(row.ModelText.Visibility == Visibility.Collapsed && row.EffortText.Visibility == Visibility.Collapsed,
+                "The model field hides the mark with its text");
             // Without the subagents field: no dots, no lines, no height for them.
             var hidden = PanelOptions.Default with { RowFields = ["rate", "turnTime", "model"] };
             row = await Shown(parent, hidden);

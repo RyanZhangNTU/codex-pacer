@@ -18,7 +18,7 @@ internal sealed record HistoryTaskRange(string Kind, long? Start = null, long? E
 internal sealed record HistoryTaskSource(string Kind, string? Host = null);
 internal sealed record HistoryTaskQuery(HistoryTaskRange Range, string Sort = "newest", string? Provider = null,
     string? Project = null, string? Host = null, string? Model = null, int? Slot = null, HistoryTaskSource? Source = null,
-    string? Result = null, string? Text = null)
+    string? Result = null, string? Text = null, HistorySpeed? SpeedMode = null)
 {
     internal HistoryTaskQuery() : this(new HistoryTaskRange("sevenDays")) { }
 }
@@ -113,7 +113,7 @@ internal sealed class HistoryClient
     internal static object ListParameters(HistoryTaskQuery query, int? offset = null, string? since = null,
         HistorySpan? interval = null, string? path = null) => new
         {
-            query.Range, query.Sort, query.Provider, query.Project, query.Host, query.Model, query.Slot,
+            query.Range, query.Sort, query.Provider, query.Project, query.Host, query.Model, query.SpeedMode, query.Slot,
             query.Source, query.Result, query.Text, offset, since, interval, path
         };
 

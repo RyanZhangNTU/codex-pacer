@@ -165,6 +165,7 @@ internal sealed partial class HistoryTasksPage : HistoryPage
                 ListPage?.ModelsInRange.Contains(new HistoryModelChoice(next.Provider, next.Model)) == true;
             next = next with { Project = null, Host = null, Model = allowed ? next.Model : null };
         }
+        if (next.Model != Filter.Model) next = next with { SpeedMode = null };
         Filter = next;
         UpdateFilters();
         UpdateExport();

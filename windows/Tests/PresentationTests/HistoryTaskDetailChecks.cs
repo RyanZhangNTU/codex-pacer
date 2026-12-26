@@ -112,6 +112,14 @@ internal static class HistoryTaskDetailChecks
         var split = Find<HistorySplitBar>(view, "task.split");
         var next = Find<Button>(view, "task.request.next");
         Check(!Find<Button>(view, "task.request.previous").IsEnabled && next.IsEnabled, "first request");
+        var speed = Find<TextBlock>(view, "task.request.speed");
+        var hint = (TextBlock)((Grid)speed.Parent).Children[1];
+        string ultra = host.Ui.Text("model.ultrafast");
+        Check(hint.Text == ultra && AutomationProperties.GetName(Find<Button>(view, "task.agent.0")).Contains("Astra, " + ultra),
+            "request speed detail and spoken agent mode");
+        detail.SelectRequest(1);
+        Check(hint.Visibility == Visibility.Collapsed && hint.Text == "", "Standard clears the request detail");
+        detail.SelectRequest(0);
         chart.HandleKey(Key.Home);
         chart.HandleKey(Key.Right);
         chart.HandleKey(Key.Right);

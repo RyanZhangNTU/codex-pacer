@@ -85,7 +85,7 @@ internal sealed partial class HistoryTaskDetail
                 _ => table.Cell(c, agent.Usage)
             };
             line.Update(rows.Count == 0, names.Title(agent), status ?? "", names.Tag(agent), agent.Result, [],
-                agent.Model == null ? null : reply!.ModelName(provider, agent.Model), 0, layout, null, NumberFor,
+                agent.Model == null ? null : reply!.ModelName(provider, agent.Model), agent.SpeedMode, 0, layout, null, NumberFor,
                 runs, agent.Main, id == current.Focus, !agent.Main && !runs);
             rows.Add(line.View);
         }

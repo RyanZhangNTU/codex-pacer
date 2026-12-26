@@ -116,7 +116,8 @@ internal static class HistoryTasksChecks
             "historyEstimate" => new HistoryEstimateReply(null),
             _ => new HistoryEmpty()
         })));
-        var tasks = new HistoryTasksPage(host, new(HistoryTaskRange.Span(list.Interval.Start, list.Interval.End)));
+        var tasks = new HistoryTasksPage(host, new(HistoryTaskRange.Span(list.Interval.Start, list.Interval.End),
+            Model: "astra", SpeedMode: HistorySpeed.Standard));
         var root = host.Mount(tasks);
         await tasks.Work;
         Layout(root, 575);
@@ -127,9 +128,10 @@ internal static class HistoryTasksChecks
         Check(services.Visibility == Visibility.Visible && services.Items.Count == 5 &&
             AutomationProperties.GetName(services) == host.Ui.Text("layout.quota_component.service") &&
             (string)services.Items[0] == data.Format.Labels.Text("allServices"), "narrow service menu");
+        Check(Words(root).Contains("Astra · " + host.Ui.Text("delegation.detail.standard")), "Standard speed tag");
         services.SelectedIndex = 4;
         await tasks.Work;
-        Check(tasks.Filter.Provider == "future", "service from the menu");
+        Check(tasks.Filter is { Provider: "future", SpeedMode: HistorySpeed.Standard }, "a compatible service keeps the model and mode");
         Layout(root, 900);
         var chip = Find<Button>(root, "tasks.service.future");
         Check(services.Visibility != Visibility.Visible && ((StackPanel)chip.Parent).Visibility == Visibility.Visible &&
@@ -147,6 +149,9 @@ internal static class HistoryTasksChecks
         Check(groups.Select(g => AutomationProperties.GetName(g)).SequenceEqual(new[] { "source", "project", "model", "result" }
             .Select(key => data.Format.Labels.Text(key))) && groups[0].Items.Count == 5 &&
             groups[2].Items.Count == 3 && groups[3].Items.Count == 7, "all filters, one choice per model");
+        ((MenuItem)groups[2].Items[2]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await tasks.Work;
+        Check(tasks.Filter is { Model: "claude-opus-5-6", SpeedMode: null }, "another model clears the speed filter");
         ((MenuItem)groups[0].Items[2]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         await tasks.Work;
         Check(tasks.Filter.Source?.Kind == "collaboration", "source menu selection");
@@ -199,7 +204,7 @@ internal static class HistoryTasksChecks
         });
         var host = new TaskHistoryFixture(data, client);
         var query = new HistoryTaskQuery(HistoryTaskRange.Day(data.Now), Provider: "codex", Project: "sample-app",
-            Host: "host01", Model: "astra", Slot: 32, Source: new("machine", "host02"), Result: "completed");
+            Host: "host01", Model: "astra", Slot: 32, Source: new("machine", "host02"), Result: "completed", SpeedMode: HistorySpeed.Fast);
         var tasks = new HistoryTasksPage(host, query);
         var root = host.Mount(tasks);
         await tasks.Work;
@@ -212,6 +217,9 @@ internal static class HistoryTasksChecks
             "running row is excluded from day groups");
         Check(AutomationProperties.GetName(Opener(root, 3)).Contains("Found title", StringComparison.Ordinal), "late list title");
         string words = Words(root);
+        string fast = host.Ui.Text("collab.fast");
+        Check(words.Contains("Astra · " + fast) && calls[0].GetProperty("speedMode").GetInt32() == 2 &&
+            AutomationProperties.GetName(Opener(root, 0)).Contains("Astra, " + fast), "model filter, request and spoken speed");
         Check(words.Contains("sample-app · workbench") && words.Contains("WSL · Ubuntu") && words.Contains(data.Format.SlotLabel(32)) &&
             words.Contains(data.Format.Labels.Text("importHint", Idle.BytesText)), "source, duplicate folder, hour and import tags");
         var settings = Find<Button>(root, "tasks.recording");
@@ -244,6 +252,7 @@ internal static class HistoryTasksChecks
         await tasks.Export(@"C:\synthetic\Pacer-History.csv");
         Check(saved.GetProperty("provider").GetString() == "codex" && saved.GetProperty("host").GetString() == "host01" &&
             saved.GetProperty("project").GetString() == "sample-app" && saved.GetProperty("model").GetString() == "astra" &&
+            saved.GetProperty("speedMode").GetInt32() == 2 &&
             saved.GetProperty("slot").GetInt32() == 32 && saved.GetProperty("result").GetString() == "completed" &&
             saved.GetProperty("source").GetProperty("host").GetString() == "host02" &&
             saved.GetProperty("interval").GetProperty("start").GetInt64() == data.List.Interval.Start &&
@@ -258,7 +267,17 @@ internal static class HistoryTasksChecks
         Check(tasks.ListPage?.Offset == 0 && tasks.Filter.Project == query.Project, "sort starts over");
         tasks.Change(tasks.Filter with { Provider = "claude" });
         await tasks.Work;
-        Check(tasks.Filter is { Model: null, Host: null, Project: null, Slot: 32 }, "new provider drops incompatible model and folder");
+        Check(tasks.Filter is { Model: null, SpeedMode: null, Host: null, Project: null, Slot: 32 },
+            "new provider drops incompatible model, mode and folder");
+        tasks.Change(tasks.Filter with { Model = "claude-opus-5-6" });
+        await tasks.Work;
+        tasks.Change(tasks.Filter with { SpeedMode = HistorySpeed.Fast });
+        await tasks.Work;
+        Layout(root);
+        Click(Find<Button>(root, "tasks.remove.model"));
+        await tasks.Work;
+        Check(tasks.Filter is { Model: null, SpeedMode: null } && !calls[^1].TryGetProperty("speedMode", out _),
+            "removing the model tag drops its mode from the query");
         tasks.Change(tasks.Filter with { Result = "failed" });
         await tasks.Work;
         Layout(root);
@@ -443,9 +462,10 @@ internal static class HistoryTasksChecks
             new(new("sevenDays"), Provider: "claude"));
         Render("-sorted", Page(ordered), new(new("sevenDays"), "value"));
         Render("-sorted-page2", Page(ordered, 50), new(new("sevenDays"), "value"));
-        Render("-narrowed", Page(ended.Rows.Where(r => r.Task.Provider == "codex").Take(6)),
+        Render("-narrowed", Page(ended.Rows.Where(r => r.Task.SpeedMode == HistorySpeed.Ultrafast).Take(6)),
             new(HistoryTaskRange.Span(data.List.Interval.Start, data.Now), Provider: "codex", Project: "sample-app",
-                Host: "host01", Model: "astra", Slot: 32, Source: new("machine", "host01"), Result: "completed"));
+                Host: "host01", Model: "astra", Slot: 32, Source: new("machine", "host01"), Result: "completed",
+                SpeedMode: HistorySpeed.Ultrafast));
         Render("-day", Page(ended.Rows[..8]), new(HistoryTaskRange.Day(data.Now)));
         Render("-hidden", data.List, hidden: true);
         Render("-empty", Empty(data));

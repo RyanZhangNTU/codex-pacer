@@ -214,7 +214,7 @@ internal sealed partial class HistoryOverviewPage
         private string? conversation;
         private HistoryPlace[]? previousPlaces;
         private string? previousTitle;
-        private (string, string?, string)? previousModel;
+        private (string, string?, string, HistorySpeed)? previousModel;
         private (string?, int, bool, bool)? previousCommand;
         private bool waiting;
         private readonly HistoryDecoration highlight;
@@ -276,7 +276,7 @@ internal sealed partial class HistoryOverviewPage
         }
 
         private void Common(string id, int index, string provider, string name, HistoryPlace[] location, string modelName,
-            string? effort, HistoryIcon icon, bool unread, HistoryPageLink? destination, string? chatId, bool ending)
+            string? effort, HistorySpeed mode, HistoryIcon icon, bool unread, HistoryPageLink? destination, string? chatId, bool ending)
         {
             string part = (ending ? "ended." : "running.") + index;
             divider.Visibility = index == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -288,10 +288,10 @@ internal sealed partial class HistoryOverviewPage
             open.Visibility = link != null || ending && chatId != null ? Visibility.Visible : Visibility.Collapsed;
             chat.Visibility = chatId != null ? Visibility.Visible : Visibility.Collapsed;
             glyph.Update(icon, id, unread);
-            if (previousModel != (modelName, effort, provider))
+            if (previousModel != (modelName, effort, provider, mode))
             {
-                previousModel = (modelName, effort, provider);
-                model.Child = Table.Model(modelName, effort, provider);
+                previousModel = (modelName, effort, provider, mode);
+                model.Child = page.table.Model(modelName, effort, provider, mode);
             }
             var shown = page.Host.HideProjects ? Array.Empty<HistoryPlace>() : location;
             if (previousTitle != title.Text || previousPlaces == null || !previousPlaces.SequenceEqual(shown))
@@ -304,7 +304,7 @@ internal sealed partial class HistoryOverviewPage
 
         internal void Update(HistoryEnding value, int index)
         {
-            Common(value.Id, index, value.Provider, value.Title, value.Places, value.Model, value.Effort, value.Icon,
+            Common(value.Id, index, value.Provider, value.Title, value.Places, value.Model, value.Effort, value.SpeedMode, value.Icon,
                 value.Unread, value.Page, value.CanOpen ? value.Activity : null, true);
             title.FontWeight = value.Unread ? FontWeights.SemiBold : FontWeights.Normal;
             model.Opacity = value.Unread ? 1 : .7;
@@ -315,7 +315,7 @@ internal sealed partial class HistoryOverviewPage
         internal void Update(HistoryOverviewCard item, int index)
         {
             bool known = item.State != "unconfirmed";
-            Common(item.Id, index, item.Provider, item.Title, item.Places, item.Model, item.Effort, item.Icon, true,
+            Common(item.Id, index, item.Provider, item.Title, item.Places, item.Model, item.Effort, item.SpeedMode, item.Icon, true,
                 item.Page, item.CanOpen && known ? item.Id : null, false);
             if (waiting != (item.State == "waiting"))
             {

@@ -9,6 +9,19 @@ namespace CodexPacer.Windows;
 // Times and durations use milliseconds throughout. Core's HistoryTransport is
 // integer-backed. The separate display names in the envelope use strings.
 internal enum HistoryTransport { Local, Ssh, Wsl }
+
+[JsonConverter(typeof(HistorySpeedConverter))]
+internal enum HistorySpeed { Unspecified = 0, Standard = 1, Fast = 2, Ultrafast = 3 }
+
+internal sealed class HistorySpeedConverter : JsonConverter<HistorySpeed>
+{
+    public override HistorySpeed Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+        reader.TryGetInt32(out int value) && Enum.IsDefined((HistorySpeed)value) ? (HistorySpeed)value : HistorySpeed.Unspecified;
+
+    public override void Write(Utf8JsonWriter writer, HistorySpeed value, JsonSerializerOptions options) =>
+        writer.WriteNumberValue((int)value);
+}
+
 internal sealed record HistoryMachine(string Transport, string Name);
 internal sealed record HistoryFolder(string Name, string? Host = null);
 internal sealed record HistoryModelChoice(string Provider, string Model);
@@ -100,7 +113,7 @@ internal sealed record HistoryActivity(long Start, long?[] Days, int ActiveDays,
 internal sealed record HistoryBand(double Low, double Median, double High, int Samples);
 internal sealed record HistoryModelStat(string Provider, string Model, string Name, HistoryUsage Usage, double? Share,
     HistoryBand? Speed, HistoryBand? Ttft, HistoryBand? Previous, HistoryBand?[] ByDate, HistoryBand?[] ByHour,
-    HistoryBand?[] TtftByDate, HistoryBand?[] TtftByHour);
+    HistoryBand?[] TtftByDate, HistoryBand?[] TtftByHour, HistorySpeed SpeedMode = HistorySpeed.Unspecified);
 internal sealed record HistoryProjectStat(string Project, string? Host, HistoryUsage Usage, HistoryServiceUsage[] Services,
     double[] Tokens, double[] Value, double[] Time);
 internal sealed record HistorySaving(string Provider, double Saved, double? Previous);
@@ -174,7 +187,8 @@ internal sealed record HistoryAllowance
 internal sealed record HistoryQuotaReply(HistoryAllowance[] Allowances, long Now) : HistoryNames;
 
 internal sealed record HistoryTaskRow(long Day, string Id, string Provider, string? Project, string? Host, string? Model,
-    string Origin, HistoryTransport Transport, long Start, long Last, string Result, HistoryUsage Usage, HistoryRate Rate, int Agents = 0);
+    string Origin, HistoryTransport Transport, long Start, long Last, string Result, HistoryUsage Usage, HistoryRate Rate, int Agents = 0,
+    HistorySpeed SpeedMode = HistorySpeed.Unspecified);
 internal sealed record HistoryRow(HistoryTaskRow Task, HistoryPlace[] Places, string? Title = null);
 internal sealed record HistoryTasksReply(string Revision) : HistoryNames
 {
@@ -201,7 +215,8 @@ internal sealed record HistoryLane(string Kind, string Id, long Start, long End,
     long? FirstOutput = null, string? Tool = null, bool? Open = null);
 internal sealed record HistoryRequestDetail(string Id, string Segment, int Number, long At, string? Model, long? Sent,
     long? End, long? TtftMS, long? DurationMS, double? Rate, HistoryTokenBreakdown Tokens, long? Context, long? Capacity,
-    double? ContextPercent, bool Compaction, bool AfterCompaction, long? CompactionAt, string? NextTool, bool Estimated, bool Partial);
+    double? ContextPercent, bool Compaction, bool AfterCompaction, long? CompactionAt, string? NextTool, bool Estimated, bool Partial,
+    HistorySpeed SpeedMode = HistorySpeed.Unspecified);
 internal sealed record HistoryTimelineSample(int Number, string Segment, long Start, long End,
     long Read, long Write, long Input, long Output, double? ContextPercent, long? CompactionAt, double? Rate, double? Trend = null)
 {
@@ -219,7 +234,7 @@ internal sealed record HistoryTimeSplit(long Generation = 0, long FirstOutput = 
 }
 internal sealed record HistoryAgent(string Id, bool Main, string? Model, long Start, long Last, HistorySpan[] Spans,
     long RunningMS, int Requests, int Tools, long Tokens, double? Rate, string Result,
-    double? LatestRate = null, string? Running = null, HistoryUsage? Usage = null)
+    double? LatestRate = null, string? Running = null, HistoryUsage? Usage = null, HistorySpeed SpeedMode = HistorySpeed.Unspecified)
 {
     internal static HistoryAgent[] Order(IEnumerable<HistoryAgent> agents) => agents.OrderBy(a =>
         a.Main ? 0 : a.Result == "running" ? 1 : 2).ThenByDescending(a => a.Result == "running" ? null : a.Usage?.ApiDollars).ToArray();
@@ -263,15 +278,15 @@ internal sealed record HistoryIcon(string Symbol, string? Tone, string? Attentio
 internal sealed record HistoryContextLevel(long UsedTokens, long CapacityTokens, double Fraction, long MeasuredAt);
 internal sealed record HistoryBranchLine(string Id, string Title, HistoryStep? Step = null, string? Model = null,
     string? Effort = null, double? Rate = null, HistoryUsage? Usage = null, long? Since = null,
-    bool NeedsUser = false, HistoryPageLink? Page = null, HistoryIcon? Icon = null);
+    bool NeedsUser = false, HistoryPageLink? Page = null, HistoryIcon? Icon = null, HistorySpeed SpeedMode = HistorySpeed.Unspecified);
 internal sealed record HistoryBranch(string Kind, string Name, HistoryBranchLine[] Lines, string? Rest = null, HistoryUsage? RestUsage = null);
 internal sealed record HistoryOverviewCard(string Id, string Provider, string Title, string State, HistoryStep Step,
     string? LastCommand, long? TurnStart, string Model, string? Effort, HistoryPlace[] Places, double? Rate,
     bool RateIsFresh, HistoryUsage? Usage, string? Cost, HistoryStep[] Jobs, HistoryBranch[] Branches,
-    HistoryPageLink? Page, HistoryIcon Icon, bool CanOpen);
+    HistoryPageLink? Page, HistoryIcon Icon, bool CanOpen, HistorySpeed SpeedMode = HistorySpeed.Unspecified);
 internal sealed record HistoryEnding(string Id, string? Activity, HistoryPageLink? Page, string Provider, string Title,
     HistoryPlace[] Places, string Model, string? Effort, HistoryIcon Icon, bool Unread, long? RunningMS,
-    HistoryUsage? Usage, long Ended, bool CanOpen);
+    HistoryUsage? Usage, long Ended, bool CanOpen, HistorySpeed SpeedMode = HistorySpeed.Unspecified);
 internal sealed record HistoryTodayQuota(string Provider, double Percent, string? Group = null, string? Name = null);
 internal sealed record HistoryToday(HistoryUsage Usage, HistoryTodayQuota[] Quota);
 internal sealed record HistoryOverviewReply(string Tag)

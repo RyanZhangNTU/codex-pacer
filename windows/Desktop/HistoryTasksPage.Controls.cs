@@ -228,7 +228,7 @@ internal sealed class TaskTableLine
     private HistoryColumn[] columns = [];
     private HistoryColumn? sorted;
     private int count;
-    private string? modelName;
+    private (string? Name, HistorySpeed Mode) lastModel;
     private HistoryPlace[] shown = [];
     private string[] numbers = [];
     private string? lastTone;
@@ -263,7 +263,7 @@ internal sealed class TaskTableLine
     }
 
     internal void Update(bool first, string name, string when, string? status, string? tone, HistoryPlace[] visible,
-        string? modelLabel, int agents, HistoryColumn[] layout, HistoryColumn? sort, Func<HistoryColumn, string> number,
+        string? modelLabel, HistorySpeed mode, int agents, HistoryColumn[] layout, HistoryColumn? sort, Func<HistoryColumn, string> number,
         bool active, bool main = false, bool selected = false, bool dim = false)
     {
         TaskParts.Show(divider, !first);
@@ -271,7 +271,7 @@ internal sealed class TaskTableLine
         var time = !isAgent && status != null ? when + " · " : when;
         var weight = main ? FontWeights.SemiBold : FontWeights.Normal;
         if (title.Text == name && note.Text == time && result.Text == (status ?? "") && lastTone == tone &&
-            title.FontWeight == weight && modelName == modelLabel && count == agents && sorted == sort &&
+            title.FontWeight == weight && lastModel == (modelLabel, mode) && count == agents && sorted == sort &&
             selection.Visibility == (selected ? Visibility.Visible : Visibility.Collapsed) && active == running &&
             dot.Opacity == (dim ? .45 : 1) && columns.SequenceEqual(layout) && shown.SequenceEqual(visible) &&
             numbers.SequenceEqual(cellsText)) return;
@@ -304,10 +304,10 @@ internal sealed class TaskTableLine
             shown = visible;
             places.Child = visible.Length == 0 ? null : HistoryTaskTable.Places(visible, name);
         }
-        if (modelName != modelLabel)
+        if (lastModel != (modelLabel, mode))
         {
-            modelName = modelLabel;
-            model.Child = modelLabel == null ? null : HistoryTaskTable.Model(modelLabel, null, provider);
+            lastModel = (modelLabel, mode);
+            model.Child = modelLabel == null ? null : table.Model(modelLabel, null, provider, mode, spoken: true);
             model.MaxWidth = 180;
         }
         if (!columns.SequenceEqual(layout) || sorted != sort)
@@ -324,7 +324,7 @@ internal sealed class TaskTableLine
             AutomationProperties.SetName(cell, table.Name(columns[i]) + " " + cell.Text);
         }
         string? total = badge.Child is Grid g ? AutomationProperties.GetName(g.Children[1]) : null;
-        IEnumerable<string?> words = [name, total, when, status, .. visible.Select(p => p.Name), modelLabel,
+        IEnumerable<string?> words = [name, total, when, status, .. visible.Select(p => p.Name), modelLabel, mode.Name(ui),
             .. columns.Select((c, i) => table.Name(c) + " " + numbers[i])];
         AutomationProperties.SetName(Button, string.Join(", ", words.Where(w => !string.IsNullOrEmpty(w))));
         AutomationProperties.SetHelpText(Button, ui.Text("overview.value.help") + " " + ui.Text("overview.quota_used.help"));

@@ -109,7 +109,7 @@ internal sealed partial class HistoryTasksPage
                 string? result = task.Result is "completed" or "running" ? null :
                     Labels.Text(Host.Ui.Has("history." + task.Result) ? task.Result : "unknown");
                 line.Update(lines.Count == 0, title, when, result, task.Result, Places(Host, task, row.Places, title),
-                    task.Model == null ? null : list.ModelName(task.Provider, task.Model), task.Agents, columns, order,
+                    task.Model == null ? null : list.ModelName(task.Provider, task.Model), task.SpeedMode, task.Agents, columns, order,
                     c => c == HistoryColumn.Speed ? Format.Rate(task.Rate.Median) : table.Cell(c, task.Usage), task.Result == "running");
                 lines.Add(line.View);
             }

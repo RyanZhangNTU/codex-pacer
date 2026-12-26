@@ -101,27 +101,27 @@ internal static class HistoryOverviewChecks
             Step = reply.Cards[0].Step with { Command = "review sample", Since = data.Now - 12000 } };
         var helpers = new HistoryBranch("subagents", data.Format.Labels.Text("subagents"), [
             new("first", zh ? "检查手机上的换行" : "Check line breaks on phones",
-                new(data.Format.Labels.Text("liveTool", "screenshot")), "Sonnet 5.6", "High", 85, app.Usage, data.Now - 240000),
+                new(data.Format.Labels.Text("liveTool", "screenshot")), "Sonnet 5.6", "High", 85, app.Usage, data.Now - 240000, SpeedMode: HistorySpeed.Fast),
             new("second", zh ? "核对颜色对比度" : "Measure color contrast", new(ui.Text("activity.thinking")), "Haiku 5.5", "High", 92,
                 app.Usage, data.Now - 240000),
             new("third", zh ? "整理图片尺寸" : "List image sizes", new(ui.Text("activity.responding")), "Sonnet 5.6", "High", 78,
                 app.Usage, data.Now - 180000)], HistoryLabels.Fill(ui.Text("overview.finished"), 2));
-        var page = app with { Id = "page", Provider = "claude", Icon = app.Icon with { Provider = "claude" }, Model = "Opus 5.6",
+        var page = app with { Id = "page", Provider = "claude", Icon = app.Icon with { Provider = "claude" }, Model = "Opus 5.6", SpeedMode = HistorySpeed.Fast,
             Title = zh ? "落地页首屏改版" : "Redesign the landing page", Jobs = [], Step = new(ui.Text("subagent.waiting_parent")),
             Branches = [helpers], Usage = data.Overview.Today!.Usage };
         var runs = new HistoryBranch("codex", ui.Text("overview.codex"), Enumerable.Range(3, 2).Select(i =>
             new HistoryBranchLine("run-" + i, (zh ? "核对打分公式 " : "Verify the scoring ") + i,
                 new(ui.Text(i == 3 ? "overview.runs_command" : "activity.thinking")), "Astra 6.3", "High", 101, app.Usage, data.Now - i * 60000,
-                Page: new("run-" + i, data.Now - i * 60000, data.Now), Icon: app.Icon)).ToArray(),
+                Page: new("run-" + i, data.Now - i * 60000, data.Now), Icon: app.Icon, SpeedMode: i == 3 ? HistorySpeed.Ultrafast : HistorySpeed.Standard)).ToArray(),
             HistoryLabels.Fill(ui.Text("overview.finished"), 3), app.Usage);
         var remote = page with { Id = "remote", Title = zh ? "跑通评测脚本，再对照两种打分方式的结果" :
             "Get the evaluation script to run and compare two ways to score", Step = new(ui.Text("overview.runs_command")),
             Places = [new("server", "build-server"), new("project", "research-scripts")], Branches = [runs] };
-        var cost = app with { Id = "cost", Provider = "deepseek", Model = "DeepSeek V4", Icon = app.Icon with { Provider = "deepseek" },
+        var cost = app with { Id = "cost", Provider = "deepseek", Model = "DeepSeek V4", SpeedMode = HistorySpeed.Unspecified, Icon = app.Icon with { Provider = "deepseek" },
             Title = zh ? "汇总实验结果" : "Summarize the results", Jobs = [], Usage = app.Usage! with { Cny = .45 }, RateIsFresh = false,
             Step = new(ui.Text("activity.thinking")), LastCommand = "summarize sample" };
         var plain = app with { Id = "plain", Title = zh ? "同步冲突处理" : "Resolve sync conflicts", Page = null, Usage = null,
-            Provider = "new-service", Model = "Orbit", Jobs = [], Cost = "¥0.73", Icon = app.Icon with { Provider = "new-service" } };
+            Provider = "new-service", Model = "Orbit", SpeedMode = HistorySpeed.Unspecified, Jobs = [], Cost = "¥0.73", Icon = app.Icon with { Provider = "new-service" } };
         var lost = plain with { Id = "lost", Title = zh ? "整理依赖版本" : "Tidy up the dependencies",
             State = "unconfirmed", Icon = new("moon", "secondary", null, "codex"), Step = new(data.Format.Labels.Text("unconfirmed")) };
         var end = reply.Endings[0];
@@ -236,6 +236,18 @@ internal static class HistoryOverviewChecks
         Check(Button("running.5.open").Visibility == Visibility.Collapsed && Button("running.6.chat").Visibility == Visibility.Collapsed,
             "missing pages and unconfirmed actions");
         var row = Button("running.1.open");
+        string[] Modes(string part) => Tree(Button(part).Parent).OfType<SpeedMark>().Select(m => AutomationProperties.GetName(m)).ToArray();
+        string fast = host.Ui.Text("collab.fast"), ultra = host.Ui.Text("model.ultrafast");
+        Check(Modes("running.1.open").SequenceEqual([fast]) && Modes("running.3.open").SequenceEqual([fast, ultra])
+            && Modes("running.2.open").SequenceEqual([fast, fast]) && Modes("ended.0.open").SequenceEqual([ultra]),
+            "running, delegated, subagent and ended models carry their own speed");
+        var changed = reply.Cards.ToArray();
+        changed[1] = changed[1] with { SpeedMode = HistorySpeed.Ultrafast };
+        reply = reply with { Cards = changed };
+        page.Refresh(); await page.Work;
+        Layout(900);
+        Check(row == Button("running.1.open") && Modes("running.1.open").SequenceEqual([ultra]),
+            "a change of speed alone redraws the model in place");
         Click(row);
         Check(host.Link == reply.Cards[1].Page && host.Back(), "running page days and Back");
         Click(Button("running.1.chat"));
