@@ -25,7 +25,10 @@ struct AntigravityHistory {
         var call: Call?
     }
     /// The end of a run, with its last step.
-    struct Run: Equatable { let last, reason: Int }
+    struct Run: Equatable {
+        let last, reason: Int
+        var execution: String?
+    }
     struct Records {
         var steps: [Step] = [], runs: [Run] = []
         var isEmpty: Bool { steps.isEmpty && runs.isEmpty }
@@ -34,9 +37,18 @@ struct AntigravityHistory {
     let thread: String, parent, project: String?
     let owner: AntigravityStore.Owner
     private var turn, model: String?
-    /// `first`: the turn's first step.
-    private var started = 0, last = 0, first = 0, context: Int?
-    private var continuation = false, ended = false
+    private var started = 0, last = 0, context: Int?
+    /// A command can settle after its report has started another execution.
+    /// Keep recent turn headers only. Older facts still carry their execution and time.
+    private var previous: [(id: String, started: Int, continuation: Bool, model: String?)] = []
+    /// A quick follow-up can precede the executor's record for the turn before it.
+    private var pendingEnd: HistoryObservation?
+    /// The executor's last step. A step settling late cannot reopen this run.
+    private var finishedThrough = -1
+    /// An ending inferred from the island can still be followed by work.
+    private var inferred: HistoryState?
+    private var ended: Bool { finishedThrough >= 0 || inferred != nil }
+    private var continuation = false
     /// It ended, and work of it goes on in the background.
     private var lingers = false
     private var waiting = Set<Int>(), changes: [Int: Int] = [:]
@@ -53,28 +65,69 @@ struct AntigravityHistory {
     mutating func consume(_ records: Records, background: Bool = false, now: Int = 0) -> [HistoryObservation] {
         var rows: [HistoryObservation] = [], runs = records.runs[...]
         func end(before index: Int) {
-            while let run = runs.first, run.last < index { runs.removeFirst(); finish(run, background: background, &rows) }
+            while let run = runs.first, run.last < index {
+                runs.removeFirst()
+                // The current summary only describes the latest run.
+                finish(run, background: background && index == .max, &rows)
+            }
         }
         for step in records.steps {
             end(before: step.index)
             guard let execution = step.execution else { continue }
-            if execution != turn {
-                // A step of a run before that settled late.
-                guard step.index >= first, let at = step.created ?? step.changes.first?.at else { continue }
-                // Nothing says how the run before ended, and it does not go on.
-                if turn != nil, !ended { rows.append(row(.state(.interrupted), at: last)) }
+            // A rewind can reuse a step number. A late step keeps its old execution.
+            let current = execution == turn, at = step.created ?? step.changes.first?.at
+            if current, inferred != nil {
+                // Resume at the first new evidence after the recorded end. An
+                // open step brings its earlier transitions again on every read.
+                let seen = changes[step.index]
+                let fresh = step.changes.dropFirst(seen ?? 0).drop { $0.at <= last }
+                let times = [seen == nil ? step.created : nil, fresh.first?.at, step.finished, step.completed]
+                if let resumed = times.compactMap({ $0 }).filter({ $0 > last }).min() {
+                    inferred = nil
+                    changes[step.index] = fresh.startIndex
+                    note(.state(.running), at: resumed, &rows)
+                }
+            }
+            let old = current ? nil : previous.last { $0.id == execution }
+            let earlierFact = step.type != 14 && step.type != 101 && (at ?? .max) < started
+            let late = current ? ended : old != nil || earlierFact
+            if late {
+                guard AntigravityProjection.Status(database: step.status, owner: owner)?.settled == true else { continue }
+                // Project only the fact, keeping all changes to the run on a copy.
+                var past = self
+                if !current {
+                    past.turn = execution; past.started = old?.started ?? at ?? 0
+                    past.continuation = old?.continuation ?? false; past.model = old?.model
+                    past.last = 0; past.context = nil
+                }
+                past.settle(step, &rows)
+                if let pendingEnd, pendingEnd.turn == execution { self.pendingEnd?.at = max(pendingEnd.at, past.last) }
+                continue
+            }
+            if !current {
+                guard let at else { continue }
+                if let turn {
+                    if previous.count == 16 { previous.removeFirst() }
+                    previous.append((turn, started, continuation, model))
+                    // Give the executor until the follow-up ends or yields to
+                    // another turn before inferring an interruption.
+                    if let pendingEnd { rows.append(pendingEnd) }
+                    pendingEnd = ended ? nil : row(.state(.interrupted), at: last)
+                }
+                if lingers { rows.append(row(.state(.completed), at: max(last, at))) }
                 // A report from the background or a subagent wakes the agent.
                 continuation = step.type == 101 && parent == nil && step.index > 0
-                turn = execution; first = step.index; started = at; last = at; ended = false; lingers = false
+                turn = execution; finishedThrough = -1; started = at; last = at; inferred = nil; lingers = false
                 waiting.removeAll(); changes.removeAll()
                 rows.append(row(.state(.running), at: at))
             }
             add(step, &rows)
         }
         end(before: .max)
+        if ended, let pendingEnd { rows.append(pendingEnd); self.pendingEnd = nil }
         if lingers, !background, records.isEmpty { lingers = false; rows.append(row(.state(.completed), at: max(last, now))) }
         rows = rows.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }.map(\.element)
-        for row in rows { if case .state = row.fact { stateAt = row.at } }
+        for row in rows where row.turn == turn { if case .state = row.fact { stateAt = row.at } }
         return rows
     }
     /// What a turn that nothing has changed since then was doing at `at`.
@@ -84,7 +137,10 @@ struct AntigravityHistory {
     }
     /// The conversation has nothing new. Its background work can be over, or the
     /// island knows the end of a run whose record has none: its program is gone.
-    mutating func conclude(background: Bool, task: SessionActivity?, now: Int) -> [HistoryObservation] {
+    mutating func conclude(background: Bool, task: SessionActivity?, now: Int, latestStep: Int? = nil) -> [HistoryObservation] {
+        // An SSH summary can already show the report that woke the parent.
+        // Its history frame supplies the exact time the wait ended.
+        if lingers, let latestStep, latestStep > finishedThrough { return [] }
         let rows = consume(.init(), background: background, now: now)
         guard rows.isEmpty, turn != nil, !ended, let task, let at = (task.phaseChangedAt ?? task.lastObserved)?.historyMS, now - at > 5_000 else { return rows }
         let state: HistoryState
@@ -94,27 +150,37 @@ struct AntigravityHistory {
         case .unknown: state = .gap
         default: return rows
         }
-        ended = true; waiting.removeAll()
-        return [row(.state(state), at: state == .gap ? last : max(last, at))]
+        if state != .gap { last = max(last, at) }
+        inferred = state; waiting.removeAll()
+        defer { pendingEnd = nil }
+        return [pendingEnd, row(.state(state), at: last)].compactMap { $0 }
     }
 
     private mutating func finish(_ run: Run, background: Bool, _ rows: inout [HistoryObservation]) {
-        guard turn != nil, !ended else { return }
-        ended = true; waiting.removeAll()
+        guard let turn else { return }
         // `ExecutorTerminationReason`: 1 an error, 2 the user, 3, 6 and 11 a limit,
         // 5 a halted step; the others end a run as its agent meant to.
         let state: HistoryState = switch run.reason {
         case 1: .failed
         case 2, 3, 5, 6, 11: .interrupted
-        default: background ? .waitingForBackground : .completed
+        default: background && (run.execution == nil || run.execution == turn) ? .waitingForBackground : .completed
         }
+        if let execution = run.execution, execution != turn {
+            guard var pendingEnd, pendingEnd.turn == execution else { return }
+            pendingEnd.fact = .state(state)
+            rows.append(pendingEnd); self.pendingEnd = nil
+            return
+        }
+        guard finishedThrough < 0 else { return }
+        finishedThrough = run.last; waiting.removeAll()
         lingers = state == .waitingForBackground
-        rows.append(row(.state(state), at: last))
+        // At the same timestamp the last mark supplies the outcome.
+        if state != inferred { rows.append(row(.state(state), at: last)) }
+        inferred = nil
     }
 
     private mutating func add(_ step: Step, _ rows: inout [HistoryObservation]) {
         let settled = AntigravityProjection.Status(database: step.status, owner: owner)?.settled == true
-        let done = step.completed ?? step.changes.last?.at ?? step.finished
         for change in step.changes.dropFirst(changes[step.index] ?? 0) {
             let runs = change.status == 2 && !(changes[step.index] ?? 0 > 0 && step.changes.prefix(while: { $0 != change }).contains { $0.status == 2 })
             if let tool = step.tool, runs {
@@ -127,7 +193,14 @@ struct AntigravityHistory {
             }
         }
         changes[step.index] = settled ? nil : step.changes.count
-        guard settled else { return }
+        if settled { settle(step, &rows) }
+    }
+
+    /// Late steps still supply these facts, without replaying their transitions.
+    private mutating func settle(_ step: Step, _ rows: inout [HistoryObservation]) {
+        let done = step.completed ?? step.changes.last?.at ?? step.finished
+        // A stopped planner can have a finish time without a usage record.
+        last = max(last, done ?? 0, step.finished ?? 0)
         switch step.type {
         case 15:
             // Like the other services' records, a model is the same one at every effort.
@@ -158,12 +231,6 @@ struct AntigravityHistory {
     }
 
     private mutating func note(_ fact: HistoryObservation.Fact, at: Int, _ rows: inout [HistoryObservation]) {
-        if ended {
-            // The run goes on after all.
-            guard at > last else { return }
-            ended = false; lingers = false
-            if case .state = fact {} else { rows.append(row(.state(.running), at: at)) }
-        }
         last = max(last, at)
         rows.append(row(fact, at: max(at, started)))
     }
@@ -179,6 +246,8 @@ struct AntigravityHistoryCursor {
     fileprivate(set) var step = 0, run = 0
     /// Steps before it that were not settled, with how often a call's record was missing.
     fileprivate(set) var open: [Int: Int] = [:]
+    /// The execution at each change of run, including the last skipped step.
+    fileprivate var executions: [(first: Int, id: String?)] = []
 }
 
 extension AntigravityStore {
@@ -249,9 +318,29 @@ extension AntigravityStore {
             try requireTables(["trajectory_meta", "steps"], db: db)
             guard try query(db, "SELECT cascade_id FROM trajectory_meta LIMIT 2", { Self.uuid(text($0, 0)) }) == [id] else { throw Failure.incompatible }
             var next = try cursor ?? start(db, since: since)
-            // Going back to an earlier message removes what came after it.
-            let count = (try query(db, "SELECT MAX(idx) FROM steps") { sqlite3_column_type($0, 0) == SQLITE_NULL ? -1 : Int(sqlite3_column_int64($0, 0)) }.first ?? -1) + 1
-            if count < next.step { next.step = count; next.open = next.open.filter { $0.key < count } }
+            // A rewind can replace the entire tail between reads. Probe its last
+            // execution, then bisect only if it changed or disappeared.
+            let oldRun = next.run
+            if let cursor, let first = cursor.executions.first {
+                func unchanged(_ index: Int) throws -> Bool {
+                    guard let wire = try historyMetadata(db, index) else { return false }
+                    return try wire.string(12, limit: 128) == cursor.executions.last { $0.first <= index }?.id
+                }
+                if try !unchanged(cursor.step - 1) {
+                    var lo = first.first, hi = cursor.step - 1
+                    while lo < hi {
+                        let mid = (lo + hi) / 2
+                        if try unchanged(mid) { lo = mid + 1 } else { hi = mid }
+                    }
+                    if lo == first.first { next = try start(db, since: since) }
+                    else {
+                        next.step = lo; next.run = 0
+                        next.open = next.open.filter { $0.key < lo }
+                        next.executions.removeAll { $0.first >= lo }
+                    }
+                }
+            }
+            let from = next.step
             var records = AntigravityHistory.Records()
             let again = next.open.keys.sorted().prefix(512).map(String.init).joined(separator: ",")
             let calls = try hasTable("gen_metadata", db: db)
@@ -263,14 +352,18 @@ extension AntigravityStore {
                 guard let blob = AntigravityWireBlob(db: db, table: "steps", column: "metadata", row: item.row, maximumBytes: 64 << 20) else { continue }
                 let wire = try AntigravityWire(blob)
                 var step = try Self.historyStep(wire, index: item.index, type: item.type, status: item.status)
-                let settled = AntigravityProjection.Status(database: item.status, owner: owner)?.settled == true
+                let status = AntigravityProjection.Status(database: item.status, owner: owner)
+                let settled = status?.settled == true
                 var missing = false
                 if item.type == 15, settled, calls {
                     step.call = try historyCall(db, generator: try wire.message(20)?.integer(3) ?? 0, step: item.index)
-                    missing = step.call == nil
+                    missing = step.call == nil && status != .canceled
                 } else if step.tool == "call_mcp_tool",
                           let blob = AntigravityWireBlob(db: db, table: "steps", column: "step_payload", row: item.row, maximumBytes: 64 << 20) {
                     step.tool = try Self.mcpTool(AntigravityWire(blob)) ?? step.tool
+                }
+                if item.index >= next.step, next.executions.isEmpty || next.executions.last?.id != step.execution {
+                    next.executions.append((item.index, step.execution))
                 }
                 next.step = max(next.step, item.index + 1)
                 let tries = next.open[item.index] ?? 0
@@ -283,10 +376,21 @@ extension AntigravityStore {
                 for (index, data) in try query(db, "SELECT idx, data FROM executor_metadata WHERE idx >= \(next.run) AND length(data) <= 65536 ORDER BY idx", { row in
                     (Int(sqlite3_column_int64(row, 0)), Self.blob(row, 1))
                 }) {
-                    guard let data, case let wire = try AntigravityWire(data), let last = try wire.integer(3), let reason = try wire.integer(1), reason > 0 else { break }
+                    guard let data, case let wire = try AntigravityWire(data), let last = try wire.integer(3) else { break }
+                    let execution = try wire.string(9, limit: 128)
+                    // A rewind can leave the executor's row behind even when
+                    // its last step is gone, reused or still open in a new run.
+                    if try wire.field(9) != nil {
+                        guard let execution, try historyMetadata(db, last)?.string(12, limit: 128) == execution else {
+                            // A missing tail can still arrive. A later valid
+                            // ending advances the cursor past this one anyway.
+                            if last < next.step { next.run = index + 1 }
+                            continue
+                        }
+                    }
                     // Its last step comes first.
-                    guard last < next.step, next.open[last] == nil else { break }
-                    records.runs.append(.init(last: last, reason: reason))
+                    guard let reason = try wire.integer(1), reason > 0, last < next.step, next.open[last] == nil else { break }
+                    if index >= oldRun || last >= from { records.runs.append(.init(last: last, reason: reason, execution: execution)) }
                     next.run = index + 1
                 }
             }
@@ -294,6 +398,12 @@ extension AntigravityStore {
         }
         cursor = next
         return records
+    }
+
+    private func historyMetadata(_ db: OpaquePointer, _ index: Int) throws -> AntigravityWire? {
+        guard let row = try query(db, "SELECT rowid FROM steps WHERE idx = \(index)", { sqlite3_column_int64($0, 0) }).first,
+              let blob = AntigravityWireBlob(db: db, table: "steps", column: "metadata", row: row, maximumBytes: 64 << 20) else { return nil }
+        return try AntigravityWire(blob)
     }
 
     /// Before the first run that ended after `since`.
@@ -304,11 +414,14 @@ extension AntigravityStore {
             (Int(sqlite3_column_int64(row, 0)), Self.blob(row, 1))
         }
         for (index, data) in runs {
-            guard let data, let last = try AntigravityWire(data).integer(3),
-                  let row = try query(db, "SELECT rowid FROM steps WHERE idx = \(last)", { sqlite3_column_int64($0, 0) }).first,
-                  let blob = AntigravityWireBlob(db: db, table: "steps", column: "metadata", row: row, maximumBytes: 64 << 20),
-                  case let wire = try AntigravityWire(blob), let end = try wire.timestamp(8) ?? wire.timestamp(7), end.historyMS < since else { continue }
+            guard let data, case let run = try AntigravityWire(data), let last = try run.integer(3),
+                  let wire = try historyMetadata(db, last), let end = try wire.timestamp(8) ?? wire.timestamp(7), end.historyMS < since else { continue }
+            let execution = try wire.string(12, limit: 128)
+            if try run.field(9) != nil {
+                guard let execution, try run.string(9, limit: 128) == execution else { continue }
+            }
             cursor.step = last + 1; cursor.run = index + 1
+            cursor.executions.append((last, execution))
             break
         }
         return cursor

@@ -90,6 +90,27 @@ final class HistoryRecoveryTests: XCTestCase {
         XCTAssertEqual(restarted, ids)
     }
 
+    func testAntigravityCommandEndsAfterALongDisconnect() async throws {
+        let (recorder, factory) = open([.antigravity])
+        let first = factory.connect(target(), id: UUID()), before = try await first.ticket(.antigravity)
+        let thread = UUID().uuidString.lowercased()
+        func tool(_ id: String, end: Double? = nil) -> HistoryObservation {
+            row(end ?? 5, .tool(.init(id: id, name: "run_command", start: at(5), end: end.map(at))), thread: thread)
+        }
+        before.submit(.init(rows: [tool("known")]))
+        advance(10)
+        first.close(last: date(10))
+        advance(600)
+        let after = try await factory.connect(target(), id: UUID()).ticket(.antigravity)
+        after.recovered(complete: true)
+        advance(20)
+        after.submit(.init(rows: [tool("known", end: 620), tool("unknown", end: 625)]))
+        let recorded = await segments(recorder)
+        let tools = try XCTUnwrap(recorded.first).tools.values.sorted { ($0.end ?? 0) < ($1.end ?? 0) }
+        XCTAssertEqual(tools.map(\.end), [at(620), at(625)])
+        XCTAssertEqual(tools.map(\.start), [at(5), nil])
+    }
+
     func testSecondReadFillsTheGapCountsEachReplyOnceAndRestoresTheQuotaReading() async throws {
         let (recorder, factory) = open()
         let mac = recorder.bind(.claude, home: URL(fileURLWithPath: "/fixture"))

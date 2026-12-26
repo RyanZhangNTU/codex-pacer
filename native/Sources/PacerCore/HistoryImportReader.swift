@@ -6,6 +6,7 @@ struct HistoryImportReadError: Error {}
 /// and metadata on both sides of large strings, including trailing usage fields.
 /// The regular parser still validates each projected document.
 struct HistoryImportLine {
+    var workBuddy = false
     private var data = Data()
     private var inString = false, escaped = false, oversized = false
     private var start = 0
@@ -33,7 +34,12 @@ struct HistoryImportLine {
             if end == bytes.count { break }
             if escaped { escaped = false }
             else {
-                if inString, data.count - start > 4096 { data.removeSubrange(start...) }
+                if inString, data.count - start > 4096 {
+                    data.removeSubrange(start...)
+                    // WorkBuddy checks for nonempty output. An escaped newline
+                    // preserves presence but cannot name a project, model or ID.
+                    if workBuddy { data.append(contentsOf: #"\n"#.utf8) }
+                }
                 inString.toggle()
                 if inString { start = data.count + 1 }
             }
@@ -149,6 +155,7 @@ struct HistoryImportReader {
         // Positions in the text, which are those in the file unless it is compressed.
         var boundary = file.checkpoint.text ?? offset, saved = boundary, position = offset
         var line = HistoryImportLine(), compressed = Data()
+        line.workBuddy = file.provider == .workbuddy || file.provider == .workbuddyAI
         func lines(_ raw: UnsafeRawBufferPointer, last: Bool) throws {
             defer { position += UInt64(raw.count) }
             // What an earlier run has read of a compressed file only passes by.

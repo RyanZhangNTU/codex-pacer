@@ -235,6 +235,9 @@ final class HistoryPageTests: XCTestCase {
         // Numbers under each other keep their decimals.
         XCTAssertEqual([640, 64_000, 3_000_000, 1_200_000_000].map { HistoryFormat.tokensCell($0) }, ["640", "64.0K", "3.0M", "1.20B"])
         XCTAssertEqual([nil, 0, 0.01, 64, 99.34].map { HistoryFormat.percentCell($0) }, ["—", "0.0%", "<0.1%", "64.0%", "99.3%"])
+        XCTAssertEqual([nil, 0, 0.01, 0.4, 0.5, 95.6].map { HistoryFormat.wholePercent($0) },
+                       ["—", HistoryFormat.percent(0), "<" + HistoryFormat.percent(1), "<" + HistoryFormat.percent(1),
+                        HistoryFormat.percent(1), HistoryFormat.percent(96)])
         XCTAssertEqual([900, 3990].map { HistoryFormat.secondsCell($0) }, ["0.9", "4.0"].map { historyLabel("sec", $0) })
     }
 

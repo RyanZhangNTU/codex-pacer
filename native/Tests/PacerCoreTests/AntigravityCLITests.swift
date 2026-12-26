@@ -130,7 +130,8 @@ private final class CLIFixture {
     /// Writes an agy conversation and its row in agy's summaries, plus an index row
     /// for it in the App's summaries when that folder exists, as each program keeps.
     func write(_ steps: [CLIStep], id: String = cliRoot, parent: String? = nil, state: String = "RUNNING", at: Int,
-               role: String? = nil, model: String = "Gemini Test", folder: String? = nil, runs: [(last: Int, reason: Int)] = []) throws {
+               role: String? = nil, model: String = "Gemini Test", folder: String? = nil, runs: [(last: Int, reason: Int)] = [],
+               executions: [String] = []) throws {
         let db = cli.appendingPathComponent("conversations/\(id).db")
         try sql("""
             PRAGMA journal_mode=WAL;
@@ -145,7 +146,9 @@ private final class CLIFixture {
             INSERT INTO trajectory_meta VALUES('\(trajectoryID(id))','\(id)',4,17);
             """, at: db)
         for (index, run) in runs.enumerated() {
-            try sql("INSERT INTO executor_metadata VALUES(\(index),\(hex(PB().int(1, run.reason).int(3, run.last).data)))", at: db)
+            var data = PB().int(1, run.reason).int(3, run.last)
+            if executions.indices.contains(index) { data = data.string(9, executions[index]) }
+            try sql("INSERT INTO executor_metadata VALUES(\(index),\(hex(data.data)))", at: db)
         }
         var generator = 0
         for (index, step) in steps.enumerated() {
@@ -488,6 +491,55 @@ final class AntigravityRemoteTests: XCTestCase {
     "calls":[{"indices":[1],"execution":"execution-1","model":"gemini-test-high","display":"Gemini Test","tokens":120,"duration":3.0,"used":20001,"capacity":512000}],
     "child":null,"conflictingFamily":false}}}]}
     """#.replacingOccurrences(of: "\n", with: "")
+
+    func testHostHistoryWaitsForTheSameSubagentAsTheIsland() async throws {
+        let f = try CLIFixture(), launcher = ScriptedLauncher(), updates = CLIUpdates(), clock = MovableClock()
+        let m = try f.monitor(cliHome: false, remote: remote(launcher), now: { clock.now })
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock.now })
+        await m.record(in: nil, remote: RemoteHistoryFactory(recorder: recorder, providers: [.antigravity]))
+        await m.start(home: f.app, policy: .collapsed) { await updates.receive($0) }
+        await m.updateRemoteTargets([gpu])
+        let host = try XCTUnwrap(launcher.children.first), root = String(repeating: "ab", count: 32)
+        await host.send(#"{"kind":"historyHello","version":1,"root":"\#(root)","at":1800000000000}"#)
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(host.written.last)) as? [String: [String: Int]])
+        let id = try XCTUnwrap(request["history"]?["id"])
+        let parent = """
+        {"id":"\(cliRoot)","count":2,"updated":1800000005,"status":"CASCADE_RUN_STATUS_IDLE","depth":0,"background":false,
+        "inputTime":1800000001,"inputIndex":0,"record":{"trajectory":{"id":"\(trajectoryID(cliRoot))","anchor":[0,14,3],
+        "first":1,"tail":[[0,14,3],[1,15,3]],"open":[]}}}
+        """.replacingOccurrences(of: "\n", with: "")
+        func frame(_ child: Bool) -> String {
+            let row = #"{"id":"\#(cliChild)","count":1,"updated":1800000008,"status":"CASCADE_RUN_STATUS_RUNNING","depth":1,"parent":"\#(cliRoot)","inputIndex":0,"record":{"trajectory":{"id":"\#(trajectoryID(cliChild))","tail":[[0,15,8]],"open":[[0,15,8]]},"live":true}}"#
+            return #"{"kind":"root","owner":"cli","status":"ready","rows":["# + parent + (child ? "," + row : "") + "]}"
+        }
+        clock.advance(10)
+        let history = #"{"kind":"history","request":\#(id),"owner":"cli","id":"\#(cliRoot)","background":false,"steps":[[0,14,3,"one",1800000001000,null,1800000001000,[],null,null],[1,15,3,"one",1800000002000,1800000005000,null,[],null,["gemini",1,0,0,2,0,3,100,1,2]]],"runs":[[1,4]]}"#
+        await host.send(frame(true) + "\n" + history)
+        await m.refresh()
+        let shown = await updates.last
+        XCTAssertNotNil(shown.activities.first { $0.threadID == "cli-" + cliRoot }?.currentBackgroundWait)
+        let before = await recorder.records(in: .init(start: cliEpoch, duration: 60))
+        XCTAssertEqual(HistoryDay.joinedSegments(before).first?.marks.map(\.state), [.running, .waitingForBackground])
+        clock.advance(10)
+        await host.send(frame(false))
+        let after = await recorder.records(in: .init(start: cliEpoch, duration: 60))
+        XCTAssertEqual(HistoryDay.joinedSegments(after).first?.marks.map(\.at), [1, 5, 20].map { cliEpoch.historyMS + $0 * 1000 })
+
+        // The next report and reply can both finish before their history frame arrives.
+        clock.advance(10)
+        await host.send(frame(true))
+        await host.send(history.replacingOccurrences(of: "one", with: "two")
+            .replacingOccurrences(of: "180000000", with: "180000002"))
+        clock.advance(10)
+        await host.send(frame(false).replacingOccurrences(of: #""count":2"#, with: #""count":4"#)
+            .replacingOccurrences(of: "[1,15,3]", with: "[1,15,3],[2,101,3],[3,15,3]"))
+        await host.send(#"{"kind":"history","request":\#(id),"owner":"cli","id":"\#(cliRoot)","background":false,"steps":[[2,101,3,"wake",1800000032000,null,1800000032000,[],null,null],[3,15,3,"wake",1800000033000,1800000035000,null,[],null,null]],"runs":[[3,4]]}"#)
+        let final = await recorder.records(in: .init(start: cliEpoch, duration: 60))
+        let turns = HistoryDay.joinedSegments(final).sorted { $0.start < $1.start }
+        XCTAssertEqual(turns.count, 3)
+        XCTAssertEqual(turns.dropFirst().first?.marks.map(\.at), [21, 25, 32].map { cliEpoch.historyMS + $0 * 1000 })
+        await m.stop()
+    }
 
     func testHostTasksCarryTheirHostUntilItsHelperGoes() async throws {
         let f = try CLIFixture(), launcher = ScriptedLauncher(), updates = CLIUpdates()
@@ -923,8 +975,9 @@ final class AntigravityHistoryTests: XCTestCase {
         XCTAssertTrue(history.isOpen)
         let second = history.consume(.init(steps: [step(2, 101, 50, run: "two", done: 50), step(3, 15, 51, run: "two", done: 53, tokens: 5)],
                                            runs: [.init(last: 3, reason: 4)]))
-        XCTAssertEqual(states(second), ["running 50", "completed 53"])
-        XCTAssertTrue(second.allSatisfy(\.continuation)); XCTAssertEqual(Set(second.map(\.turn)), ["two"])
+        XCTAssertEqual(states(second), ["completed 50", "running 50", "completed 53"])
+        XCTAssertEqual(second.first?.turn, "one")
+        XCTAssertTrue(second.dropFirst().allSatisfy(\.continuation)); XCTAssertEqual(Set(second.dropFirst().map(\.turn)), ["two"])
         // A subagent begins with its task from the parent: that is no report.
         var child = translator(parent: cliChild)
         XCTAssertFalse(child.consume(.init(steps: [step(0, 101, 0, done: 0)])).contains(where: \.continuation))
@@ -933,6 +986,116 @@ final class AntigravityHistoryTests: XCTestCase {
         _ = quiet.consume(.init(steps: [step(0, 14, 0, done: 0), step(1, 15, 1, done: 2, tokens: 5)], runs: [.init(last: 1, reason: 4)]), background: true)
         XCTAssertEqual(states(quiet.conclude(background: true, task: nil, now: at(60))), [])
         XCTAssertEqual(states(quiet.conclude(background: false, task: nil, now: at(90))), ["completed 90"])
+
+        var baseline = translator()
+        let two = baseline.consume(.init(steps: [step(0, 14, 0), step(1, 15, 1, done: 2, tokens: 5),
+            step(2, 14, 100, run: "two"), step(3, 15, 101, run: "two", done: 103, tokens: 5)],
+            runs: [.init(last: 1, reason: 4), .init(last: 3, reason: 4)]), background: true)
+        XCTAssertEqual(states(two), ["running 0", "completed 2", "running 100", "waitingForBackground 103"])
+
+        // The follow-up was visible before the previous execution's ending.
+        var quick = translator()
+        var rows = quick.consume(.init(steps: [step(0, 14, 1), step(1, 15, 2, done: 4, tokens: 5)]))
+        rows += quick.consume(.init(steps: [step(2, 14, 5, run: "two")]))
+        let ending = quick.consume(.init(runs: [.init(last: 1, reason: 4, execution: "one")]))
+        XCTAssertEqual(ending.map(\.turn), ["one"])
+        XCTAssertEqual(states(ending), ["completed 4"])
+        XCTAssertTrue(quick.isOpen)
+        XCTAssertNil(quick.standing(at: at(5)))
+        XCTAssertTrue(quick.consume(.init(runs: [.init(last: 1, reason: 1, execution: "one")])).isEmpty)
+        rows += ending
+        rows += quick.consume(.init(steps: [step(3, 15, 6, run: "two", done: 9, tokens: 10)],
+                                    runs: [.init(last: 3, reason: 2, execution: "two")]))
+        XCTAssertEqual(states(rows.filter { $0.turn == "one" }), ["running 1", "completed 4"])
+        XCTAssertEqual(states(rows.filter { $0.turn == "two" }), ["running 5", "interrupted 9"])
+
+        var overlap = translator()
+        _ = overlap.consume(.init(steps: [step(0, 14, 1), step(1, 15, 2, status: 8), step(2, 14, 5, run: "two")]))
+        let delayed = overlap.consume(.init(steps: [step(1, 15, 2, done: 4, tokens: 5)],
+                                           runs: [.init(last: 1, reason: 4, execution: "one")]))
+        XCTAssertEqual(delayed.map(\.turn), ["one", "one"])
+        XCTAssertEqual(states(delayed), ["completed 4"])
+        XCTAssertTrue(overlap.isOpen)
+        XCTAssertEqual(overlap.standing(at: at(6))?.turn, "two")
+    }
+
+    func testAStoppedReplyWithoutUsageStillHasAnEnd() throws {
+        var history = translator()
+        let stopped = history.consume(.init(steps: [step(0, 14, 1), step(1, 15, 2, status: 6, done: 15)],
+                                            runs: [.init(last: 1, reason: 2)]))
+        XCTAssertEqual(states(stopped), ["running 1", "interrupted 15"])
+        XCTAssertEqual(stopped.count, 2)
+        let late = history.consume(.init(steps: [step(1, 15, 2, status: 6, done: 20, changes: [(9, 16), (2, 17)], tokens: 4)]))
+        XCTAssertEqual(late.map(\.turn), ["one"])
+        XCTAssertEqual(states(late), [])
+        guard case .request(let reply) = late.first?.fact else { return XCTFail("Missing late usage") }
+        XCTAssertEqual(reply.tokens.output, 4)
+        XCTAssertEqual(reply.at, at(20))
+        XCTAssertFalse(history.isOpen)
+        let next = history.consume(.init(steps: [step(2, 14, 30, run: "two")]))
+        XCTAssertEqual(states(next), ["running 30"])
+        XCTAssertTrue(history.consume(.init(steps: [step(1, 15, 2, done: 35)])).isEmpty)
+
+        let f = try CLIFixture(), store = AntigravityStore(home: f.cli, files: f.files, owner: .cli)
+        var cancelled = CLIStep.planner(2, status: 6)
+        cancelled.changes = [(8, 2), (6, 15)]
+        try f.write([.input(1), cancelled], state: "IDLE", at: 15, runs: [(1, 2)])
+        var cursor: AntigravityHistoryCursor?, live = translator()
+        let records = try store.history(cliRoot, from: &cursor, since: at(0))
+        XCTAssertEqual(states(live.consume(records)), ["running 1", "interrupted 15"])
+    }
+
+    func testBindingInAnOpenRunAndWhileASubagentWorks() async throws {
+        let f = try CLIFixture(), clock = MovableClock(), updates = CLIUpdates()
+        let m = try f.monitor(now: { clock.now })
+        try f.write([.input(1), .planner(2)], state: "IDLE", at: 5, runs: [(1, 4)])
+        try f.write([CLIStep(101, 3, 4), .planner(5, status: 8)], id: cliChild, parent: cliRoot, at: 6)
+        try f.write([.input(1), CLIStep(132, 9, 4, tool: "run_command")], id: appTask, at: 5)
+        clock.advance(10)
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock.now })
+        let source = recorder.bind(.antigravity, home: f.app)
+        await m.record(in: source, remote: nil)
+        await m.start(home: f.app, policy: .collapsed) { await updates.receive($0) }
+        await m.refresh()
+        let shown = await updates.last
+        XCTAssertNotNil(shown.activities.first { $0.threadID == "cli-" + cliRoot }?.currentBackgroundWait)
+        let baseline = await recorder.records(in: .init(start: cliEpoch, duration: 60))
+        let segments = HistoryDay.joinedSegments(baseline)
+        XCTAssertEqual(segments.count, 3)
+        XCTAssertTrue(segments.allSatisfy { $0.partial && $0.marks.map(\.at) == [source.since] })
+        XCTAssertEqual(Set(segments.flatMap(\.marks).map(\.state)), [.waitingForBackground, .running, .waitingForUser])
+        clock.advance(10)
+        try f.write([CLIStep(101, 3, 4), .planner(5)], id: cliChild, parent: cliRoot, state: "IDLE", at: 19, runs: [(1, 4)])
+        await m.refresh()
+        await m.stop()
+        let days = await recorder.records(in: .init(start: cliEpoch, duration: 60))
+        let parent = HistoryDay.joinedSegments(days).first { $0.marks.first?.state == .waitingForBackground }
+        XCTAssertEqual(parent?.marks.map(\.state), [.waitingForBackground, .completed])
+        XCTAssertEqual(parent?.marks.last?.at, at(20))
+    }
+
+    func testAParentWaitsForItsSubagentUntilTheReport() async throws {
+        let f = try CLIFixture(), clock = MovableClock(), m = try f.monitor(now: { clock.now })
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock.now })
+        await m.record(in: recorder.bind(.antigravity, home: f.app), remote: nil)
+        clock.advance(10)
+        try f.write([.input(1), .planner(2)], state: "IDLE", at: 5, runs: [(1, 4)])
+        try f.write([CLIStep(101, 3, 4), .planner(5, status: 8)], id: cliChild, parent: cliRoot, at: 6)
+        await m.start(home: f.app, policy: .collapsed) { _ in }
+        await m.refresh()
+        let initial = await recorder.records(in: .init(start: cliEpoch, duration: 60))
+        XCTAssertEqual(HistoryDay.joinedSegments(initial).first { $0.parent == nil }?.marks.map(\.state), [.running, .waitingForBackground])
+        clock.advance(20)
+        var report = CLIStep(101, 3, 20), reply = CLIStep.planner(21)
+        report.execution = "wake"; reply.execution = "wake"
+        try f.write([CLIStep(101, 3, 4), .planner(5)], id: cliChild, parent: cliRoot, state: "IDLE", at: 19, runs: [(1, 4)])
+        try f.write([.input(1), .planner(2), report, reply], state: "IDLE", at: 24, runs: [(1, 4), (3, 4)])
+        await m.refresh()
+        await m.stop()
+        let days = await recorder.records(in: .init(start: cliEpoch, duration: 60))
+        let parents = HistoryDay.joinedSegments(days).filter { $0.parent == nil }.sorted { $0.start < $1.start }
+        XCTAssertEqual(parents.map { $0.marks.map(\.state) }, [[.running, .waitingForBackground, .completed], [.running, .completed]])
+        XCTAssertEqual(parents.first?.marks.last?.at, at(20))
     }
 
     /// The live reader sees each step again until it is settled.
@@ -960,13 +1123,43 @@ final class AntigravityHistoryTests: XCTestCase {
         }
         XCTAssertEqual(facts(rows), facts(expected))
         XCTAssertNil(live.standing(at: at(60)))
+
+        // Field 7 is when the command went into the background. Field 8
+        // arrives after the planner's end, together with the report or separately.
+        var command = step(1, 132, 5.7, status: 2, changes: [(1, 5.7), (2, 5.7)], tool: "run_command")
+        command.finished = at(5.7)
+        var settled = step(1, 132, 5.7, done: 26.7, changes: [(1, 5.7), (2, 5.7), (3, 26.7)], tool: "run_command")
+        settled.finished = command.finished
+        let report = step(3, 101, 26.7, run: "two")
+        for reads in [[[settled, report]], [[settled], [report]], [[report], [settled]]] {
+            var history = translator()
+            var observations = history.consume(.init(steps: [step(0, 14, 1), command, step(2, 15, 6, done: 20, tokens: 5)],
+                runs: [.init(last: 2, reason: 4, execution: "one")]), background: true)
+            for steps in reads { observations += history.consume(.init(steps: steps)) }
+            let old = observations.filter { $0.turn == "one" }, wake = observations.filter { $0.turn == "two" }
+            let tools = old.compactMap { row -> HistoryTool? in if case .tool(let tool) = row.fact { return tool }; return nil }
+            XCTAssertEqual(tools.map(\.start), [at(5.7), at(5.7)])
+            XCTAssertEqual(tools.map(\.end), [nil, at(26.7)])
+            XCTAssertEqual(tools.map(\.id), ["1", "1"])
+            XCTAssertEqual(states(old), ["running 1", "waitingForBackground 20", "completed 26"])
+            XCTAssertEqual(old.first(where: \.ends)?.at, at(26.7))
+            XCTAssertEqual(states(wake), ["running 26"])
+            XCTAssertEqual(wake.map(\.at), [at(26.7)])
+            XCTAssertTrue(history.isOpen)
+        }
     }
 
-    func testARunWithoutAnEndEndsWithItsProgram() {
-        func open() -> AntigravityHistory {
-            var history = translator()
-            _ = history.consume(.init(steps: [step(0, 14, 0, done: 0), step(1, 15, 1, done: 4, tokens: 60)]))
-            return history
+    func testARunWithoutAnEndEndsWithItsProgram() throws {
+        var initial = translator()
+        let opening = initial.consume(.init(steps: [step(0, 14, 0, done: 0), step(1, 15, 1, done: 4, tokens: 60)]))
+        func stored(_ rows: [HistoryObservation]) throws -> HistorySegment {
+            let key = HistoryKey(secret: Data(repeating: 7, count: 32)), base = HistoryStore.day(at(0))
+            let id = key.digest("segment", "one")
+            var s = HistorySegment(id: id, session: key.digest("session", cliRoot), provider: .antigravity,
+                                   start: at(0), last: at(0), partial: false)
+            for row in opening + rows { s.apply(row, key: key, floor: at(0), scope: nil) }
+            let data = try HistoryShard.encode(.init(segments: [id: s]), base: base)
+            return try XCTUnwrap(HistoryDay.joinedSegments([try HistoryShard.decode(data, base: base)]).first)
         }
         func task(_ state: SessionActivity.ObservedTurnState, lost: Bool = false) -> SessionActivity {
             let began = cliEpoch, seen = cliEpoch.addingTimeInterval(20)
@@ -977,13 +1170,67 @@ final class AntigravityHistoryTests: XCTestCase {
         }
         for (task, end) in [(task(.finished), "completed 20"), (task(.interrupted(failed: false)), "interrupted 20"),
                             (task(.interrupted(failed: true)), "failed 20"), (task(.working(.thinking), lost: true), "gap 4")] {
-            var history = open()
+            var history = initial
             XCTAssertEqual(states(history.conclude(background: false, task: task, now: at(22))), [], "Its records can still come")
-            XCTAssertEqual(states(history.conclude(background: false, task: task, now: at(30))), [end])
+            let guess = history.conclude(background: false, task: task, now: at(30))
+            XCTAssertEqual(states(guess), [end])
             XCTAssertFalse(history.isOpen)
+            let stop = try XCTUnwrap(guess.last?.at)
+            // A reply received late, up to and including the recorded end, is only a fact.
+            for time in stop == at(4) ? [3.0, 4] : [19.0, 20] {
+                let late = history.consume(.init(steps: [step(2, 15, 2, done: time, tokens: 5)]))
+                XCTAssertEqual(late.map(\.at), [at(time)])
+                XCTAssertTrue(states(late).isEmpty)
+            }
+            XCTAssertFalse(history.isOpen)
+
+            // With no further work, a matching end is silent and a correction
+            // wins at the same instant, even after the record is read back.
+            var confirmed = history
+            let actual = AntigravityHistory.Records(runs: [.init(last: 2, reason: 4, execution: "one")])
+            let correction = confirmed.consume(actual)
+            XCTAssertEqual(correction.map(\.at), task.phase == .completed ? [] : [stop])
+            XCTAssertEqual(try stored(guess + correction).outcome, HistoryMark(at: stop, state: .completed))
+            XCTAssertTrue(confirmed.consume(actual).isEmpty)
+            let late = confirmed.consume(.init(steps: [step(2, 15, 2, done: 35, tokens: 5)]))
+            XCTAssertEqual(late.map(\.at), [at(35)])
+            XCTAssertTrue(states(late).isEmpty)
+            XCTAssertFalse(confirmed.isOpen)
+
+            // The same execution can instead resume, wait for approval and finish.
+            var resumed = history.consume(.init(steps: [step(3, 15, 31, status: 8)]))
+            XCTAssertEqual(states(resumed), ["running 31"])
+            XCTAssertTrue(history.isOpen)
+            resumed += history.consume(.init(steps: [step(3, 15, 31, done: 35, tokens: 5),
+                step(4, 132, 36, status: 9, changes: [(9, 36)], tool: "run_command")]))
+            resumed += history.consume(.init(steps: [step(4, 132, 36, done: 45, changes: [(9, 36), (2, 40), (3, 45)], tool: "run_command")],
+                                             runs: [.init(last: 4, reason: 4, execution: "one")]))
+            XCTAssertEqual(states(resumed), ["running 31", "waitingForUser 36", "running 40", "completed 45"])
+            XCTAssertTrue(resumed.allSatisfy { $0.turn == "one" && $0.started == at(0) })
+            XCTAssertFalse(history.isOpen)
+            let segment = try stored(guess + resumed)
+            let work = HistoryWork(segment, root: segment.session, project: nil, gaps: [])
+            XCTAssertEqual(work.running.filter { $0.lowerBound >= at(31) }, [at(31)..<at(36), at(40)..<at(45)])
         }
-        var history = open()
+        var history = initial
         XCTAssertEqual(states(history.conclude(background: false, task: task(.working(.thinking)), now: at(300))), [])
+        _ = history.conclude(background: false, task: task(.interrupted(failed: false)), now: at(30))
+        let tool = step(2, 132, 12, done: 39, changes: [(9, 12), (2, 35), (3, 39)], tool: "run_command")
+        let resumed = history.consume(.init(steps: [tool], runs: [.init(last: 2, reason: 4)]))
+        XCTAssertEqual(states(resumed), ["running 35", "completed 39"])
+        XCTAssertEqual(resumed.map(\.at), [at(35), at(35), at(39), at(39)])
+
+        // Rereading an unchanged open step cannot bridge the gap. Its first
+        // new evidence puts running before the reply at the same timestamp.
+        var lost = initial
+        let writing = step(2, 15, 6, status: 8, changes: [(8, 6)])
+        _ = lost.consume(.init(steps: [writing]))
+        _ = lost.conclude(background: false, task: task(.working(.thinking), lost: true), now: at(30))
+        XCTAssertTrue(lost.consume(.init(steps: [writing])).isEmpty)
+        let reply = lost.consume(.init(steps: [step(2, 15, 6, done: 35, changes: [(8, 6)], tokens: 5)]))
+        XCTAssertEqual(reply.map(\.at), [at(35), at(35)])
+        XCTAssertEqual(states(Array(reply.prefix(1))), ["running 35"])
+        guard case .request = reply.last?.fact else { return XCTFail("Missing resumed reply") }
     }
 
     /// An approval, a run that a report from the background started, and a tool of an MCP server.
@@ -1042,12 +1289,69 @@ final class AntigravityHistoryTests: XCTestCase {
         XCTAssertEqual(detail.title, "Synthetic CLI task")
     }
 
+    func testReplacedStepsKeepTheEarlierRunsAndCountEachReplacementOnce() async throws {
+        let f = try CLIFixture(), store = AntigravityStore(home: f.cli, files: f.files, owner: .cli)
+        for (length, sawRemoval) in [(4, false), (5, false), (6, false), (4, true)] {
+            try sample(f)
+            var cursor: AntigravityHistoryCursor?, history = translator()
+            func read() throws -> AntigravityHistory.Records { try store.history(cliRoot, from: &cursor, since: at(0)) }
+            let earlier = history.consume(try read())
+            if sawRemoval {
+                try f.write([.input(1), .planner(2)], at: 50)
+                XCTAssertTrue(try read().isEmpty)
+            }
+            var replacement = [CLIStep.input(60), .planner(61), CLIStep(132, 3, 65, tool: "run_command"), .planner(67), .planner(71), .planner(75)]
+            for i in replacement.indices { replacement[i].execution = "replacement" }
+            // Old endings can outlive their steps, with a reused index or
+            // an index past the new end. Also keep the legacy two-field case.
+            let old = sawRemoval ? [] : [(4, 1), (6, 2)]
+            try f.write([.input(1), .planner(2)] + replacement.prefix(length), state: "IDLE", at: 80,
+                        runs: old + [(length + 1, 4)], executions: sawRemoval ? [] : ["execution-1", "execution-2", "replacement"])
+            let changed = try read()
+            XCTAssertEqual(changed.steps.map(\.index), Array(2..<(2 + length)))
+            XCTAssertEqual(changed.runs, [.init(last: length + 1, reason: 4, execution: sawRemoval ? nil : "replacement")])
+            var baseline: AntigravityHistoryCursor?
+            let recent = try store.history(cliRoot, from: &baseline, since: at(68))
+            XCTAssertEqual(recent.steps.first { $0.execution == "replacement" }?.index, 2)
+            let new = history.consume(changed)
+            XCTAssertEqual(states(new), ["running 60", "completed \(replacement[length - 1].second + 3)"])
+            XCTAssertTrue(new.allSatisfy { $0.turn == "replacement" })
+            XCTAssertEqual(new.filter { if case .request = $0.fact { true } else { false } }.count, length - 2)
+            XCTAssertEqual(new.filter { if case .tool = $0.fact { true } else { false } }.count, 1)
+            XCTAssertTrue(try read().isEmpty)
+            // The reader missed the replacement's first reply and tool. The
+            // read-back overlaps both the old history and the new live tail.
+            let clock = MovableClock(), live = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock.now })
+            let source = live.bind(.antigravity, home: f.cli)
+            clock.advance(45)
+            source.submit(.init(rows: earlier))
+            live.invalidate(.antigravity, .sleep)
+            clock.advance(23)
+            let resumed = live.bind(.antigravity, home: f.cli)
+            clock.advance(20)
+            resumed.submit(.init(rows: new))
+            try FileManager.default.setAttributes([.modificationDate: clock.now], ofItemAtPath: store.conversationURL(cliRoot).path)
+            live.readBack(.init(homes: [:], files: HistoryImportTestFiles()))
+            live.importQueue.sync {}
+            let days = await live.records(in: .init(start: cliEpoch, duration: 90))
+            let turns = HistoryDay.joinedSegments(days).sorted { $0.start < $1.start }
+            XCTAssertEqual(turns.map(\.requests.count), [2, 1, length - 2])
+            XCTAssertEqual(turns.map(\.tools.count), [2, 0, 1])
+            XCTAssertEqual(turns.last?.marks.last?.state, .completed)
+        }
+    }
+
     func testTheHostsHelperReadsWhatThisMacReads() throws {
         #if !canImport(PacerMacSupport)
         throw XCTSkip("SSH hosts run the helper; it is checked on the Mac.")
         #else
         let f = try CLIFixture()
         try sample(f)
+        let replacement = try CLIFixture()
+        var steps = [CLIStep.input(60), .planner(61), CLIStep(132, 3, 65, tool: "run_command"), .planner(67), .planner(71)]
+        for i in steps.indices { steps[i].execution = "replacement" }
+        try replacement.write([.input(1), .planner(2)] + steps, state: "IDLE", at: 80,
+                              runs: [(4, 1), (8, 2), (6, 4)], executions: ["execution-1", "execution-2", "replacement"])
         let driver = """
         import sys
         helper = {'__name__': 'antigravity_activity'}
@@ -1057,15 +1361,23 @@ final class AntigravityHistoryTests: XCTestCase {
         root = helper['Root']('cli', sys.argv[1])
         root.poll(Nobody())
         lines = []
-        for request, since in enumerate(map(int, sys.argv[2:])):
+        for request, since in enumerate(map(int, sys.argv[3:])):
             history = helper['History'](request, since, [root])
             while history.step([root], lines.append): pass
             history.step([root], lines.append)
+            if request == 0:
+                changed = helper['Root']('cli', sys.argv[2])
+                changed.poll(Nobody())
+                history.request = 3
+                history.step([changed], lines.append)
+                history.step([changed], lines.append)
+                recent = helper['History'](4, \(at(68)), [changed])
+                recent.step([changed], lines.append)
         for line in lines: print(helper['json'].dumps(line))
         """
         let since = [0, at(30), at(100)], process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = PythonFixture.executable
-        process.arguments = ["-I", "-c", driver, f.cli.path] + since.map(String.init)
+        process.arguments = ["-I", "-c", driver, f.cli.path, replacement.cli.path] + since.map(String.init)
         process.standardInput = input; process.standardOutput = output
         try process.run()
         input.fileHandleForWriting.write(Data(AntigravityRemoteProbe.script.utf8))
@@ -1082,7 +1394,7 @@ final class AntigravityHistoryTests: XCTestCase {
             default: XCTFail("unexpected frame")
             }
         }
-        XCTAssertEqual(finished, [0, 1, 2])
+        XCTAssertEqual(finished, [0, 4, 1, 2])
         let store = AntigravityStore(home: f.cli, files: f.files, owner: .cli)
         for (request, since) in since.enumerated() {
             var cursor: AntigravityHistoryCursor?
@@ -1093,6 +1405,12 @@ final class AntigravityHistoryTests: XCTestCase {
         XCTAssertEqual(parts[1]?.first?.records.steps.first?.index, 5, "A finished run is not sent again")
         XCTAssertEqual(parts[0]?.first?.project, "sample app"); XCTAssertEqual(parts[0]?.first?.more, false)
         XCTAssertNil(parts[2])
+        XCTAssertEqual(parts[3]?.flatMap(\.records.steps).map(\.index), Array(2...6))
+        for request in [3, 4] {
+            XCTAssertEqual(parts[request]?.flatMap(\.records.runs), [.init(last: 6, reason: 4, execution: "replacement")])
+            XCTAssertEqual(parts[request]?.flatMap(\.records.steps).first { $0.execution == "replacement" }?.index, 2)
+        }
+        withExtendedLifetime(replacement) {}
         #endif
     }
 
@@ -1156,6 +1474,25 @@ final class AntigravityHistoryTests: XCTestCase {
         XCTAssertEqual(segment.marks.last { $0.state != .gap }?.state, .completed)
         XCTAssertEqual(segment.filled, [at(20)], "The gap was read later")
         XCTAssertNotNil(segment.host); XCTAssertEqual(segment.transport, .ssh)
+
+        // A command on the host settles after its run, in the same frame as the wake.
+        clock.advance(40)
+        let opening = #"[4,14,3,"next",\#(at(121)),null,null,[],null,null]"#
+        let command = #"[5,132,2,"next",\#(at(125)),\#(at(125)),null,[[2,\#(at(125))]],"run_command",null]"#
+        let planner = reply(6, 127, 140).replacingOccurrences(of: "run-1", with: "next")
+        await second.send(part(again.id, steps: [opening, command, planner], runs: #"[6,4,"next"]"#)
+            .replacingOccurrences(of: #""background":false"#, with: #""background":true"#))
+        let result = #"[5,132,3,"next",\#(at(125)),\#(at(125)),\#(at(147)),[[2,\#(at(125))],[3,\#(at(147))]],"run_command",null]"#
+        let report = #"[7,101,3,"wake",\#(at(147)),null,null,[],null,null]"#
+        await second.send(part(again.id, steps: [result, report]))
+        let after = await recorder.records(in: .init(start: cliEpoch, duration: 3600))
+        let turns = HistoryDay.joinedSegments(after)
+        let old = try XCTUnwrap(turns.first { $0.start == at(121) })
+        XCTAssertEqual(old.marks.map(\.state), [.running, .waitingForBackground, .completed])
+        XCTAssertEqual(old.marks.map(\.at), [at(121), at(140), at(147)])
+        XCTAssertEqual(old.tools.values.map(\.start), [at(125)])
+        XCTAssertEqual(old.tools.values.map(\.end), [at(147)])
+        XCTAssertEqual(turns.first { $0.start == at(147) }?.marks.map(\.state), [.running])
         await m.stop()
     }
 }

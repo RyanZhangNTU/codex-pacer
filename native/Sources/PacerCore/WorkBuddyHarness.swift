@@ -803,7 +803,8 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
                       let state = ["completed": HistoryState.completed, "terminated": .interrupted, "failed": .failed][row.status] {
                 transcript.recordEnd(state, session: row.id, at: row.updated)
             }
-            batch.rows += transcript.drain(capacity: levels[row.id]?.capacityTokens)
+            let open = row.isRunning || row.status == "pending"
+            batch.rows += transcript.drain(capacity: levels[row.id]?.capacityTokens, since: open ? history.since : nil)
             transcripts[row.id] = transcript
         }
         history.submit(batch)

@@ -106,6 +106,21 @@ final class HistoryEstimatorTests: XCTestCase {
         XCTAssertLessThan(errors.max()!, 5)
     }
 
+    func testAntigravityCrossingsSurviveARestart() throws {
+        let id = String(repeating: "a", count: 22)
+        let samples = [5, 6, 100 * (1 - 0.93), 7.1, 7.9999, 8].enumerated().map { i, used in
+            HistoryQuota(provider: .antigravity, scope: id, window: id, minutes: 10080, reset: base + week,
+                         at: base + i * 1000, used: used, group: "gemini")
+        }
+        let stored = try HistoryShard.encode(.init(quota: samples), base: base)
+        for readings in [samples, try HistoryShard.decode(stored, base: base).quota] {
+            let estimate = try XCTUnwrap(HistoryQuotaEstimator(samples: readings, requests: [], pricing: .bundled(),
+                calendar: calendar, now: base + 6000))
+            XCTAssertEqual(estimate.cycles.first?.observations.map(\.at), [base + 2000, base + 5000])
+            XCTAssertEqual(estimate.cycles.first?.observations.map(\.points), [1, 1])
+        }
+    }
+
     /// Each of Antigravity's quotas gets its own limit from its own models,
     /// whether the meter moves in whole percents or in fractions.
     func testAntigravitysTwoQuotasAreEstimatedApart() throws {

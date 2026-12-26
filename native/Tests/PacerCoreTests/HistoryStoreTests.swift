@@ -161,6 +161,18 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(try column(.tasks, "credit_micros"), ["1750000"])
         XCTAssertEqual(Set(try column(.requests, "credit_micros")), ["1250000", "500000", ""])
         XCTAssertEqual(try column(.quota, "group"), ["3p"])
+
+        let midnight = HistoryStore.day(at) + HistoryShard.span
+        segment.last = midnight
+        segment.requests["b"]?.at = midnight
+        for (start, credit) in [(midnight - HistoryShard.span, "1250000"), (midnight, "500000")] {
+            tables = [:]
+            try HistoryCSV.export([.init(segments: ["s": segment])], in: .init(start: start.historyDate, duration: 86400)) {
+                tables[$0, default: ""] += String(decoding: $1, as: UTF8.self)
+            }
+            XCTAssertEqual(try column(.tasks, "credit_micros"), [credit])
+            XCTAssertEqual(try column(.requests, "credit_micros").filter { !$0.isEmpty }, [credit])
+        }
     }
 
     func testUnboundSamplesAndRawWindowKinds() async throws {

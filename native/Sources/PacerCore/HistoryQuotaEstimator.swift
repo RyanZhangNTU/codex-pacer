@@ -240,7 +240,9 @@ struct HistoryQuotaEstimator: Sendable {
         // One account and window. Readings of other windows are skipped, so
         // interleaved ones, such as a model's own weekly window, cannot
         // restart the series.
-        for q in usable where q.meter == meter && q.minutes == minutes && q.scope == scope && q.window == latest.window {
+        for var q in usable where q.meter == meter && q.minutes == minutes && q.scope == scope && q.window == latest.window {
+            // Match HistoryShard before comparing levels. 100 * (1 - 0.93) falls just short of 7.
+            if q.provider == .antigravity { q.used = (q.used * 10000).rounded() / 10000 }
             // Later readings can complete only the window already observed on
             // the selected day. Never switch the historical series to a new plan.
             if q.at > cutoff {

@@ -67,6 +67,23 @@ final class HistoryWiringTests: XCTestCase {
         let remaining = try await recorder.estimateImport(changed)
         XCTAssertEqual(remaining.providers, [.claude])
         XCTAssertEqual(remaining.bytes, Int64(transcript.count))
+
+        model.historyRecorder = recorder
+        var settings = ProviderModules(codexMode: .disabled, deepseekMode: .enabled)
+        for provider in [AgentProvider.antigravity, .workbuddy, .workbuddyAI] {
+            settings.setMode(.enabled, for: provider)
+            settings.save(to: defaults)
+            model.applySettings(sourceChanged: false)
+            XCTAssertTrue(model.isModuleEnabled(provider))
+            XCTAssertTrue(recorder.imports.begin())
+            model.applySettings(sourceChanged: false)
+            XCTAssertFalse(recorder.imports.stopping)
+            settings.setMode(.disabled, for: provider)
+            settings.save(to: defaults)
+            model.applySettings(sourceChanged: false)
+            XCTAssertTrue(recorder.imports.stopping, provider.rawValue)
+            recorder.imports.report(.finished(result))
+        }
     }
 }
 

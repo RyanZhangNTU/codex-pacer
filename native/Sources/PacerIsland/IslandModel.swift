@@ -3591,7 +3591,7 @@ final class IslandModel: ObservableObject {
         // An active import holds the homes selected when it started, even if
         // General has closed. Stop before disabling one of them.
         let nextProviders = configuredProviders
-        if HarnessRegistry.legacyIDs.contains(where: { isModuleEnabled($0) && !nextProviders.contains($0) }) {
+        if enabledProviders.contains(where: { !nextProviders.contains($0) }) {
             historyRecorder?.stopImport()
         }
         enabledProviders = nextProviders

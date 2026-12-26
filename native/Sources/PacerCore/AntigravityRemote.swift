@@ -156,8 +156,13 @@ enum AntigravityRemoteFrame {
             records.steps.append(step)
         }
         for run in runs {
-            guard run.count == 2, let last = count(run[0]), let reason = integer(run[1]) else { return nil }
-            records.runs.append(.init(last: last, reason: reason))
+            guard run.count == 2 || run.count == 3, let last = count(run[0]), let reason = integer(run[1]) else { return nil }
+            var execution: String?
+            if run.count == 3, !(run[2] is NSNull) {
+                guard let id = string(run[2], limit: 128) else { return nil }
+                execution = id
+            }
+            records.runs.append(.init(last: last, reason: reason, execution: execution))
         }
         return History(request: request, owner: owner, id: id, parent: AntigravityStore.uuid(value["parent"] as? String),
                        project: HistoryMetadata.project(string(value["project"], limit: 240)), background: value["background"] as? Bool == true,
