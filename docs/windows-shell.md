@@ -50,6 +50,7 @@ The Composition bridge (`windows/Native/CompositionBackdrop`) builds with the Vi
 - `--demo-subagents` (with `--demo`) gives the Codex task three subagents, as on the Mac, to check the dots and the lines under the task.
 - `--demo --reference-fixture --activation-qa <unique-guid>` isolates a run from an existing instance. Close only the instance you started.
 - `--demo-preferences <absolute path>` (with `--reference-fixture` and a preview capture or an `--activation-qa` scope) keeps a synthetic preference file across demo launches; the production path is refused.
+- `--history-fixture <absolute folder>` (with `--demo --reference-fixture`) gives the demo a task history of its own, so Overview, Tasks, Stats and Quota have records. The folder’s layout is in [Windows engine development](windows-engine.md#history-queries).
 - `--welcome` and `--whats-new` force those windows; demo runs never record them as seen. Demo never posts system notifications or touches production storage.
 
 ## Engine requests
@@ -64,6 +65,8 @@ The Composition bridge (`windows/Native/CompositionBackdrop`) builds with the Vi
 - The expanded panel's layout and choices reach the engine in `configure` (`expandedPanel`: layout, options and whether DeepSeek's former content was Detailed). Each snapshot carries `expandedPanel`: the resolved sections with each quota section's drawing in both styles, every ring's window and the choices after fallback, so a style change needs no new snapshot. The Expanded Panel tab in Layout edits blocks through `projectExpandedPanel` (Core's `ExpandedPanelPresentation`) and saves the layout it returns.
 - `SlowEngineChecks` covers silent, slow and exiting engines.
 
+After each engine start, the production host verifies the saved API price table at `%LOCALAPPDATA%\CodexPacer\Pricing\history-pricing-v1.signed` with the app update key and sends its path and SHA-256 to the engine. With automatic checks on, the updater also checks GitHub for prices one minute after launch and daily thereafter, tries jsDelivr on failure and retries in an hour if both fail. A verified download replaces the file atomically. If the engine rejects it or already has current prices, the host restores the previous copy. Demo, reference fixtures, read-only diagnostics and test channels skip both steps.
+
 ## Main window
 
 Settings is the main window, as on the Mac. Windows-specific points:
@@ -72,13 +75,25 @@ Settings is the main window, as on the Mac. Windows-specific points:
 - The page and sidebar each show a 36-DIP fade while more than 1 DIP of content remains below the viewport. The sidebar fade ends above the footer. When Settings opens, each scrollbar appears for one second if its content overflows. Opening another page or Layout tab repeats the cue on the page only. Scrolling restarts the one-second delay. The outer 16 DIPs provide room to grab the wider thumb. Windows’ **Always show scrollbars** keeps it wide, and turning animations off makes fades instant.
 - The Remote page also lists WSL. Every collapsed-bar size is offered, since there is no camera housing to match.
 - Multicolor follows the Windows accent color; synthetic previews and checks keep the classic blue. The theme applies to the main and guide windows only.
-- The open page is saved in `settingsPane`. An unknown value opens Overview. The old IDs `collapseExpand`, `showExpand` and `appearance.position` open Position & Expand (`position`). `reminders` opens Alerts & Notifications (`notifications`), `connections` opens Remote, and `whatsNew` or `help` opens that tab of Help & Updates.
+- The open page is saved in `settingsPane`. An unknown value opens Overview. The old ID `history` opens Tasks. The old IDs `collapseExpand`, `showExpand` and `appearance.position` open Position & Expand (`position`). `reminders` opens Alerts & Notifications (`notifications`), `connections` opens Remote, and `whatsNew` or `help` opens that tab of Help & Updates.
 - Layout remembers its editor in `settingsLayoutTab`. The old `collapsed`, `collapsedBar` and `expandedPanel` page IDs open the corresponding tab.
 - Alerts & Notifications opens with pop-up alerts, task alert sound, system notifications and ended-task retention in one card. The first visible warning card (quota, DeepSeek or low credits) carries the two column labels.
 - Search matches page and editor titles, setting labels and the shared `main.search.*` words. Return opens the first match; Escape clears the query before it closes the window.
 - The update banner remembers a closed version in `PacerUpdateBannerDismissed`, in the updater's state file.
 
 Opaque WPF windows (Settings, sign-in windows, dialogs and non-layered popups) use `RenderMode.SoftwareOnly`, because hardware rendering showed an empty client area on a machine with several physical and virtual display adapters. The layered island keeps hardware rendering. This costs CPU only for mostly static windows; measure before extending it to animated surfaces.
+
+### Overview, Tasks, Stats and Quota
+
+[History analytics](development.md#history-analytics) describes what these pages show and how their numbers are worked out. The engine computes every value and Windows draws them.
+
+- Each page is a `HistoryPage` with a slot that names its query. It reads when it opens, when the window becomes active again after another app, and after its sources change: a module, a data folder, an account or Hide Project Names. A new read cancels the one before it. Leaving the page cancels its reads and sends `historyLeave`.
+- A page polls only while `Live`: the window is visible, not minimized and not covered. `HistoryClient` sends the queries and applies one deadline to each kind.
+- Overview, Tasks and task details use `HistoryTaskTable.Model` for the speed mark, model and optional effort. A request shows its mode beside the speed reading. Missing and unknown `speedMode` values read as unspecified.
+- **Models and speed** shows up to ten rows. The mark follows the model name so names stay aligned. Selection and the chart use service, model and mode, while colors use service and model. The arrow opens Tasks filtered by mode only when another mode of that model is visible. The model tag names the mode, including Standard. Changing or removing the model clears the mode. CSV export keeps the displayed filters.
+- A task opens over the list, which keeps its filters and scroll position. Esc and the mouse’s back button return to it.
+- `HistoryFormat` writes numbers and dates with the patterns of the engine’s `historyFormats`, so both hosts read the same. `HistoryPalette` has the colors. Quotas are keyed by service and group (`HistoryMeter`), and pages take the services from the reply instead of naming any.
+- `./scripts/windows/test-presentation.ps1 -Group history` checks the pages against the engine’s example replies in `windows/Tests/Fixtures/History`. Group `historyGallery` only saves pictures of the charts and pages in both themes.
 
 ### Module Library
 
@@ -116,6 +131,7 @@ Run `./scripts/windows/test-presentation.ps1 -Group moduleLibrary` to check the 
 - Motion bridge ABI 2 takes a rest (hidden, hidden hover, bar, alert or panel). Swift supplies the frame, velocity, header and handle opacity, and alert face in a 50-double sample. WPF draws the fractional line inside the integral window. With animations off, transitions involving the line use Core’s 150 ms fade at the target size.
 - The island keeps one transparent HWND canvas across transitions, so its window can stay large after the panel closes. Its root UIA `ExpandCollapse` pattern reports the logical state; input tests should read that, not infer it from the window size. Hover exit keeps the Mac's 0.4-second grace period.
 - When a dragged island opens, the panel picks a direction and anchor from the free space, slides inward to fit the work area, and keeps that direction until it closes or the placement changes.
+- On the expanded island and taskbar flyout, `SpeedMark` puts one bolt before a Fast model and two before an Ultrafast model, including on delegated runs and subagent lines. The mark and its 4-DIP gap disappear with the model. Standard and unspecified modes take no space. A row's accessible name includes the mode after the model.
 - Task icons use `TaskProgressRing` and `TaskGlyphArt`. Their loops use leased WPF clocks so a rebuilt row stays in step and a removed row releases its clocks. `TaskStatusIcon` fills the working orb or ended disc by area using the engine's context fraction. An ended disc fills inward before its waterline settles. Rows and child lines include the rounded percentage in their accessible names.
 - During compaction, `TaskProgressRing` holds the first estimate for that start time. The two chevrons and the water share a 2.4-second press cycle anchored to `compactingSince`, capped at 30 fps. Hiding the island or turning off motion stops the press. After compaction, the water eases from its last visible height to the next reading.
 

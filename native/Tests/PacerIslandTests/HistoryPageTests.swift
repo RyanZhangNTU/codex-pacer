@@ -235,6 +235,9 @@ final class HistoryPageTests: XCTestCase {
         // Numbers under each other keep their decimals.
         XCTAssertEqual([640, 64_000, 3_000_000, 1_200_000_000].map { HistoryFormat.tokensCell($0) }, ["640", "64.0K", "3.0M", "1.20B"])
         XCTAssertEqual([nil, 0, 0.01, 64, 99.34].map { HistoryFormat.percentCell($0) }, ["—", "0.0%", "<0.1%", "64.0%", "99.3%"])
+        XCTAssertEqual([nil, 0, 0.01, 0.4, 0.5, 95.6].map { HistoryFormat.wholePercent($0) },
+                       ["—", HistoryFormat.percent(0), "<" + HistoryFormat.percent(1), "<" + HistoryFormat.percent(1),
+                        HistoryFormat.percent(1), HistoryFormat.percent(96)])
         XCTAssertEqual([900, 3990].map { HistoryFormat.secondsCell($0) }, ["0.9", "4.0"].map { historyLabel("sec", $0) })
     }
 
@@ -568,6 +571,40 @@ final class HistoryPageTests: XCTestCase {
         }
     }
 
+    /// Antigravity's page is about one of its quotas at a time.
+    func testQuotaPageShowsOneOfAServicesQuotas() async throws {
+        let now = Date(), at = now.historyMS
+        // Two past weeks of each quota, the second one's twice as large.
+        var days = HistoryDay()
+        for (group, model, tokens) in [("gemini", "gemini-4-neon", 200_000), ("3p", "claude-opus-5-5", 500_000)] {
+            var s = HistorySegment(id: group, session: group, provider: .antigravity, start: at - 40 * 900_000, last: at, partial: false)
+            for i in 0...30 {
+                let time = at - (32 - i) * 900_000
+                days.quota.append(.init(provider: .antigravity, scope: "a", window: group, minutes: 10080, reset: at + 3 * HistoryShard.span,
+                                        at: time, used: Double(i), group: group, rollout: true))
+                s.requests[String(i)] = .init(id: String(i), at: time, model: model, tokens: .init(input: tokens, read: 0, write: 0, output: 0), scope: "a")
+            }
+            days.segments[group] = s
+        }
+        let readings = try HistoryAnalytics(days: [days], query: .init(.week, anchor: now), now: now, pricing: .bundled()).periodPage().summary.quota
+        XCTAssertEqual(readings.map(\.group), ["gemini", "3p"])
+        let state = HistoryPageState(pane: .quota)
+        let host = NSHostingView(rootView: VStack { HistoryQuotaCard(state: state, readings: readings, model: nil) }
+            .frame(width: 695).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 695, height: 900), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func limit() -> [String] {
+            host.layoutSubtreeIfNeeded()
+            return labels(host).filter { ["60", "200"].map { historyLabel("oneWeek", "$" + $0) }.contains($0) }
+        }
+        XCTAssertEqual(limit(), [historyLabel("oneWeek", "$60")])
+        state.quotaGroup = "3p"
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(limit(), [historyLabel("oneWeek", "$200")])
+    }
+
     func testWalletOnlyDisclosureExpandsWithoutRecordedSpend() async throws {
         let (model, _, _) = try demo(at: Date())
         let week = try XCTUnwrap(DeepSeekSoloPresentation.week(model.deepseekWallet))
@@ -801,6 +838,9 @@ extension HistoryPageTests {
         let three = estimate.providers.union([.deepseek])
         XCTAssertEqual(HistoryImportRow.providerNames(three, language: .simplifiedChinese), "Codex、Claude Code 和 DeepSeek")
         XCTAssertEqual(HistoryImportRow.providerNames(three, language: .english), "Codex, Claude Code and DeepSeek")
+        let five = three.union([.antigravity, .workbuddy])
+        XCTAssertEqual(HistoryImportRow.providerNames(five, language: .simplifiedChinese), "Codex、Claude Code、DeepSeek、WorkBuddy 和 Antigravity")
+        XCTAssertEqual(HistoryImportRow.providerNames(five, language: .english), "Codex, Claude Code, DeepSeek, WorkBuddy and Antigravity")
         let reading = HistoryImportRow.running(3100, 8200)
         XCTAssertEqual(reading.action, "importStop")
         XCTAssertEqual(try XCTUnwrap(reading.fraction), 31.0 / 82, accuracy: 0.001)
@@ -1077,6 +1117,31 @@ extension HistoryPageTests {
         let first = allowance.windows[0], now = Int((sample.now.timeIntervalSince1970 * 1000).rounded())
         XCTAssertEqual(query.range, .span(first.start, max(first.start + 1, min(first.reset, now))))
         XCTAssertEqual(query.provider, allowance.provider)
+    }
+
+    func testLiveReviewUsesTheIslandReviewer() async throws {
+        var sample = OverviewExample()
+        sample.addReview("local", to: "page")
+        sample.addReview("away", to: "remote")
+        let (model, _, root) = try demo(at: sample.now)
+        model.activities = sample.activities.filter { $0.id != sample.ids["away"] }
+        let actions = sample.actions(sample.recorder(in: root))
+        for id in ["local", "away"] {
+            let link = HistoryTaskLink(id: id, day: sample.now.historyMS, last: sample.now.historyMS)
+            let state = HistoryPageState(pane: .tasks, task: link)
+            state.connect(actions, hidden: false)
+            defer { state.leave() }
+            await state.work?.value
+            let page = try XCTUnwrap(state.page?.task), live = try XCTUnwrap(page.live)
+            let host = NSHostingView(rootView: HistoryLiveSection(state: state, page: page, live: live, model: model).frame(width: 700))
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            host.layoutSubtreeIfNeeded()
+            try await TestWait.until { !state.liveIDs.isEmpty }
+            XCTAssertEqual(state.liveIDs[id], sample.ids[id + "-reviewer"], id)
+        }
     }
 
     func testRunningTasksReadAgainWhileShownAndStopWhenHiddenOrDone() async throws {

@@ -30,6 +30,8 @@ The engine speaks bounded newline-delimited JSON on stdin and stdout. Requests c
 - `codexHooks.updateAvailable` is true only while a seven-hook installation is running and the installed Codex supports both compaction events. Codex trusts the whole hook file, so ordinary setup and `retryCodexHooks` preserve those seven hooks. Send `updateCodexHooks` with no parameters to install all nine. The engine rejects the command when the update is unavailable. After the update, `codexHooks.pending` counts every installed hook awaiting approval. See [Codex hooks](development.md#codex-hooks) for capability detection and first setup.
 - While configuration suspends task projection, the engine holds at most four DeepSeek browser requests. Cancellation, a new binding, sleep and shutdown clear them.
 
+`installHistoryPricing` takes a local `path` and the lowercase hex `sha256` of the whole signed file verified by the host. The engine reads a regular file up to 256 KiB plus 256 bytes, checks its hash and applies Core’s price table rules. The result gives the active `revision` and a `status` of `installed` or `current`. A `current` reply includes `bundled: true` when the build’s own table has caught up with the file, so the host can discard that saved copy. Read, hash and validation failures return `pricingUnreadable`, `pricingChanged` and `pricingInvalid` respectively.
+
 ### Quota components
 
 WPF sends `useQuotaComponents: true` with every `projectCompactBar` request. A fresh profile omits the layout and options. For migration, the shell supplies the 4.10.0 settings, enabled providers and current readings. It saves the returned `configurationJSON` under `compactBarConfiguration` and passes it back as `configuration`. Each instance has a lane ID of the form `quota:<uuid>`. Its component contains the `quota` drawing and number entries. The editor uses `quotaServices` for service names, availability and periods.
@@ -57,6 +59,51 @@ The wallet context's `budgetWindow` carries the budget chosen by `deepseekRingPe
 - Both platforms run the full `PacerCoreTests` target. Mac-only IO tests live in `PacerMacSupportTests`. Synthetic Python programs take their arguments from temporary files so the Windows command-line limit cannot drop coverage.
 
 The platform contract (`windows/platform-contract.json`, checked by `check-contract.py` in CI) scans every Core source and rejects host imports and platform or business conditionals. Only `FoundationNetworking` and `CoreGraphics` may appear in a conditional import, and only as the import. It also checks package identity, dependency pins, native resources and target wiring, and pins the digests of the Mac shipping files and release scripts (`protectedFiles`), so changing one of those needs a contract update in the same change. Windows CI also compiles a forbidden Windows-type reference with the real Core compiler command and expects it to fail.
+
+## Task history
+
+The engine stores the installation key, manifest and UTC day shards in `%LOCALAPPDATA%\CodexPacerIsland\History`. The directory inherits access from Local AppData. Windows checks ownership and rejects reparse points and hard links. When reading an original log, Windows permits a junction at the selected home and verifies the open file's identity and final path.
+
+`EngineRuntime` owns `EngineHistory`, which binds Core's recorder to the readers of all enabled modules at startup, on source changes and on wake. Disabling a module or changing its source retires its ticket and flushes the store. SSH and WSL readers attach through the shared remote factory. The modules in `HarnessRegistry.localHarnesses` get theirs through `LocalHarnessMonitor.record`, before each `start`. Only quota readings with windows enter task history. A reading kept on screen after Antigravity closed is not recorded again.
+
+Sleep and quit cancel the delayed read, drain readers, retire tickets and flush within the cleanup deadline. Twenty seconds after the last bind, Core reads local logs for gaps between readers. Reconnecting helpers read missed remote activity. Ordinary demo and read-only diagnostics have no recorder.
+
+### History queries
+
+Protocol 1 takes one object under `params.history`, even for an empty request. Commands still fit in 64 KiB. The host must allow 8 MiB plus the envelope for a History result and enforce the separate 1 MiB snapshot limit. Use integer Unix milliseconds for dates and decimal strings for revisions. Missing optional fields are absent. Treat service lists and readings per service as open sets. [Synthetic replies](../windows/Tests/Fixtures/History/replies.jsonl) use method names as correlation IDs, with `.poll` for unchanged results.
+
+| Method | Slot | Request and result |
+| --- | --- | --- |
+| `historyFormats` | — | Fetch once per launch for the language, locale, decimal and group separators and ICU date patterns. |
+| `historyStats` | stats | Send period (week, month or year), optional anchor, metric, grouping, axis and optional service, project and host filters. Returns Core’s `overview` and display names. |
+| `historyQuota` | quota | Returns `allowances` from today’s independent analysis, `now` and display names. |
+| `historyTasks` | tasks | Send range, sort, offset and filters. Returns the interval, page, totals, running rows, choices and names. A missing machine clears that source filter and sets `sourceDropped`. |
+| `historyTitles` | tasks | Resolve omitted titles of the last list page. Search and export match titles already resolved for this list. |
+| `historyTask` | task | Send id, day, optional last, provider/project/host filters, optional agent, offset and reuse. Returns a page when present, places, running state and names, and for a running task `activity`, its row's ID in the snapshot. Reuse keeps the same analysis across agents and request pages. |
+| `historyTaskText` | task | Resolve the last task’s title, commands and agent names. Set `refreshNames` to force another lookup. |
+| `historyOverview` | overview | Send the previous tag if available. Returns island cards, endings and today’s totals. Without a recorder it still returns island rows with `connected` false. |
+| `historyRecords`, `historyRetention` | records | Read retention and choices in days. Setting `days` stops import before changing retention. |
+| `historyEstimate` | records | Returns an optional `import` row. One observer sends `historyImport` frames at most four times a second until the page leaves, sleep or quit. |
+| `historyImport` | — | Send action `start` or `stop`. Start returns immediately. Estimate again after stopped or failed, then start to continue. |
+| `historyExport` | — | Send the displayed interval, list filters and absolute save path. The parent must exist. The worker writes Core’s task CSV atomically. |
+| `historyClear` | — | Clear all services and drop page state. |
+| `historyLeave` | — | Send a page name in `slot`. Cancels its work and drops its state. Leaving the last page releases Core’s decoded day cache. |
+
+Snapshot tasks, island task rows and delegated runs carry `speedMode`. A subagent line uses `row.speedMode`. Overview cards, branch lines and endings, task rows, agents, request details and Stats model rows use the same integer field. The values are 0 for unspecified, 1 for Standard, 2 for Fast and 3 for Ultrafast. Stats groups replies with no recorded speed under Standard and returns adjacent rows for each model's modes.
+
+`historyTasks` and `historyExport` accept an optional `speedMode` to match the main conversation's latest reply. Omit it to include all modes. An unknown value returns `invalidCommand`.
+
+The list’s `slot` filter is a Monday-based hour of the week (0–167). List and task reads accept `since` and can return only `revision` and `unchanged`. The list watches the preceding 48 hours and the task watches from its start, both through one second after now. Sample revisions before reading so a concurrent write causes another read. A new read cancels just that slot. Title and text requests queue behind the read they complete. A source, home, enabled module or Hide Project Names change invalidates cached results, as do Clear, sleep and quit. Read afresh on wake.
+
+The runtime captures the island’s presentation and links, owns the work tickets and writes whole frames in order. Detached work reads, projects and encodes each value once. The slot generation guards publication. Never log payloads, paths, lookup text or underlying errors. Bad inputs return `invalidCommand`. History errors are `historyUnavailable`, `historyCancelled`, `historyReadFailed`, `historyWriteFailed`, `historyExportFailed` and `historyTooLarge`. Only Formats and Overview work without a recorder.
+
+Use `machines`, `models` and `providers` for display. Keys are host digest, provider/model and provider ID respectively. A service with several weekly quotas has them in `quotaGroups`, in order, and its quota rows carry `group`. Key quota data by service and group. `mixedVendors` lists the services whose models come from several vendors, which color each model on its own. The store’s digests are 22 unpadded base64 characters. Core encodes task transport as 0 (local), 1 (SSH) or 2 (WSL), while display machines use `ssh` or `wsl`. The engine ignores project and machine filters when names are hidden, skips text and machine lookups, empties folders and removes identifying places. For a hidden remote row whose island ID contains the host, match its opaque ID to the snapshot link’s `context` to open it.
+
+Core’s page models keep their original JSON. In `usage.tokens`, total tokens add read, write, input and output. The hit percentage uses only `splitRead` and `splitInput` when both exist (zero for a zero denominator). API dollars add `api.read`, `api.input` and `api.output`. Show a positive sum only when `api.unpriced` is at most 2% of total tokens. Apply the same rule to positive `share.points` using `share.unpriced` and `share.tokens`. In a task’s time split, combine generation, first output and model into a single model time if model exceeds 10% of their sum. Otherwise include model in generation.
+
+Request Overview only while visible and uncovered, every two seconds and after relevant snapshots. Each request makes one pass. Live pages follow writes and changed tasks or quota prices. Today refreshes on a write after a minute, at midnight or three seconds after the active set changes. Missing texts get up to three attempts at least ten seconds apart. The tag excludes the clock. A matching tag returns only `tag` and `unchanged`. The icon uses island row glyph and progress fields, with tone `provider`, `secondary`, `attention`, `danger` or `paused`. All History times, including icon times, are milliseconds.
+
+For offline UI tests, launch with `--demo --reference-fixture --history-fixture <absolute folder>`. Use an existing private temporary folder. The reference clock is fixed at 1800000000000 ms in GMT. The real recorder uses its `store` child. Only import and lookup use the children named after a module's ID (`codex`, `claude`, `workbuddy-ai`), and `antigravity-cli` for agy. A child’s `quota.json`, a `QuotaSnapshot` as JSON, stands for the account that is signed in. The quota pages need it, because they show only the readings of a verified account. Import checks the first record’s timestamp because a test can create a file after the fixed clock. No live readers start. The engine refuses provider profile and app data directories, their descendants and reparse points.
 
 ## Time zone
 
@@ -132,7 +179,9 @@ WSL monitoring starts disabled. The desktop applies the one-time opt-in migratio
 
 While monitoring is on, Pacer watches the current user's WSL registrations and refreshes the installation list when they change. It starts helpers only in running distributions. If a helper disconnects, Pacer rechecks its route before reconnecting it. Other helpers in that distribution can keep reporting unless their own route changes or the distribution stops. Unread completions stay when a distribution stops and are removed when it is unregistered.
 
-Pacer checks the running list once a minute if it cannot watch the registry or if any of the first eight installed distributions still lacks a route for an enabled provider. That includes stopped distributions, missing Python, and providers whose configuration directories do not exist yet. The fallback reuses the installation list while the watch is working and probes each incomplete profile at most every five minutes. Registration changes, a restart, a disconnect or a manual refresh can trigger an earlier probe. Once all enabled routes are verified and the watch is working, streams and registration notifications take over. WSL discovery does not refresh the Remote Control directory.
+Pacer checks the running list once a minute if it cannot watch the registry or if any of the first eight installed distributions still lacks a route for an enabled provider. That includes stopped distributions, missing Python, and providers whose configuration directories do not exist yet. The fallback reuses the installation list while the watch is working and normally probes each incomplete profile at most every five minutes. Registration changes, a restart, a disconnect or a manual refresh can trigger an earlier probe. WSL discovery does not refresh the Remote Control directory.
+
+After sleep, a distribution's clock can lag behind Windows. Discovery compares the time reported by each probe with the interval Windows spent running it, allowing five seconds on either side. A clock outside that interval keeps the same one-minute fallback armed for that distribution. When its offset changes by more than five seconds, Pacer reconnects its activity helpers on the verified routes so History gets fresh handshakes. Once the clocks agree, all enabled routes are verified and the watch is working, streams and registration notifications take over.
 
 ## Writers of a session file
 

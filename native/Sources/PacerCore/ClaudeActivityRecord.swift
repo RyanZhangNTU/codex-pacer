@@ -508,9 +508,7 @@ struct ClaudeActivityState: Sendable {
                                    write1h: TaskContextLevel.count(row["write1h"]), output: output)
         guard tokens.valid, row["write5m"] == nil || tokens.write5m != nil,
               row["write1h"] == nil || tokens.write1h != nil else { return nil }
-        let speed: HistorySpeed = row["speed"] as? String == "fast" ? .fast :
-            row["speed"] as? String == "standard" ? .standard : .unspecified
-        var request = HistoryRequest(id: id, at: at, model: model, tokens: tokens, speed: speed, context: tokens.total, capacity: capacity)
+        var request = HistoryRequest(id: id, at: at, model: model, tokens: tokens, speed: .init(claude: row["speed"]), context: tokens.total, capacity: capacity)
         // Only a log that is read again says when its replies were asked for.
         if let sent = row["sentAt"] as? Double, sent > 0, sent * 1000 < Double(at) {
             request.setImportWindow(from: Int(sent * 1000), after: nil, through: at)
@@ -957,6 +955,8 @@ struct ClaudeActivityState: Sendable {
             return
         }
         if kind == "modelBlock" {
+            let speed = HistorySpeed(claude: record["speed"])
+            if speed != .unspecified, sessions[key] != nil { value.speedMode = speed; sessions[key] = value }
             guard var meter = observedMeters[key], meter.turnID == value.turnID,
                   record["unownedTurn"] as? Bool != true,
                   (record["promptId"] as? String).map({ $0 == meter.turnID }) ?? true,

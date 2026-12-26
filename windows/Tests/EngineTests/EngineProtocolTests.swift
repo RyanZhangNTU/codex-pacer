@@ -1,4 +1,5 @@
 @testable import PacerEngineSupport
+import CryptoKit
 import Foundation
 import XCTest
 @testable import PacerCore
@@ -90,6 +91,84 @@ final class EngineProtocolTests: XCTestCase {
         var message: [String: Any] = ["protocolVersion": version, "id": method, "method": method, "params": params]
         if let harnessModules { message["supportsHarnessModules"] = harnessModules }
         return try JSONSerialization.data(withJSONObject: message)
+    }
+
+    private func pricingRuntime(_ root: URL, demo: Bool = false, readOnly: Bool = false) async throws -> (EngineRuntime, FrameCapture) {
+        let capture = FrameCapture()
+        let runtime = EngineRuntime(demo: demo, dismissalStore: nil, codexProgressPaths: .init(root: root),
+            allowsStorageRecovery: !readOnly, localHarnessDefinitions: [], installationDetection: { .init(installed: []) },
+            output: { capture.append($0) })
+        addTeardownBlock { await runtime.stop() }
+        let home = WindowsCodexExecutableDiscovery.path(root)
+        _ = await runtime.receive(try command("initialize", ["enabledProviders": [String](), "codexHome": home,
+            "claudeHome": home, "deepseekHome": home, "monitorSSH": false, "monitorWSL": false]))
+        return (runtime, capture)
+    }
+
+    func testInstallHistoryPricingChecksTheWholeFileAndKeepsTheNewestCompleteTable() async throws {
+        defer { HistoryPricing.use(nil) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let (runtime, capture) = try await pricingRuntime(root)
+        let path = root.appendingPathComponent(HistoryPricingFeed.fileName)
+        let resource = try XCTUnwrap(L10n.sharedResourceBundle.url(forResource: "history-pricing-v1", withExtension: "json"))
+        let bundled = try Data(contentsOf: resource)
+        var table = try XCTUnwrap(JSONSerialization.jsonObject(with: bundled) as? [String: Any])
+        table["revision"] = "2099-01-01"
+        let newer = try JSONSerialization.data(withJSONObject: table)
+        var models = try XCTUnwrap(table["models"] as? [[String: Any]])
+        let latest = try XCTUnwrap(table["latest"] as? [String: [String]])
+        let index = try XCTUnwrap(models.firstIndex { model in
+            guard let ids = model["ids"] as? [String], let provider = model["provider"] as? String else { return false }
+            return Set(ids).isDisjoint(with: latest[provider] ?? [])
+        })
+        models.remove(at: index)
+        table["models"] = models
+        let missing = try JSONSerialization.data(withJSONObject: table)
+        XCTAssertNoThrow(try HistoryPricing(data: missing))
+
+        func install(_ body: Data, changeHeader: Bool = false) async throws -> [String: Any] {
+            var file = Data((HistoryPricingFeed.marker + Data(repeating: 7, count: 64).base64EncodedString() + "\n").utf8) + body
+            let digest = SHA256.hash(data: file).map { String(format: "%02x", $0) }.joined()
+            if changeHeader { file[HistoryPricingFeed.marker.utf8.count] ^= 1 }
+            try file.write(to: path)
+            let count = capture.all().count
+            _ = await runtime.receive(try command("installHistoryPricing", ["path": WindowsCodexExecutableDiscovery.path(path), "sha256": digest]))
+            let replies = try capture.all().dropFirst(count).compactMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            return try XCTUnwrap(replies.first { $0["id"] as? String == "installHistoryPricing" })
+        }
+        let changed = try await install(newer, changeHeader: true)
+        XCTAssertEqual(changed["code"] as? String, "pricingChanged")
+        let dropped = try await install(missing)
+        XCTAssertEqual(dropped["code"] as? String, "pricingInvalid")
+        let garbage = try await install(Data("not JSON".utf8))
+        XCTAssertEqual(garbage["code"] as? String, "pricingInvalid")
+        let oversized = try await install(Data(repeating: 0, count: HistoryPricingFeed.maximumBytes))
+        XCTAssertEqual(oversized["code"] as? String, "pricingUnreadable")
+        XCTAssertEqual(try HistoryPricing.current().revision, try HistoryPricing.bundled().revision)
+        let installed = try await install(newer)
+        XCTAssertEqual(installed["value"] as? [String: String], ["revision": "2099-01-01", "status": "installed"])
+        let duplicate = try await install(newer)
+        XCTAssertEqual(duplicate["value"] as? [String: String], ["revision": "2099-01-01", "status": "current"])
+        let old = try await install(bundled)
+        let value = try XCTUnwrap(old["value"] as? [String: Any])
+        XCTAssertEqual(value["status"] as? String, "current")
+        XCTAssertEqual(value["bundled"] as? Bool, true)
+        XCTAssertEqual(try HistoryPricing.current().revision, "2099-01-01")
+    }
+
+    func testDemoAndReadOnlyEnginesRefuseHistoryPricingBeforeReading() async throws {
+        defer { HistoryPricing.use(nil) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        for demo in [true, false] {
+            let (runtime, capture) = try await pricingRuntime(root, demo: demo, readOnly: !demo)
+            _ = await runtime.receive(try command("installHistoryPricing"))
+            let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(capture.all().last)) as? [String: Any])
+            XCTAssertEqual(reply["code"] as? String, demo ? "unavailable" : "readOnly")
+        }
     }
 
     func testLegacyShellDoesNotReceiveNewModulesAndNewShellGetsTheirDefaults() async throws {
@@ -247,6 +326,7 @@ final class EngineProtocolTests: XCTestCase {
         _ = await runtime.receive(try command("initialize"))
         let visible = try XCTUnwrap(capture.snapshots().last)
         XCTAssertEqual(Set(visible.tasks.map(\.provider)), Set(["codex", "claude", "deepseek"]))
+        XCTAssertEqual(Set(visible.presentation.rows.filter { $0.provider == "codex" }.map(\.speedMode)), [.fast, .ultrafast])
         XCTAssertTrue(visible.sources.allSatisfy { $0.transport == "demo" })
         XCTAssertGreaterThan(visible.runningCount, 0)
         _ = await runtime.receive(try command("configure", ["hideProjects": true]))
@@ -280,10 +360,12 @@ final class EngineProtocolTests: XCTestCase {
         activity.applyRuntime(["method": "turn/started", "threadId": session, "turnId": "t", "at": 990.0])
         activity.context.measure(TaskContextLevel(used: 64, capacity: 100, at: now))
         activity.context.preCompact(turn: "t", at: now)
+        activity.speedMode = .ultrafast
         func check<T: Codable>(_ value: T) throws {
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
             XCTAssertEqual(object["contextLevel"] as? [String: Double], ["usedTokens": 64, "capacityTokens": 100, "fraction": 0.64, "measuredAt": 1000])
             XCTAssertEqual(object["compactingSince"] as? Double, 1000)
+            XCTAssertEqual(object["speedMode"] as? Int, 3)
             object.removeValue(forKey: "contextLevel")
             object.removeValue(forKey: "compactingSince")
             _ = try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: object))

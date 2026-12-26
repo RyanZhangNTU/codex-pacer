@@ -28,10 +28,10 @@ internal static class DelegationRowChecks
             ModeTag: "Review");
         var finished = new EngineTaskRow("codex-run-done", "codex", "Implement async loading", "Done", null, null, null, "completed", "checkmark.circle", null,
             "Sol 6.2", "medium", 74, false, null, "4:05", 0, false, false, true, null, false, RateText: "74.0", ParentID: "claude-row-fixture", CanStop: false,
-            ModeTag: "Task");
+            ModeTag: "Task", SpeedMode: HistorySpeed.Ultrafast);
         var parent = new EngineTaskRow("claude-row-fixture", "claude", "Fix login refresh", "Waiting for Codex", null, null, null, "running", "sparkle", null,
             "Opus 5.5", "high", null, false, null, "1:20", 0, false, false, false, null, false, DelegatedText: "Codex 1", Delegations: [running, finished],
-            DelegationsFolded: "2 more ended · 1 failed");
+            DelegationsFolded: "2 more ended · 1 failed", SpeedMode: HistorySpeed.Fast);
         var row = new TaskRow(parent, showsDelegations: true); row.SetAnimations(false);
         string? stopped = null; row.SetStopAction(id => stopped = id, "Stop this Codex run");
         // The island's dark surface, so the capture reads as it would on screen.
@@ -52,6 +52,10 @@ internal static class DelegationRowChecks
             Check(Line(lines[0]).Contains("Review the login change") && Readings(lines[0]) == "86.0 t/s · 1:20 · Sol 6.2 high",
                 "A running run shows its speed, time, model and effort on the line");
             Check(Readings(lines[1]) == "74.0 t/s · 4:05 · Sol 6.2 medium", "A finished run keeps its final speed and time on the line");
+            Check(SelfAndDescendants(Content(lines[1]).ShownReadings).OfType<SpeedMark>().Single().Width == 12 * 1.52 &&
+                AutomationProperties.GetName(lines[1]).Contains("Sol 6.2, Ultrafast mode, medium") &&
+                AutomationProperties.GetName(row).Contains("Opus 5.5, Fast mode, high"),
+                "The delegation and its parent each speak their own mode after the model");
             TextBlock ModeTag(Grid line) => (TextBlock)SelfAndDescendants(Content(line)).OfType<Border>().First().Child;
             Check(ModeTag(lines[0]).Text == "Review" && ModeTag(lines[0]).Foreground == PacerPalette.Provider("codex")
                 && ModeTag(lines[1]).Text == "Task" && ModeTag(lines[1]).Foreground == PacerPalette.Secondary,

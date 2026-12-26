@@ -39,6 +39,22 @@ enum AntigravityRemoteProbe {
 enum AntigravityRemoteFrame {
     case root(Root)
     case status(app: Bool, cli: Bool, now: Date?, cpuSeconds: Double, loops: Int)
+    /// Which user's data this is and the host's clock, for `RemoteHistoryHandshake`.
+    case historyHello([String: Any])
+    case history(History)
+    /// The conversations that had something new when `request` came have been sent.
+    case historyRead(request: Int, complete: Bool)
+
+    /// A part of a conversation for its task records.
+    struct History {
+        let request: Int
+        let owner: AntigravityStore.Owner
+        let id: String, parent, project: String?
+        let background: Bool
+        /// The next part follows at once.
+        let more: Bool
+        let records: AntigravityHistory.Records
+    }
 
     struct Root {
         let owner: AntigravityStore.Owner
@@ -106,8 +122,51 @@ enum AntigravityRemoteFrame {
                 }
             }
             return .root(Root(owner: owner, status: status, retrying: text == "retry", now: date(value["now"]), rows: decoded))
+        case "historyHello": return .historyHello(value)
+        case "history": return history(value).map { .history($0) }
+        case "historyRead":
+            guard let request = integer(value["request"]) else { return nil }
+            return .historyRead(request: request, complete: value["complete"] as? Bool == true)
         default: return nil
         }
+    }
+
+    private static func history(_ value: [String: Any]) -> History? {
+        guard let request = integer(value["request"]), let owner = (value["owner"] as? String).flatMap(owner),
+              let id = AntigravityStore.uuid(value["id"] as? String), value["id"] as? String == id,
+              let steps = value["steps"] as? [[Any]], let runs = value["runs"] as? [[Any]] else { return nil }
+        func at(_ value: Any?) -> Int? { (value as? Int).flatMap { (946_684_800_000...4_102_444_800_000).contains($0) ? $0 : nil } }
+        func count(_ value: Any?) -> Int? { integer(value).flatMap { $0 >= 0 ? $0 : nil } }
+        func seconds(_ value: Any?) -> Double? { number(value).flatMap { (0...86_400).contains($0) ? $0 : nil } }
+        var records = AntigravityHistory.Records()
+        for row in steps {
+            guard row.count == 10, let index = count(row[0]), let type = integer(row[1]), let status = integer(row[2]) else { return nil }
+            var step = AntigravityHistory.Step(index: index, type: type, status: status, execution: string(row[3], limit: 128))
+            step.created = at(row[4]); step.finished = at(row[5]); step.completed = at(row[6])
+            step.changes = (row[7] as? [[Any]] ?? []).prefix(1024).compactMap { change in
+                guard change.count == 2, let status = integer(change[0]), let at = at(change[1]) else { return nil }
+                return .init(status: status, at: at)
+            }
+            step.tool = HistoryMetadata.identifier(string(row[8], limit: 280))
+            if let call = row[9] as? [Any], call.count == 10 {
+                step.call = .init(model: string(call[0], limit: 128), input: count(call[1]), read: count(call[2]), write: count(call[3]),
+                                  output: count(call[4]), reasoning: count(call[5]), used: count(call[6]), capacity: count(call[7]),
+                                  first: seconds(call[8]), streaming: seconds(call[9]))
+            }
+            records.steps.append(step)
+        }
+        for run in runs {
+            guard run.count == 2 || run.count == 3, let last = count(run[0]), let reason = integer(run[1]) else { return nil }
+            var execution: String?
+            if run.count == 3, !(run[2] is NSNull) {
+                guard let id = string(run[2], limit: 128) else { return nil }
+                execution = id
+            }
+            records.runs.append(.init(last: last, reason: reason, execution: execution))
+        }
+        return History(request: request, owner: owner, id: id, parent: AntigravityStore.uuid(value["parent"] as? String),
+                       project: HistoryMetadata.project(string(value["project"], limit: 240)), background: value["background"] as? Bool == true,
+                       more: value["more"] as? Bool == true, records: records)
     }
 
     private static func owner(_ value: String) -> AntigravityStore.Owner? {

@@ -140,7 +140,7 @@ private struct HistoryTaskLine: View {
                         note.fixedSize()
                         TaskPlaces(places: places)
                         Spacer(minLength: 0).layoutPriority(-1)
-                        if let model = row.modelLabel { TaskModel(name: model, provider: row.provider) }
+                        if let model = row.modelLabel { TaskModel(name: model, speedMode: row.speedMode, provider: row.provider) }
                     }.font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
@@ -164,6 +164,6 @@ private struct HistoryTaskLine: View {
 
     private var spoken: String {
         ([title, row.agents > 0 ? HistoryAgentCount.title(row.agents) : nil, when, result].compactMap { $0 } + places.map(\.name)
-            + [row.modelLabel].compactMap { $0 } + columns.map { $0.name + " " + number($0) }).joined(separator: ", ")
+            + [row.modelLabel, row.speedMode.name].compactMap { $0 } + columns.map { $0.name + " " + number($0) }).joined(separator: ", ")
     }
 }

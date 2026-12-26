@@ -226,22 +226,25 @@ struct HistoryScreen: View {
         if !query.hideProjectNames, let name = query.project {
             tags.append(("project", state.choices.project(name, host: query.host), { $0.project = nil; $0.host = nil }))
         }
-        if let model = query.model { tags.append(("model", modelChoices.first { $0.0 == model }?.1 ?? model, { $0.model = nil })) }
+        if let model = query.model {
+            let mode = query.speedMode.map { $0.name ?? L10n.text("delegation.detail.standard") }
+            tags.append(("model", [modelChoices.first { $0.0 == model }?.1 ?? model, mode].compactMap { $0 }.joined(separator: " · "), { $0.model = nil }))
+        }
         if let result = query.result { tags.append(("result", historyLabel(result.rawValue), { $0.result = nil })) }
         if let slot = query.slot { tags.append(("slot", Self.slotLabel(slot), { $0.slot = nil })) }
         return tags
     }
 
-    /// The services, once there are two to choose from.
+    /// The services, once there are two to choose from. A menu takes the
+    /// buttons' place where they have no room.
     @ViewBuilder private func chips(_ values: [AgentProvider], selection: Binding<AgentProvider?>) -> some View {
         let active = selection.wrappedValue
         let providers = values + (active.map { values.contains($0) ? [] : [$0] } ?? [])
         if providers.count > 1 || active != nil {
-            let row = HStack(spacing: 6) {
-                HistoryChip(provider: nil, selected: active == nil) { selection.wrappedValue = nil }
-                ForEach(providers, id: \.self) { p in HistoryChip(provider: p, selected: p == active) { selection.wrappedValue = p } }
+            ViewThatFits(in: .horizontal) {
+                HistoryServiceChoice(providers: providers, selection: selection)
+                HistoryServiceChoice(providers: providers, selection: selection, menu: true)
             }
-            ViewThatFits(in: .horizontal) { row; ScrollView(.horizontal, showsIndicators: false) { row } }.frame(height: 26)
         }
     }
 
@@ -349,8 +352,10 @@ enum HistoryImportRow {
         return nil
     }
     static func providerNames(_ providers: Set<AgentProvider>, language: AppLanguage = L10n.language) -> String {
-        let names = [AgentProvider.codex, .claude, .deepseek].filter(providers.contains)
-            .map { $0 == .claude ? "Claude Code" : $0.displayName }
+        var names = providers.sorted(by: HarnessRegistry.orderedBefore).map { $0 == .claude ? "Claude Code" : $0.displayName }
+        while names.count > 3 {
+            names.replaceSubrange(0..<2, with: [L10n.text("history.importMore", names[0], names[1], language: language)])
+        }
         switch names.count {
         case 3: return L10n.text("history.importThree", names[0], names[1], names[2], language: language)
         case 2: return L10n.text("history.importTwo", names[0], names[1], language: language)

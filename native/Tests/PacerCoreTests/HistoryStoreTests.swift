@@ -112,6 +112,69 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertTrue(none.isEmpty)
     }
 
+    /// Both of Antigravity's quotas count for the whole service, each in its own series.
+    func testAntigravityReadingsKeepTheirQuota() async throws {
+        let files = HistoryMemoryFiles(), r = HistoryRecorder(storage: files, clock: { [now] in now })
+        func window(_ id: String, _ minutes: Int, _ used: Double) -> QuotaWindow {
+            .init(id: "antigravity:" + id, usedPercent: used, durationMinutes: minutes, resetsAt: now.addingTimeInterval(Double(minutes) * 60))
+        }
+        r.bind(.antigravity, home: home).quota(.init(buckets: [
+            .init(id: "gemini", name: "Gemini", plan: nil, windows: [window("gemini-5h", 300, 40), window("gemini-weekly", 10080, 7.5)], credits: nil),
+            .init(id: "3p", name: "Claude", plan: nil, windows: [window("3p-weekly", 10080, 20)], credits: nil),
+        ], capturedAt: now, accountScope: "SENTINEL", resetCredits: nil))
+        await r.flush()
+        let read = await r.records(in: interval).flatMap(\.quota)
+        XCTAssertEqual(read.map(\.group), ["gemini", "gemini", "3p"])
+        XCTAssertEqual(read.map(\.used), [40, 7.5, 20])
+        XCTAssertTrue(read.allSatisfy(\.serviceWide))
+        XCTAssertEqual(Set(read.map(\.meter)), [.init(.antigravity, group: "gemini"), .init(.antigravity, group: "3p")])
+
+        // Versions of Pacer that don't know quotas or credits still read days without them.
+        func version(_ day: HistoryDay) throws -> Int {
+            let data = try HistoryShard.encode(day, base: HistoryStore.day(now.historyMS))
+            XCTAssertEqual(try HistoryShard.decode(data, base: HistoryStore.day(now.historyMS)).quota, day.quota)
+            return try JSONDecoder().decode(HistoryShard.Header.self, from: data).version
+        }
+        XCTAssertEqual(try version(.init(quota: read)), 4)
+        let plain = read.map { q in var q = q; q.group = nil; return q }
+        XCTAssertLessThan(try version(.init(quota: plain)), 4)
+    }
+
+    func testExportNamesCreditsAndQuotas() throws {
+        let at = now.historyMS
+        var segment = HistorySegment(id: "s", session: "s", provider: .workbuddy, start: at, last: at + 1000, partial: false)
+        for (id, credits) in [("a", 1_250_000), ("b", 500_000), ("c", nil)] as [(String, Int?)] {
+            segment.requests[id] = .init(id: id, at: at, tokens: .init(input: 1, read: 0, write: 0, output: 1), partial: false)
+            segment.requests[id]?.creditMicros = credits
+        }
+        let quota = HistoryQuota(provider: .antigravity, scope: "a", window: "w", minutes: 10080, reset: at + 1000, at: at, used: 5, group: "3p")
+        var tables: [HistoryCSV.Table: String] = [:]
+        try HistoryCSV.export([.init(segments: ["s": segment], quota: [quota])], in: interval) {
+            tables[$0, default: ""] += String(decoding: $1, as: UTF8.self)
+        }
+        func column(_ table: HistoryCSV.Table, _ name: String) throws -> [String] {
+            let lines = try XCTUnwrap(tables[table]).components(separatedBy: "\r\n").dropLast().map { $0.components(separatedBy: ",") }
+            let place = try XCTUnwrap(lines.first?.firstIndex(of: name))
+            XCTAssertTrue(lines.allSatisfy { $0.count == lines[0].count })
+            return lines.dropFirst().map { $0[place].trimmingCharacters(in: ["\""]) }
+        }
+        XCTAssertEqual(try column(.tasks, "credit_micros"), ["1750000"])
+        XCTAssertEqual(Set(try column(.requests, "credit_micros")), ["1250000", "500000", ""])
+        XCTAssertEqual(try column(.quota, "group"), ["3p"])
+
+        let midnight = HistoryStore.day(at) + HistoryShard.span
+        segment.last = midnight
+        segment.requests["b"]?.at = midnight
+        for (start, credit) in [(midnight - HistoryShard.span, "1250000"), (midnight, "500000")] {
+            tables = [:]
+            try HistoryCSV.export([.init(segments: ["s": segment])], in: .init(start: start.historyDate, duration: 86400)) {
+                tables[$0, default: ""] += String(decoding: $1, as: UTF8.self)
+            }
+            XCTAssertEqual(try column(.tasks, "credit_micros"), [credit])
+            XCTAssertEqual(try column(.requests, "credit_micros").filter { !$0.isEmpty }, [credit])
+        }
+    }
+
     func testUnboundSamplesAndRawWindowKinds() async throws {
         let files = HistoryMemoryFiles()
         let recorder = HistoryRecorder(storage: files, clock: { [now] in now })
@@ -220,6 +283,36 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(combined.name, "Bash")
     }
 
+    func testSpeedMergesIndependentlyOfCountersAndRoundTripsThroughShardAndCSV() throws {
+        let base = HistoryStore.day(now.historyMS)
+        let key = HistoryKey(secret: Data(repeating: 42, count: 32))
+        let id = key.digest("segment", "turn"), request = key.digest("request", "one")
+        var segment = HistorySegment(id: id, session: key.digest("session", "demo"), provider: .codex,
+                                     start: base, last: base + 10, partial: false)
+        var r = HistoryRequest(id: request, at: base, tokens: .init(output: 4), speed: .fast)
+        let usage = HistoryRequest(id: request, at: base + 1, tokens: .init(input: 2, read: 1, write: 0, output: 4))
+        r.merge(usage)
+        XCTAssertEqual(r.speed, .fast)
+        var other = usage
+        other.merge(.init(id: request, at: base, tokens: .init(output: 4), speed: .standard))
+        XCTAssertEqual(other.speed, .standard)
+        for (speed, label, version) in [(HistorySpeed.fast, "fast", 3), (.standard, "standard", 3), (.ultrafast, "ultrafast", 5)] {
+            r.speed = speed
+            segment.requests[request] = r
+            let data = try HistoryShard.encode(.init(segments: [id: segment]), base: base)
+            XCTAssertEqual(try JSONDecoder().decode(HistoryShard.Header.self, from: data).version, version)
+            let day = try HistoryShard.decode(data, base: base)
+            XCTAssertEqual(day.segments[id], segment)
+            var csv = ""
+            try HistoryCSV.export([day], in: .init(start: base.historyDate, duration: 60)) { table, part in
+                if table == .requests { csv += String(decoding: part, as: UTF8.self) }
+            }
+            let lines = csv.components(separatedBy: "\r\n").map { $0.components(separatedBy: ",") }
+            let column = try XCTUnwrap(lines.first?.firstIndex(of: "speed"))
+            XCTAssertEqual(lines[1][column], "\"\(label)\"")
+        }
+    }
+
     func testLegacyRequestFlagsAndCreditRoundTrip() throws {
         let base = HistoryStore.day(now.historyMS)
         let key = HistoryKey(secret: Data(repeating: 42, count: 32))
@@ -235,7 +328,7 @@ final class HistoryStoreTests: XCTestCase {
         legacy["segments"] = row.base64EncodedString()
         data = try JSONSerialization.data(withJSONObject: legacy)
         XCTAssertEqual(try HistoryShard.decode(data, base: base).segments[id], segment)
-        segment.creditMicros = 1_250_000
+        segment.requests[request]?.creditMicros = 1_250_000
         data = try HistoryShard.encode(.init(segments: [id: segment]), base: base)
         XCTAssertEqual(try HistoryShard.decode(data, base: base).segments[id], segment)
     }
@@ -498,6 +591,26 @@ extension HistoryStoreTests {
         s.transport = .ssh; s.host = key.digest("host", "fixture")
         let bytes = try HistoryShard.encode(.init(segments: [id: s]), base: base)
         XCTAssertEqual(try HistoryShard.decode(bytes, base: base).segments[id], s)
+    }
+}
+
+extension HistoryRecorder {
+    /// What a store has within a day of `epoch`, in seconds after it and
+    /// without the ids that depend on where it was recorded.
+    func story(from epoch: Date) async -> [String] {
+        func second(_ at: Int?) -> Int { at.map { ($0 - epoch.historyMS) / 1000 } ?? -1 }
+        let days = await records(in: .init(start: epoch.addingTimeInterval(-86_400), end: epoch.addingTimeInterval(86_400)))
+        return HistoryDay.joinedSegments(days).sorted { ($0.start, $0.last) < ($1.start, $1.last) }.map { segment in
+            let marks = segment.marks.map { "\($0.state)@\(second($0.at))" }.joined(separator: " ")
+            let requests = segment.requests.values.sorted { $0.at < $1.at }.map { request in
+                "\(request.model ?? "-") \(second(request.start))-\(second(request.at)) " +
+                    "\(request.tokens.input ?? -1)/\(request.tokens.read ?? -1)/\(request.tokens.output ?? -1)" +
+                    (request.ttft.map { " ttft \($0)" } ?? "") + (request.creditMicros.map { " credits \($0)" } ?? "")
+            }
+            let tools = segment.tools.values.sorted { ($0.start ?? 0) < ($1.start ?? 0) }.map { "\($0.name ?? "-") \(second($0.start))-\(second($0.end))" }
+            return ([segment.project ?? "-", segment.continuation ? "goes on" : "new", segment.partial ? "partial" : "whole", marks] + requests + tools)
+                .joined(separator: " | ")
+        }
     }
 }
 

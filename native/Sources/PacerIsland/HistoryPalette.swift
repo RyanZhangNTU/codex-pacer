@@ -19,6 +19,12 @@ enum HistoryPalette {
         MainPalette.dynamic(dark: NSColor(provider.shade(light: false)), light: NSColor(provider.shade(light: true)))
     }
 
+    /// A service's quota. Its second one has a color of its own.
+    static func quota(_ meter: HistoryQuotaMeter) -> Color {
+        guard let place = meter.group.flatMap({ meter.provider.quotaGroups?.ids.firstIndex(of: $0) }), place > 0 else { return service(meter.provider) }
+        return PacerAccent.current == .multicolor ? cool[1] : deeper(service(meter.provider), by: place)
+    }
+
     /// Token kinds, the same on every page.
     static let read = pair(0x37A3D0, 0x1F8DB8)
     static let write = pair(0xD58820, 0xCC7A0A)
@@ -50,16 +56,23 @@ enum HistoryPalette {
 
     fileprivate static let warm = [pair(0xB95689, 0xD4609D), pair(0xF3DA7A, 0x880947), pair(0x827525, 0x7A4306)]
     fileprivate static let cool = [pair(0xB3A9F0, 0x2F58C8), pair(0x2098DB, 0x4F91E2), pair(0x765FCA, 0x393A76)]
+    /// Beside the color of a service that offers several vendors' models.
+    fileprivate static let mixed = [write, groups[4], output, cool[1]]
 }
 
 /// A model's color: its family picks the hue, and older versions take deeper
-/// shades of it, so a color stays with its model whatever a page shows.
+/// shades of it, so a color stays with its model whatever a page shows. With
+/// several vendors' models, each takes the next hue when it is first used.
 struct HistoryModelColors {
     private var steps: [HistoryModelChoice: Int] = [:]
 
     /// `order` lists the models by the day each was first used.
     init(_ order: [HistoryModelChoice] = []) {
         var seen: [String: Int] = [:]
+        for choice in order where choice.provider.mixesVendors && steps[choice] == nil {
+            steps[choice] = seen[choice.provider.rawValue, default: 0]
+            seen[choice.provider.rawValue, default: 0] += 1
+        }
         for choice in order.reversed() where steps[choice] == nil {
             let family = choice.provider.rawValue + "/\(Self.family(choice))"
             steps[choice] = seen[family, default: 0]
@@ -69,6 +82,12 @@ struct HistoryModelColors {
 
     func color(_ provider: AgentProvider, _ model: String) -> Color {
         let choice = HistoryModelChoice(provider: provider, model: model), family = Self.family(choice)
+        if provider.mixesVendors {
+            let place = steps[choice] ?? 0, own = HistoryPalette.service(provider)
+            guard PacerAccent.current == .multicolor else { return own.opacity([1, 0.62, 0.4, 0.26][place % 4]) }
+            let hues = [own] + HistoryPalette.mixed
+            return HistoryPalette.deeper(hues[place % hues.count], by: min(place / hues.count, 2))
+        }
         let age = min(steps[choice] ?? 0, 2)
         guard family > 0 else { return HistoryPalette.deeper(HistoryPalette.service(provider), by: age) }
         // A single accent leaves the models as shades of it.

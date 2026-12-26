@@ -90,6 +90,17 @@ final class HistoryLiveTests: XCTestCase {
         XCTAssertEqual(live.state, .background)
     }
 
+    func testAntigravityCommandOnTheLiveAndTaskPages() throws {
+        var task = day()
+        task.segments["s1"] = nil
+        task.segments["s2"]?.provider = .antigravity
+        task.segments["s2"]?.tools = ["call": .init(id: "call", name: "run_command", start: noon - minute)]
+        let page = try page(task, now: noon)
+        XCTAssertEqual(page.commandCount, 1)
+        XCTAssertEqual(page.live?.open.first?.isCommand, true)
+        XCTAssertEqual(page.live?.lastCommand?.id, "call")
+    }
+
     /// Codex subagents whose main conversation is gone read live from the one shown.
     func testSubagentsWithoutTheirMainConversationReadLive() throws {
         var orphaned = day()

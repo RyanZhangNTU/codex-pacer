@@ -25,7 +25,7 @@ struct HistoryTaskView: View {
         let places = row.places(state.choices.names, title: title)
         return HStack(alignment: .firstTextBaseline, spacing: 12) {
             if !places.isEmpty { TaskPlaces(places: places) }
-            TaskModel(name: row.modelLabel ?? row.provider.displayName, provider: row.provider, size: 12.5)
+            TaskModel(name: row.modelLabel ?? row.provider.displayName, speedMode: row.speedMode, provider: row.provider, size: 12.5)
         }.lineLimit(1)
     }
     var body: some View {
@@ -145,7 +145,7 @@ struct HistoryTaskView: View {
     /// The part of the week's quota a task used, or what a paid service charged.
     static func quota(_ u: HistoryUsage) -> HistoryNumbers.Item {
         let paid = u.cny != nil ? "cost" : u.credits != nil ? "credits" : nil
-        return .init(name: paid.map { historyLabel($0) } ?? TaskColumn.quota.name, value: F.amount(u), help: paid == nil ? TaskColumn.quota.help : "")
+        return .init(name: paid.map { historyLabel($0) } ?? TaskColumn.quota.name, value: u.cny == nil ? u.credits.map { F.number($0, 2) } ?? F.amount(u) : F.amount(u), help: paid == nil ? TaskColumn.quota.help : "")
     }
     /// Where the time went, as one bar.
     private var timeSplit: some View {
@@ -201,7 +201,7 @@ struct HistoryTaskView: View {
                 stat("sent", r.sent.map { F.time($0, seconds: true) } ?? "—")
                 stat("ttft", F.seconds(r.ttftMS.map(Double.init)))
                 stat("replyTime", F.seconds(r.durationMS.map(Double.init)))
-                stat("speed", F.rate(r.rate))
+                stat("speed", F.rate(r.rate), r.speedMode.name)
                 stat("context", F.percent(r.contextPercent), r.context.map { F.tokens(Double($0)) })
             }
             HStack {

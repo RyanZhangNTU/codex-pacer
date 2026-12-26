@@ -233,7 +233,7 @@ internal sealed class DeepSeekSpendSegment(DeepSeekPart part) : FrameworkElement
     }
 }
 
-internal sealed class DeepSeekWeekView : QuotaReadingHost
+internal sealed partial class DeepSeekWeekView : QuotaReadingHost
 {
     /// <param name="showsTitle">Off when a section header above names it and carries the line's label.</param>
     internal DeepSeekWeekView(DeepSeekWeekPresentation data, bool showsTitle = true)

@@ -42,10 +42,21 @@ package struct HistoryMetricSeries: Codable, Sendable {
 /// Observed weekly quota points. Month and Year values are weekly averages.
 package struct HistoryQuotaSeries: Codable, Sendable {
     package let provider: AgentProvider
+    /// Which of the service's quotas it is, for one with several.
+    package var group: String?
     package let total, previous, local: Double?
     package let values, locals: [Double?]
     package let heat: [Double?]
     package let partial: Bool
+    package var meter: HistoryQuotaMeter { .init(provider, group: group) }
+
+    /// What fits beside other numbers: one per service, the quota used most.
+    /// A single service shows all of its quotas.
+    package static func summary(_ all: [Self]) -> [Self] {
+        guard Set(all.map(\.provider)).count > 1 else { return all }
+        return Dictionary(grouping: all, by: \.provider).compactMap { _, own in own.max { ($0.total ?? -1) < ($1.total ?? -1) } }
+            .sorted { HistoryQuotaMeter.orderedBefore($0.meter, $1.meter) }
+    }
 }
 
 package struct HistoryActivity: Codable, Sendable {
@@ -66,6 +77,7 @@ package struct HistoryBand: Codable, Sendable, Equatable {
 package struct HistoryModelStat: Codable, Sendable {
     package let provider: AgentProvider
     package let model: String
+    package let speedMode: HistorySpeed
     package let name: String
     package let usage: HistoryUsage
     package let share: Double?
@@ -258,13 +270,13 @@ struct HistoryOverviewBuilder {
                           previous: HistoryUsage?, models: [HistoryModelStat], cache: HistoryCache?) -> [HistoryInsight] {
         var list = HistoryInsightList(period: query.period)
         if query.project == nil, query.host == nil {
-            var counts: [AgentProvider: [Int: Int]] = [:]
+            var counts: [HistoryQuotaMeter: [Int: Int]] = [:]
             for day in days {
-                for (p, windows) in day.exhausted where query.provider == nil || query.provider == p {
+                for (p, windows) in day.exhausted where query.provider == nil || query.provider == p.provider {
                     for (minutes, times) in windows { counts[p, default: [:]][minutes, default: 0] += times.filter(current.contains).count }
                 }
             }
-            for p in counts.keys.sorted(by: HarnessRegistry.orderedBefore) {
+            for p in counts.keys.sorted(by: HistoryQuotaMeter.orderedBefore) {
                 for (minutes, count) in (counts[p] ?? [:]).sorted(by: { $0.key < $1.key }) {
                     list.exhausted(p, minutes: minutes, count: count)
                 }
@@ -275,7 +287,7 @@ struct HistoryOverviewBuilder {
             list.compare(.time, a.runningMS, b.runningMS, minimum: 300000, service: query.provider)
             for row in models {
                 guard let band = row.speed, band.samples >= 10, let prior = row.previous, prior.samples >= 10 else { continue }
-                list.speed(row.provider, model: row.model, name: row.name, rate: band.median, earlier: prior.median)
+                list.speed(row.provider, model: row.model, mode: row.speedMode, name: row.name, rate: band.median, earlier: prior.median)
             }
             if let cache, let prior = self.cache(earlier) {
                 list.rewrites(cache, previous: prior, service: query.provider)
@@ -430,12 +442,12 @@ struct HistoryOverviewBuilder {
                              bins: [HistoryOverviewBin], index: (Int) -> Int?) -> [HistoryQuotaSeries] {
         // Quota follows the account, not a folder or machine.
         guard query.project == nil, query.host == nil else { return [] }
-        var providers = Set<AgentProvider>()
-        for day in days { providers.formUnion(day.quota.keys) }
-        if let p = query.provider { providers = providers.intersection([p]) }
+        var meters = Set<HistoryQuotaMeter>()
+        for day in days { meters.formUnion(day.quota.keys) }
+        if let p = query.provider { meters = meters.filter { $0.provider == p } }
         let weekly = query.period == .month || query.period == .year
         let elapsed = bins.reduce(0) { $0 + $1.days }
-        return providers.sorted(by: HarnessRegistry.orderedBefore).map { p in
+        return meters.sorted(by: HistoryQuotaMeter.orderedBefore).map { p in
             var values = Array(repeating: Double?.none, count: bins.count)
             var locals = Array(repeating: Double?.none, count: bins.count)
             var heat = Array(repeating: Double?.none, count: 168)
@@ -472,7 +484,7 @@ struct HistoryOverviewBuilder {
                                                            to: bounds.previous.upperBound.historyDate).day ?? 0
                 prior = previousDays > 0 ? prior.map { $0 * 7 / Double(previousDays) } : nil
             }
-            return HistoryQuotaSeries(provider: p, total: total, previous: total == nil ? nil : prior, local: local,
+            return HistoryQuotaSeries(provider: p.provider, group: p.group, total: total, previous: total == nil ? nil : prior, local: local,
                                       values: values, locals: locals, heat: heat, partial: partial)
         }
     }
@@ -510,13 +522,14 @@ struct HistoryOverviewBuilder {
 
     private func modelStats(_ days: [HistoryDayRollup], earlier: [HistoryDayRollup],
                             bins: [HistoryOverviewBin], index: (Int) -> Int?) -> [HistoryModelStat] {
-        var usage: [HistoryModelKey: HistoryUsage] = [:]
+        var usage: [HistoryModelKey: HistoryUsage] = [:], models: [HistoryModelChoice: Int] = [:]
         var total = 0
         for day in days {
             for cell in day.cells where selected(cell.key) {
                 total += cell.usage.tokens.total
                 guard let model = cell.key.model else { continue }
-                usage[HistoryModelKey(provider: cell.key.provider, model: model), default: .init()].add(cell.usage)
+                usage[HistoryModelKey(provider: cell.key.provider, model: model, speedMode: cell.key.speedMode), default: .init()].add(cell.usage)
+                models[HistoryModelChoice(provider: cell.key.provider, model: model), default: 0] += cell.usage.tokens.total
             }
         }
         // Speeds follow the folder filter through the rows of the same day.
@@ -541,15 +554,16 @@ struct HistoryOverviewBuilder {
             }
             let prior = filtered ? nil : HistoryBand(values(samples(earlier, key), \.speed))
             let u = usage[key] ?? HistoryUsage()
-            return HistoryModelStat(provider: key.provider, model: key.model, name: ModelDisplay.name(key.model, provider: key.provider),
+            return HistoryModelStat(provider: key.provider, model: key.model, speedMode: key.speedMode, name: ModelDisplay.name(key.model, provider: key.provider),
                                     usage: u, share: total > 0 ? Double(u.tokens.total) / Double(total) : nil,
                                     speed: HistoryBand(values(all, \.speed)), ttft: HistoryBand(values(all, \.ttft)), previous: prior,
                                     byDate: byDate(\.speed), byHour: byHour(\.speed), ttftByDate: byDate(\.ttft), ttftByHour: byHour(\.ttft))
         }
-        return Array(rows.sorted {
-            $0.usage.tokens.total != $1.usage.tokens.total ? $0.usage.tokens.total > $1.usage.tokens.total
-                : ($0.provider.rawValue, $0.model) < ($1.provider.rawValue, $1.model)
-        }.prefix(24))
+        // The busiest model first, with its speeds next to each other.
+        func order(_ m: HistoryModelStat) -> (Int, String, String, Int, Int) {
+            (-(models[.init(provider: m.provider, model: m.model)] ?? 0), m.provider.rawValue, m.model, -m.usage.tokens.total, m.speedMode.rawValue)
+        }
+        return Array(rows.sorted { order($0) < order($1) }.prefix(24))
     }
 
     private func modelOrder() -> [HistoryModelChoice] {

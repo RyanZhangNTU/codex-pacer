@@ -43,7 +43,7 @@ internal static partial class SettingsPresentationChecks
         var startup = new StartupFixture(); UiText ui = UiText.For(language == "zh-Hans");
         using var topology = new MutableDisplayTopology(new DisplayMonitor(new(1), "qa-main", "QA Main", "DISPLAY1",
             new(0, 0, 1920, 1080), new(0, 0, 1920, 1040), true));
-        var window = new SettingsWindow(ui, session, startup, true, dark, engine, displayTopology: topology) { ShowActivated = false, IsHitTestVisible = false };
+        var window = new SettingsWindow(ui, session, startup, true, dark, engine, displayTopology: topology, historyClient: new HistorySamples(language).Client()) { ShowActivated = false, IsHitTestVisible = false };
         string scenario = language + (dark ? "-dark" : "-light");
         int restartRequests = 0, quitRequests = 0;
         window.RestartRequested += () => restartRequests++; window.QuitRequested += () => quitRequests++;
@@ -57,8 +57,12 @@ internal static partial class SettingsPresentationChecks
                 && Math.Abs(window.ClientContent.ActualHeight - SettingsWindow.DefaultHeight) < 0.5, "The main window opens at the Mac's default size");
             Check(window.ResizeMode == ResizeMode.CanResize && window.MinWidth >= SettingsWindow.MinimumWidth && window.MinHeight >= SettingsWindow.MinimumHeight,
                 "The main window resizes down to the Mac's minimum client size");
-            Check(Find<RadioButton>(window, "settings.pane.overview").IsChecked == true && Find<RadioButton>(window, "settings.pane.history").IsEnabled,
-                "The main window opens on Overview, with History beside it, as on the Mac");
+            var overview = Find<RadioButton>(window, "settings.pane.overview");
+            var firstPages = ((StackPanel)overview.Parent).Children.OfType<RadioButton>().Take(4).ToArray();
+            Check(overview.IsChecked == true && firstPages.All(row => row.IsEnabled)
+                && firstPages.Select(AutomationProperties.GetAutomationId).SequenceEqual(
+                    ["settings.pane.overview", "settings.pane.tasks", "settings.pane.stats", "settings.pane.quota"]),
+                "The main window opens on Overview with the four activity pages in Mac order");
             await window.NavigateAsync("whatsNew"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             Check(window.Title == ui.Text("menu.settings_title"), "The system window title must use the shared catalog");
             var update = Find<Button>(window, "settings.update.check");
@@ -85,6 +89,16 @@ internal static partial class SettingsPresentationChecks
                 && !Find<RadioButton>(window, "settings.pane.general").IsVisible, "Search lists pages by their shared search words in place of the groups");
             search.Text = ui.Text("main.pane.overview"); window.UpdateLayout();
             Check(window.SearchMatches().Contains("overview"), "Search finds a page by its own title");
+            foreach (string activity in new[] { "tasks", "stats", "quota" })
+            {
+                search.Text = ui.Text("main.search." + activity);
+                Check(window.SearchMatches().Contains(activity), "History search words open " + activity);
+            }
+            foreach (string key in new[] { "history.record", "windows.history.importTitle", "history.keep", "history.remove" })
+            {
+                search.Text = ui.Text(key);
+                Check(window.SearchMatches().Contains("general"), "General indexes " + key);
+            }
             search.Text = "␀"; window.UpdateLayout();
             Check(window.SearchMatches().Count == 0 && Find<TextBlock>(window, "settings.search.empty").IsVisible, "Search says when nothing matches");
             search.Clear(); window.UpdateLayout();

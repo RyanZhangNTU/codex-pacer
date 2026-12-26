@@ -23,7 +23,7 @@ internal static class Program
     // The groups "all" runs. CI splits them across parallel jobs, and the
     // platform contract checks that each one is in exactly one of them.
     internal static readonly string[] AllGroups = ["recovery", "responsive", "quota", "web", "host", "idle", "display", "accessibility",
-        "island", "alert", "conversation", "harness", "antigravity", "pages", "updates", "settings", "collapsed", "panel", "connection"];
+        "island", "alert", "conversation", "harness", "antigravity", "pages", "history", "updates", "settings", "collapsed", "panel", "connection"];
     [STAThread]
     private static int Main(string[] args)
     {
@@ -31,6 +31,8 @@ internal static class Program
         bool scene = args is ["scene", _];
         int fixture = Array.IndexOf(args, "--language");
         bool alertListener = fixture >= 0 && args[fixture + 1] == "alert";
+        if (fixture >= 0 && args[fixture + 1].StartsWith("historyFixture", StringComparison.Ordinal))
+            return HistoryPipeChecks.Fixture(args[fixture + 1]);
         if (fixture >= 0 && !alertListener) return SlowEngineChecks.Fixture(args[fixture + 1]);
         string? choice = fullscreen || scene || alertListener
             ? Environment.GetEnvironmentVariable(PresentationTestDisplay.EnvironmentKey) : args.ElementAtOrDefault(3);
@@ -96,6 +98,16 @@ internal static class Program
             await using var projections = new EngineClient();
             try
             {
+                if (All("history") || Has("historyGallery"))
+                {
+                    if (All("history")) await Attempt(nameof(HistoryChecks), HistoryChecks.Run);
+                    if (Has("historyGallery")) HistoryGallery.Save(output);
+                    if (groups.All(g => g is "history" or "historyGallery"))
+                    {
+                        Check(Errors.Count == 0, "History WPF errors: " + string.Join("\n", Errors));
+                        result = 0; return;
+                    }
+                }
                 if (All("settings") || Has("moduleLibrary"))
                 {
                     foreach (string language in new[] { "en", "zh-Hans" })

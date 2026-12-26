@@ -28,6 +28,7 @@ internal sealed class QuotaHistoryChart : Grid
     private readonly QuotaHistoryPlot plot;
     private readonly Canvas markers = new(), tooltip = new() { IsHitTestVisible = false };
     private readonly TextBlock start = ChartText("", 12), end = ChartText("", 12);
+    private TextBlock? historyReading;
     private QuotaChartPresentation data;
     private QuotaChartMarker[] layouts = [];
     private double layoutWidth = -1;
@@ -41,6 +42,28 @@ internal sealed class QuotaHistoryChart : Grid
         : plot.Selected?.AccessibilityLabel;
     internal FrameworkElement InputSurface => plot;
     internal double PlotWidth => Math.Max(0, ActualWidth - AxisWidth);
+
+    internal void UseLeadingAxis()
+    {
+        if (plot.LeadingAxis) return;
+        plot.LeadingAxis = true;
+        markers.Margin = tooltip.Margin = new Thickness(AxisWidth, 0, 0, 0);
+        var dates = (Grid)start.Parent;
+        dates.Margin = new Thickness(AxisWidth + 4, 8, 4, 0);
+        dates.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        dates.ColumnDefinitions.Add(new());
+        dates.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        historyReading = ChartText("", 10);
+        historyReading.TextAlignment = TextAlignment.Center;
+        historyReading.TextTrimming = TextTrimming.CharacterEllipsis;
+        historyReading.Margin = new(8, 0, 8, 0);
+        SetColumn(historyReading, 1);
+        SetColumn(end, 2);
+        dates.Children.Add(historyReading);
+        start.FontSize = end.FontSize = 10;
+        start.ToolTip = end.ToolTip = null;
+        plot.InvalidateVisual();
+    }
 
     internal QuotaHistoryChart(QuotaChartPresentation data, Brush accent)
     {
@@ -68,10 +91,12 @@ internal sealed class QuotaHistoryChart : Grid
     {
         bool same = Same(data, next);
         bool cycleChanged = data.StartedAt != next.StartedAt || data.ResetsAt != next.ResetsAt;
+        bool keepMarkers = plot.LeadingAxis && !cycleChanged && data.Language == next.Language &&
+            data.HasPartialExpiryDetails == next.HasPartialExpiryDetails && data.Expiries.SequenceEqual(next.Expiries);
         data = next; start.Text = data.StartText; end.Text = data.EndText;
-        start.ToolTip = end.ToolTip = data.LineHelp;
+        if (!plot.LeadingAxis) start.ToolTip = end.ToolTip = data.LineHelp;
         if (cycleChanged) { selectedExpiry = null; selectedTimestamp = null; }
-        if (!same || layoutWidth < 0) { layoutWidth = -1; LayoutMarkers(); }
+        if ((!same && !keepMarkers) || layoutWidth < 0) { layoutWidth = -1; LayoutMarkers(); }
         plot.Update(data); UpdateSelection();
     }
     private static bool Same(QuotaChartPresentation left, QuotaChartPresentation right)
@@ -88,7 +113,14 @@ internal sealed class QuotaHistoryChart : Grid
     {
         double width = PlotWidth;
         if (width < 43 || Math.Abs(width - layoutWidth) < 0.01) return;
-        layouts = native.Layout(data, width); layoutWidth = width; markers.Children.Clear();
+        var next = native.Layout(data, width);
+        if (plot.LeadingAxis && layouts.Length == next.Length && layouts.Zip(next).All(pair =>
+            (pair.First with { Details = pair.Second.Details }) == pair.Second && pair.First.Details.SequenceEqual(pair.Second.Details)))
+        {
+            layoutWidth = width;
+            return;
+        }
+        layouts = next; layoutWidth = width; markers.Children.Clear();
         foreach (var marker in layouts)
         {
             var content = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -99,7 +131,7 @@ internal sealed class QuotaHistoryChart : Grid
                 var count = Text(marker.CountText, 11, null, FontWeights.Medium); count.SetResourceReference(TextBlock.ForegroundProperty, "SettingsExpiry");
                 count.Margin = new Thickness(4, 0, 0, 0); content.Children.Add(count);
             }
-            var material = new ChartMaterial(plot, new Rect(marker.X - marker.Width / 2, 1.5, marker.Width, 23), 11.5, WithOpacity(Expiry, 0.3));
+            var material = new ChartMaterial(plot, new Rect(plot.Origin + marker.X - marker.Width / 2, 1.5, marker.Width, 23), 11.5, WithOpacity(Expiry, 0.3));
             material.Children.Add(content);
             var button = new Button { Width = marker.Width, Height = 23, Content = material, Style = MarkerStyle() };
             Canvas.SetLeft(button, marker.X - marker.Width / 2); Canvas.SetTop(button, 1.5);
@@ -114,6 +146,7 @@ internal sealed class QuotaHistoryChart : Grid
     }
     internal void SelectAt(Point location)
     {
+        location.X -= plot.Origin;
         var marker = layouts.FirstOrDefault(value => Math.Abs(location.X - value.X) <= value.Width / 2 + 4 && location.Y >= 0 && location.Y <= 30);
         if (marker != null) { SelectExpiry(marker.Id); return; }
         selectedExpiry = null;
@@ -140,6 +173,11 @@ internal sealed class QuotaHistoryChart : Grid
         var marker = selectedExpiry is double id ? layouts.FirstOrDefault(value => value.Id == id) : null;
         if (shownMarker == marker && shownPoint == selected && shownWidth == PlotWidth) return;
         shownMarker = marker; shownPoint = selected; shownWidth = PlotWidth; tooltip.Children.Clear();
+        if (historyReading != null)
+        {
+            historyReading.Text = marker?.AccessibilityLabel ?? (selected == null ? "" : selected.DateText + "  " + selected.ValueText);
+            return;
+        }
         if (marker != null)
         {
             var rows = new StackPanel { Width = 174, Margin = new Thickness(11, 9, 11, 9) };
@@ -168,7 +206,7 @@ internal sealed class QuotaHistoryChart : Grid
     private void ShowTooltip(FrameworkElement content, double left, double top, double width, double radius, Brush stroke)
     {
         content.Measure(new Size(width, double.PositiveInfinity));
-        var material = new ChartMaterial(plot, new Rect(left, top, width, content.DesiredSize.Height), radius, stroke) { Width = width };
+        var material = new ChartMaterial(plot, new Rect(plot.Origin + left, top, width, content.DesiredSize.Height), radius, stroke) { Width = width };
         material.Children.Add(content); Canvas.SetLeft(material, left); Canvas.SetTop(material, top); tooltip.Children.Add(material);
     }
     internal static TextBlock Text(string value, double size, Brush? ink = null, FontWeight? weight = null)
@@ -220,6 +258,8 @@ internal sealed class QuotaHistoryPlot : FrameworkElement
     internal Brush Reference { get => (Brush)GetValue(ReferenceProperty); set => SetValue(ReferenceProperty, value); }
     internal Brush Secondary { get => (Brush)GetValue(SecondaryProperty); set => SetValue(SecondaryProperty, value); }
     internal Brush Accent { get; }
+    internal bool LeadingAxis { get; set; }
+    internal double Origin => LeadingAxis ? QuotaHistoryChart.AxisWidth : 0;
     internal event Action? PaletteChanged;
     private static void OnPaletteChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args) => ((QuotaHistoryPlot)owner).PaletteChanged?.Invoke();
     internal QuotaChartPoint? Selected { get; private set; }
@@ -272,6 +312,7 @@ internal sealed class QuotaHistoryPlot : FrameworkElement
     {
         drawing.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, ActualWidth, 118));
         double width = PlotWidth; if (width < 43) return;
+        if (LeadingAxis) drawing.PushTransform(new TranslateTransform(Origin, 0));
         var face = new Typeface(PacerFonts.Interface, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
         foreach (int value in new[] { 0, 50, 100 })
         {
@@ -279,8 +320,9 @@ internal sealed class QuotaHistoryPlot : FrameworkElement
             // Charts applies its axis treatment in addition to the view's
             // foreground style. These values match the captured native axis.
             drawing.DrawLine(new Pen(QuotaHistoryChart.WithOpacity(Reference, 0.0235), 1), new Point(0, y), new Point(width, y));
-            var label = new FormattedText(value + "%", PacerFonts.Culture(this), FlowDirection.LeftToRight, face, 11, QuotaHistoryChart.WithOpacity(Secondary, 0.5), VisualTreeHelper.GetDpi(this).PixelsPerDip);
-            drawing.DrawText(label, new Point(width + 4, y - label.Height / 2));
+            var label = new FormattedText(LeadingAxis && value == 0 ? "0" : value + "%", PacerFonts.Culture(this), FlowDirection.LeftToRight,
+                face, LeadingAxis ? 10 : 11, LeadingAxis ? Secondary : QuotaHistoryChart.WithOpacity(Secondary, 0.5), VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            drawing.DrawText(label, new Point(LeadingAxis ? -label.Width - 6 : width + 4, y - label.Height / 2));
         }
         drawing.PushClip(new RectangleGeometry(new Rect(0, 0, width, 118)));
         if (Accent is SolidColorBrush accent)
@@ -307,6 +349,7 @@ internal sealed class QuotaHistoryPlot : FrameworkElement
             drawing.DrawGeometry(null, new Pen(QuotaHistoryChart.WithOpacity(TryFindResource("SettingsExpiry") as Brush ?? QuotaHistoryChart.ExpiryInk, 0.25), 1) { DashStyle = new DashStyle(new double[] { 2, 4 }, 0) }, guide);
         }
         drawing.Pop();
+        if (LeadingAxis) drawing.Pop();
         if (IsKeyboardFocused) drawing.DrawRoundedRectangle(null, new Pen(Secondary, 0.7), new Rect(0.5, 0.5, ActualWidth - 1, 117), 5, 5);
     }
     protected override AutomationPeer OnCreateAutomationPeer() => new QuotaHistoryPlotPeer(this);

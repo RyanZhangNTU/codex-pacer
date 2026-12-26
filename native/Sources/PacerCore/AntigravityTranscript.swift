@@ -74,25 +74,29 @@ struct AntigravityModel: Equatable {
     }
 
     init?(id: String?, displayName: String? = nil) {
-        let split = Self.splitDisplayEffort(displayName)
+        let display = Self.splitDisplayEffort(displayName)
         guard let id, !id.isEmpty, id.count <= 128, !id.hasPrefix("MODEL_PLACEHOLDER_") else {
-            guard let display = split.name, !display.isEmpty else { return nil }
-            name = display; effort = split.effort; return
+            guard let known = display.name else { return nil }
+            name = known; effort = display.effort; return
         }
-        var parts = id.split(separator: "-").map(String.init)
-        guard let family = parts.first, ["gemini", "claude", "gpt"].contains(family) else {
-            name = split.name ?? id; effort = split.effort; return
-        }
-        let idEffort: String?
+        guard let split = Self.split(id) else { name = display.name ?? id; effort = display.effort; return }
+        effort = split.effort ?? display.effort
+        let shortened = ModelDisplay.name(split.base, provider: .antigravity)
+        // Antigravity's own name for a model comes first, except for the ones that Pacer names alike everywhere.
+        if let known = display.name, shortened == split.base || split.base.hasPrefix("gemini-") { name = known; return }
+        name = shortened != split.base ? shortened
+            : split.base.split(separator: "-").map { $0 == "gpt" ? "GPT" : $0.capitalized }.joined(separator: " ")
+    }
+
+    /// Antigravity adds how a model thinks to its identifier, as in
+    /// `gemini-4-hydrogen-tiered-high`. Nil for a name of another form.
+    static func split(_ id: String) -> (base: String, effort: String?)? {
+        var parts = id.split(separator: "-").map(String.init), effort: String?
+        guard let family = parts.first, ["gemini", "claude", "gpt"].contains(family) else { return nil }
         if let last = parts.last, AntigravityModelCatalog.efforts.contains(last) {
-            idEffort = parts.removeLast()
+            effort = parts.removeLast()
             if parts.last == "tiered" { parts.removeLast() }
-        } else { idEffort = nil }
-        effort = idEffort ?? split.effort
-        let base = parts.joined(separator: "-")
-        let shortened = ModelDisplay.name(base, provider: .antigravity)
-        if shortened != base { name = shortened; return }
-        if let display = split.name, !display.isEmpty { name = display; return }
-        name = parts.map { $0 == "gpt" ? "GPT" : $0.capitalized }.joined(separator: " ")
+        }
+        return (parts.joined(separator: "-"), effort)
     }
 }

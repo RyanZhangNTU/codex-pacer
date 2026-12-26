@@ -43,6 +43,12 @@ package struct HarnessQuotaGroups: Sendable {
         L10n.text(labelPrefix + "." + id, language: language)
     }
 
+    /// Whose window it is, by an ID like "antigravity:gemini-weekly".
+    package func group(ofWindow id: String) -> String? {
+        let name = id.split(separator: ":").last ?? ""
+        return ids.first { name.hasPrefix($0 + "-") }
+    }
+
     package func selected(_ snapshot: QuotaSnapshot?, saved: String?) -> QuotaSnapshot? {
         guard let snapshot else { return nil }
         let id = selection(in: snapshot, saved: saved)

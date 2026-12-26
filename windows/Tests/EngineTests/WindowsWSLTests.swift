@@ -41,6 +41,13 @@ private final class WSLLaunches: @unchecked Sendable {
         lock.lock(); values.append((request, input, child)); lock.unlock(); return child
     }
     func all() -> [(ChildProcessRequest, Data, WSLChild)] { lock.lock(); defer { lock.unlock() }; return values }
+    func children(in distro: String, provider: AgentProvider) -> [WSLChild] {
+        all().compactMap { request, input, child in
+            guard request.arguments[1] == distro else { return nil }
+            let codex = String(decoding: input, as: UTF8.self).contains(" ssh-lifetime ")
+            return codex == (provider == .codex) ? child : nil
+        }
+    }
 }
 private actor WSLUpdates {
     var snapshot: RealtimeActivitySnapshot?
@@ -59,7 +66,58 @@ private final class WSLFrames: @unchecked Sendable {
     }
     func latest() -> EngineSnapshot? { lock.lock(); defer { lock.unlock() }; return frames.last }
     func count() -> Int { lock.lock(); defer { lock.unlock() }; return frames.count }
+    func snapshots() -> [EngineSnapshot] { lock.lock(); defer { lock.unlock() }; return frames }
     func result(_ id: String) -> [String: Any]? { lock.lock(); defer { lock.unlock() }; return results.last { $0["id"] as? String == id } }
+}
+private final class WSLClockWatch: ActivityFileWatch {
+    func stop() {}
+}
+private func clockReply(_ profile: WindowsWSLProfile, clockMS: Any?) throws -> Data {
+    let data = try JSONEncoder().encode(profile)
+    var row = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    row["clockMS"] = clockMS
+    return try JSONSerialization.data(withJSONObject: row)
+}
+private actor WSLClockProbe {
+    let profile: WindowsWSLProfile
+    var lag: Int
+    var running = true
+    var probes: [String] = []
+    var runningChecks = 0
+    var hold = false
+    var held: CheckedContinuation<Void, Never>?
+    init(_ profile: WindowsWSLProfile, lag: Int) { self.profile = profile; self.lag = lag }
+    func setLag(_ ms: Int) { lag = ms }
+    func stop() { running = false }
+    func holdNext() { hold = true }
+    func release() { held?.resume(); held = nil }
+    func capture(_ args: [String]) async -> Data? {
+        if args.first == "--list" {
+            if args.contains("--running") {
+                runningChecks += 1
+                if !running { return Data("Second\n".utf8) }
+            }
+            return Data((profile.distro + "\nSecond\n").utf8)
+        }
+        let name = args[1]
+        probes.append(name)
+        let ms = Int(Date().timeIntervalSince1970 * 1000) - (name == profile.distro ? lag : 0)
+        if hold {
+            hold = false
+            await withCheckedContinuation { held = $0 }
+        }
+        return try? clockReply(profile, clockMS: ms)
+    }
+}
+private extension EngineRuntime {
+    func finishWSLDiscovery() async {
+        while let task = wslDiscovery { await task.value }
+    }
+    func tickWSLFallback() async throws {
+        let epoch = try XCTUnwrap(wslFallbackEpoch)
+        runWSLFallback(epoch: epoch)
+        await finishWSLDiscovery()
+    }
 }
 final class WindowsWSLTests: XCTestCase {
     private func profile(distro: String = "Fixture Linux", user: String = "synthetic", uid: UInt32 = 1000,
@@ -69,6 +127,22 @@ final class WindowsWSLTests: XCTestCase {
     }
     private func activate(_ registry: WindowsWSLRegistry, _ profile: WindowsWSLProfile) {
         XCTAssertTrue(registry.accept([profile], installed: [profile.distro.lowercased()], ticket: registry.begin()))
+    }
+    private func clockCommand(_ method: String, _ params: [String: Any] = [:]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: ["protocolVersion": 1, "id": UUID().uuidString, "method": method, "params": params])
+    }
+    private func monitorClocks(lag: Int) async throws -> (EngineRuntime, WSLClockProbe, WindowsWSLRegistry, WSLLaunches, WSLFrames) {
+        let probe = WSLClockProbe(profile(), lag: lag), launches = WSLLaunches(), frames = WSLFrames()
+        let services = WindowsWSLServices(capture: { _, args, _, _ in await probe.capture(args) },
+            start: { launches.launch($0, input: $1, output: $2, ended: $3) }, watchRegistrations: { _ in WSLClockWatch() })
+        let runtime = EngineRuntime(demo: false, dismissalStore: nil, desktopServices: .init(), wslServices: services, output: { frames.append($0) })
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { await probe.release(); await runtime.stop(); try? FileManager.default.removeItem(at: root) }
+        _ = await runtime.receive(try clockCommand("initialize", ["enabledProviders": ["codex", "claude"], "monitorWSL": true,
+            "monitorSSH": false, "codexHome": EngineCodexSourceReport.path(root), "claudeHome": EngineCodexSourceReport.path(root)]))
+        await runtime.finishWSLDiscovery()
+        return (runtime, probe, services.registry, launches, frames)
     }
     func testDistributionDecodingAndPathConversionCannotBorrowAnotherSource() throws {
         let values = "\u{feff}Fixture Linux\r\nUbuntu-24.04\r\n"
@@ -448,6 +522,153 @@ final class WindowsWSLTests: XCTestCase {
         }
         XCTAssertTrue(settled, "The queued manual refresh should finish and leave Settings out of Checking")
         XCTAssertEqual(registry.installations, ["Fixture Linux"])
+    }
+
+    func testWSLClockUsesCaptureSpanAndKeepsJitterWithinFiveSeconds() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000), end = start.addingTimeInterval(20)
+        let last = 1_800_000_020_000
+        func offset(_ sample: Any?, known: Int = 0) throws -> Int {
+            let probe = try JSONDecoder().decode(WindowsWSLProbe.self, from: clockReply(profile(), clockMS: sample))
+            XCTAssertEqual(probe.profile, profile())
+            return probe.offset(start: start, end: end, known: known)
+        }
+        XCTAssertEqual(try offset(last - 12_000), 0)
+        XCTAssertEqual(try offset(last - 23_000), 0)
+        XCTAssertEqual(try offset(last + 3_000), 0)
+        XCTAssertEqual(try offset(last - 7_200_000), 7_200_000)
+        XCTAssertEqual(try offset(last + 7_200_000), -7_200_000)
+        XCTAssertEqual(try offset(last - 7_195_000, known: 7_200_000), 7_200_000)
+        XCTAssertEqual(try offset(last - 7_194_999, known: 7_200_000), 7_194_999)
+        XCTAssertEqual(try offset(last, known: 7_200_000), 0)
+        let invalid: [Any?] = [nil, "bad", true, -1, Int.max]
+        for garbage in invalid {
+            XCTAssertEqual(try offset(garbage), 0)
+        }
+    }
+
+    func testAlignedWSLClocksLeaveNoFallback() async throws {
+        let (runtime, probe, registry, launches, _) = try await monitorClocks(lag: 0)
+        XCTAssertEqual(launches.all().count, 4)
+        XCTAssertTrue(registry.snapshot().clockOffsets.isEmpty)
+        let epoch = await runtime.wslFallbackEpoch, checks = await probe.runningChecks
+        XCTAssertNil(epoch)
+        await runtime.maintenanceRefresh()
+        await runtime.finishWSLDiscovery()
+        let probes = await probe.probes, after = await probe.runningChecks
+        XCTAssertEqual(probes.count, 2)
+        XCTAssertEqual(checks, after)
+    }
+
+    func testWSLClockCorrectionRetriesOnlyTheTwoAffectedHelpersOnce() async throws {
+        let (runtime, probe, registry, launches, frames) = try await monitorClocks(lag: 7_200_000)
+        let first = profile(), old = launches.all()
+        XCTAssertEqual(old.count, 4)
+        XCTAssertEqual(Set(registry.snapshot().clockOffsets.keys), [first.id])
+        let epoch = await runtime.wslFallbackEpoch
+        let armed = try XCTUnwrap(epoch)
+        await probe.setLag(7_197_000)
+        try await runtime.tickWSLFallback()
+        XCTAssertEqual(launches.all().count, 4)
+        XCTAssertTrue(old.allSatisfy { $0.2.isRunning })
+
+        let codex = try XCTUnwrap(launches.children(in: first.distro, provider: .codex).first)
+        let claude = try XCTUnwrap(launches.children(in: first.distro, provider: .claude).first)
+        let thread = "019a0000-0000-7000-8000-000000000001", now = Date().timeIntervalSince1970
+        try await claude.send(["kind": "status", "connected": true, "claudeHome": true])
+        try await claude.send(["kind": "claudeBatch", "records": [["kind": "prompt", "origin": "hook",
+            "sessionId": "owner", "promptId": "turn", "at": now]]])
+        let running = try await TestWait.until { frames.latest()?.tasks.contains { $0.sourceID == first.id && $0.provider == "claude" } == true }
+        XCTAssertTrue(running)
+        try await codex.send(["kind": "status", "connected": true, "sourceAvailable": true])
+        let turn: [[String: Any]] = [
+            ["method": "turn/started", "threadId": thread, "turnId": "one", "at": now],
+            ["method": "turn/completed", "threadId": thread, "turnId": "one", "status": "completed", "at": now]
+        ]
+        for event in turn { try await codex.send(["kind": "runtimeBatch", "events": [event]]) }
+        let ending = try XCTUnwrap(frames.latest()?.tasks.first { $0.sourceID == first.id && $0.unread })
+        XCTAssertEqual(frames.snapshots().flatMap(\.notices).filter { $0.kind == "completed" }.count, 1)
+        let count = frames.count()
+        await probe.setLag(0)
+        try await runtime.tickWSLFallback()
+        XCTAssertTrue(registry.snapshot().clockOffsets.isEmpty)
+        XCTAssertEqual(launches.all().count, 6)
+        for provider in [AgentProvider.codex, .claude] {
+            let affected = launches.children(in: first.distro, provider: provider)
+            XCTAssertEqual(affected.map(\.isRunning), [false, true])
+            XCTAssertEqual(launches.children(in: "Second", provider: provider).map(\.isRunning), [true])
+            await affected.first?.disconnect()
+            XCTAssertNotNil(registry.profile(id: first.id, provider: provider), "Late EOF must not revoke the new route")
+        }
+        let replacement = try XCTUnwrap(launches.children(in: first.distro, provider: .codex).last)
+        try await replacement.send(["kind": "status", "connected": true, "sourceAvailable": true])
+        try await replacement.send(["kind": "runtimeBatch", "events": turn])
+        let updates = frames.snapshots().dropFirst(count)
+        XCTAssertFalse(updates.isEmpty)
+        XCTAssertTrue(updates.allSatisfy { $0.tasks.contains { $0.id == ending.id && $0.unread } })
+        XCTAssertTrue(updates.allSatisfy { $0.tasks.contains { $0.sourceID == first.id && $0.provider == "claude" } })
+        XCTAssertFalse(updates.flatMap(\.notices).contains { $0.kind == "completed" })
+        let disarmed = await runtime.wslFallbackEpoch
+        XCTAssertNil(disarmed)
+        let checks = await probe.runningChecks
+        await runtime.runWSLFallback(epoch: armed)
+        await runtime.finishWSLDiscovery()
+        let probes = await probe.probes, after = await probe.runningChecks
+        XCTAssertEqual(probes, [first.distro, "Second", first.distro, first.distro])
+        XCTAssertEqual(after, checks)
+        XCTAssertEqual(launches.all().count, 6)
+    }
+
+    func testStoppedWSLClockIsForgottenAndOnlyRunningListIsChecked() async throws {
+        let (runtime, probe, registry, launches, _) = try await monitorClocks(lag: 7_200_000)
+        await probe.stop()
+        try await runtime.tickWSLFallback()
+        XCTAssertTrue(registry.snapshot().clockOffsets.isEmpty)
+        XCTAssertFalse(registry.snapshot().active.contains(profile().id))
+        try await runtime.tickWSLFallback()
+        let probes = await probe.probes
+        XCTAssertEqual(probes.count, 2)
+        XCTAssertEqual(launches.all().count, 4)
+        XCTAssertTrue(launches.all().allSatisfy { $0.2.isRunning == ($0.0.arguments[1] == "Second") })
+    }
+
+    func testDisablingWSLDuringClockCorrectionCancelsTheProbeAndFallback() async throws {
+        let (runtime, probe, registry, launches, _) = try await monitorClocks(lag: 7_200_000)
+        let epoch = await runtime.wslFallbackEpoch
+        await probe.setLag(0)
+        await probe.holdNext()
+        await runtime.runWSLFallback(epoch: try XCTUnwrap(epoch))
+        let started = try await TestWait.until { await probe.held != nil }
+        XCTAssertTrue(started)
+        let old = await runtime.wslDiscovery
+        _ = await runtime.receive(try clockCommand("configure", ["monitorWSL": false]))
+        await probe.release()
+        await old?.value
+        let pending = await runtime.wslDiscovery, fallback = await runtime.wslFallbackEpoch
+        XCTAssertNil(pending)
+        XCTAssertNil(fallback)
+        XCTAssertTrue(registry.snapshot().clockOffsets.isEmpty)
+        XCTAssertEqual(launches.all().count, 4)
+        XCTAssertTrue(launches.all().allSatisfy { !$0.2.isRunning })
+    }
+
+    func testWakeRechecksClocksBeforeAnOldWSLProbeReturns() async throws {
+        let (runtime, probe, registry, launches, _) = try await monitorClocks(lag: 0)
+        await probe.holdNext()
+        _ = await runtime.receive(try clockCommand("refreshWSL"))
+        let started = try await TestWait.until { await probe.held != nil }
+        XCTAssertTrue(started)
+        let old = await runtime.wslDiscovery
+        await runtime.prepareForSleep()
+        await probe.setLag(7_200_000)
+        await runtime.resumeAfterSleep()
+        await runtime.finishWSLDiscovery()
+        await probe.release()
+        await old?.value
+        XCTAssertEqual(Set(registry.snapshot().clockOffsets.keys), [profile().id])
+        let epoch = await runtime.wslFallbackEpoch
+        XCTAssertNotNil(epoch)
+        XCTAssertEqual(launches.all().filter { $0.2.isRunning }.count, 4)
+        XCTAssertEqual(launches.all().count, 8)
     }
 
     func testWSLFallbackFindsASecondProviderInARunningDistro() async throws {

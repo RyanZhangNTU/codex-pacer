@@ -2,10 +2,11 @@ import Foundation
 
 /// The service, model, folder and source that a share of work has in common.
 /// Tokens and prices follow each request's model. Running time and task counts
-/// follow the task's latest model, so a task is never split between models.
+/// follow the task's latest reply, so a task is never split between models or speeds.
 package struct HistoryGroupKey: Hashable, Sendable {
     package let provider: AgentProvider
     package let model: String?
+    package let speedMode: HistorySpeed
     package let project: String?
     package let host: String?
     package let delegated: Bool
@@ -42,11 +43,14 @@ struct HistorySpeedSample: Sendable {
 struct HistoryModelKey: Hashable, Sendable {
     let provider: AgentProvider
     let model: String
+    /// Fast replies are a series of their own.
+    let speedMode: HistorySpeed
 }
 
 /// What the cache and compactions did in one folder for one service.
 struct HistoryCachePart: Sendable {
-    let provider: AgentProvider
+    let meter: HistoryQuotaMeter
+    var provider: AgentProvider { meter.provider }
     let project, host: String?
     /// Automatic compactions, cache rewrites and the requests that could be one.
     var automatic = 0, rewrites = 0, eligible = 0
@@ -69,13 +73,13 @@ struct HistoryDayRollup: Sendable {
     var tasks: [HistoryTaskRow] = []
     var cells: [HistoryRollupCell] = []
     var speeds: [HistoryModelKey: [HistorySpeedSample]] = [:]
-    /// Observed weekly quota rise per local hour, for each service with readings.
-    var quota: [AgentProvider: [HistoryQuotaBar]] = [:]
+    /// Observed weekly quota rise per local hour, for each quota with readings.
+    var quota: [HistoryQuotaMeter: [HistoryQuotaBar]] = [:]
     /// What a point of each weekly quota was worth at the end of the day.
-    var points: [AgentProvider: HistoryQuotaPoint] = [:]
-    /// When each quota window first reached 100% this day, by service and
+    var points: [HistoryQuotaMeter: HistoryQuotaPoint] = [:]
+    /// When each quota window first reached 100% this day, by quota and
     /// window length in minutes.
-    var exhausted: [AgentProvider: [Int: [Int]]] = [:]
+    var exhausted: [HistoryQuotaMeter: [Int: [Int]]] = [:]
     var cache: [HistoryCachePart] = []
     var providers = Set<AgentProvider>()
     var peak = 0
@@ -104,7 +108,7 @@ extension HistoryAnalytics {
             change(&cells[slot, default: HistoryRollupCell(key: key, hour: slot.hour)])
         }
         func rowKey(_ row: HistoryTaskRow) -> HistoryGroupKey {
-            .init(provider: row.provider, model: row.model, project: row.project, host: row.host,
+            .init(provider: row.provider, model: row.model, speedMode: row.speedMode, project: row.project, host: row.host,
                   delegated: row.origin == .delegated, transport: row.transport)
         }
         var spans: [String: [HistoryRange]] = [:]
@@ -113,36 +117,34 @@ extension HistoryAnalytics {
             let s = item.segment
             let row = byRoot[item.root]
             let delegated = (row?.origin ?? s.origin) == .delegated
-            func key(_ model: String?) -> HistoryGroupKey {
-                .init(provider: s.provider, model: model, project: row?.project ?? item.project, host: s.host,
+            func key(_ model: String?, _ mode: HistorySpeed = .standard) -> HistoryGroupKey {
+                .init(provider: s.provider, model: model, speedMode: mode, project: row?.project ?? item.project, host: s.host,
                       delegated: delegated, transport: row?.transport ?? s.transport, subagent: s.session != item.root)
             }
-            let cycle = weekly(s.provider)
+            let cycles = weeklies(s.provider)
             for r in s.requests.values where range.contains(r.at) {
                 let model = r.model ?? s.model
-                add(key(model), at: r.at) { cell in
+                add(key(model, r.speed.known), at: r.at) { cell in
                     cell.usage.requests += 1
                     cell.usage.tokens.add(r.tokens)
                     cell.usage.api.add(pricing.value(r, provider: s.provider))
                     cell.usage.partial = cell.usage.partial || item.partial || !r.tokens.valid
                     if let cost = r.costNanoCNY { cell.usage.cny = (cell.usage.cny ?? 0) + Double(cost) / 1e9 }
                     else if s.provider == .deepseek { cell.usage.partial = true }
+                    if let cost = r.creditMicros { cell.usage.credits = (cell.usage.credits ?? 0) + Double(cost) / 1e6 }
                     // A folder's work before the first reading, or on another
                     // account, took nothing of this quota.
-                    if let point = cycle?.point(at: r.at, scope: r.scope) {
+                    if let point = cycles[HistoryQuotaMeter(s.provider, model: r.model)]?.point(at: r.at, scope: r.scope) {
                         cell.usage.share.add(pricing.share(r, provider: s.provider, point: point))
                     }
                 }
                 if let model, let sample = HistorySpeedSample(r, hour: hour(r.start ?? r.at)) {
-                    samples[HistoryModelKey(provider: s.provider, model: model), default: []].append(sample)
+                    samples[HistoryModelKey(provider: s.provider, model: model, speedMode: r.speed.known), default: []].append(sample)
                 }
             }
             for tool in s.tools.values {
                 guard let start = tool.start, range.contains(start), let cost = tool.costNanoCNY else { continue }
                 add(key(s.model), at: start) { $0.usage.cny = ($0.usage.cny ?? 0) + Double(cost) / 1e9 }
-            }
-            if range.contains(s.start), let credits = s.creditMicros {
-                add(key(s.model), at: s.start) { $0.usage.credits = ($0.usage.credits ?? 0) + Double(credits) / 1e6 }
             }
             guard !item.accounting else { continue }
             spans[item.root, default: []] += item.running.compactMap { $0.overlap(range) }
@@ -193,12 +195,12 @@ extension HistoryAnalytics {
         }
         for allowance in allowances {
             if allowance.minutes == 10080 {
-                result.quota[allowance.provider] = allowance.bars(hours.map { $0.clamped(to: range) })
-                result.points[allowance.provider] = allowance.latest
+                result.quota[allowance.meter] = allowance.bars(hours.map { $0.clamped(to: range) })
+                result.points[allowance.meter] = allowance.latest
             }
             // Only a rise to 100% counts, so a window that is still full from an earlier day is not counted again.
             let times = allowance.cycles.compactMap(\.exhausted).filter(range.contains)
-            if !times.isEmpty { result.exhausted[allowance.provider, default: [:]][allowance.minutes] = times }
+            if !times.isEmpty { result.exhausted[allowance.meter, default: [:]][allowance.minutes] = times }
         }
         result.cache = cacheParts(in: range) { byRoot[$0.root]?.project ?? $0.project }
         return result
@@ -227,13 +229,18 @@ final class HistoryRollupCache: @unchecked Sendable {
     }
     private let lock = NSLock()
     private var entries: [Int: Entry] = [:]
-    private var shared: (context: Context, at: Int, prices: HistoryPrices)?
+    private var shared: (context: Context, at: Int, backfills: Int, prices: HistoryPrices)?
+    private var filled = 0
 
-    func prices(_ context: Context) -> (at: Int, prices: HistoryPrices)? {
-        lock.withLock { shared.flatMap { $0.context == context ? ($0.at, $0.prices) : nil } }
+    /// How often logs of earlier times were read. An estimate that was begun
+    /// before the last time lacks what they told.
+    var backfills: Int { lock.withLock { filled } }
+    func noteBackfill() { lock.withLock { filled += 1 } }
+    func prices(_ context: Context) -> (at: Int, backfills: Int, prices: HistoryPrices)? {
+        lock.withLock { shared.flatMap { $0.context == context ? ($0.at, $0.backfills, $0.prices) : nil } }
     }
-    func store(_ prices: HistoryPrices, at: Int, context: Context) {
-        lock.withLock { shared = (context, at, prices) }
+    func store(_ prices: HistoryPrices, at: Int, backfills: Int, context: Context) {
+        lock.withLock { shared = (context, at, backfills, prices) }
     }
 
     func lookup(_ day: Int, context: Context, now: Int, prices: HistoryPrices, revision: (Int) -> UInt64) -> HistoryDayRollup? {
@@ -320,10 +327,10 @@ extension HistoryRecorder {
     // the first reading after a day what was used since its last one. While
     // this Mac slept or was away, that can be days off.
     private func rollupParts(_ day: DateInterval, calendar: Calendar, pricing: HistoryPricing, epoch: Epoch) async throws
-        -> (days: [HistoryDay], earlier: [AgentProvider: [HistoryCharge]], keys: Set<Int>) {
+        -> (days: [HistoryDay], earlier: [HistoryQuotaMeter: [HistoryCharge]], keys: Set<Int>) {
         let loaded = try await loadTaskParts(in: day, calendar: calendar, revision: pricing.revision, epoch: epoch)
         let start = day.start.historyMS, end = day.end.historyMS, span = HistoryShard.span
-        var keys = loaded.keys, context: [HistoryDay] = [], charges: [AgentProvider: [HistoryCharge]] = [:]
+        var keys = loaded.keys, context: [HistoryDay] = [], charges: [HistoryQuotaMeter: [HistoryCharge]] = [:]
         var first: [AgentProvider: Int] = [:], last: [AgentProvider: Int] = [:]
         func note(_ part: HistoryDay) {
             for q in part.quota where q.serviceWide {
@@ -339,7 +346,9 @@ extension HistoryRecorder {
                 var part = HistoryDay.joinedImports(parts)
                 note(part)
                 for s in part.segments.values where epoch.scopes[s.provider] != nil {
-                    charges[s.provider, default: []] += s.requests.values.map { HistoryCharge($0, provider: s.provider, pricing: pricing) }
+                    for r in s.requests.values {
+                        charges[HistoryQuotaMeter(s.provider, model: r.model), default: []].append(HistoryCharge(r, provider: s.provider, pricing: pricing))
+                    }
                 }
                 part.segments.removeAll()
                 context.append(part)

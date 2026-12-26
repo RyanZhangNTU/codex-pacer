@@ -58,7 +58,7 @@ private struct OverviewEndingRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     TaskPlaces(places: item.places).font(.system(size: 11.5))
                     Spacer(minLength: 0).layoutPriority(-1)
-                    TaskModel(name: item.model, effort: item.effort, provider: item.provider).opacity(item.unread ? 1 : 0.7)
+                    TaskModel(name: item.model, effort: item.effort, speedMode: item.speedMode, provider: item.provider).opacity(item.unread ? 1 : 0.7)
                 }
             }
             OverviewChatButton(open: openChat).frame(width: 22, height: 22).padding(.leading, -2)
@@ -79,11 +79,17 @@ struct OverviewTodayCard: View {
     /// Nil until the first read. The card stands empty then, so the page keeps its place.
     let usage: HistoryUsage?
     /// How much of each weekly quota today has used.
-    let quotas: [AgentProvider: Double]
+    let quotas: [HistoryQuotaMeter: Double]
     let open: () -> Void
     @State private var hovered = false
     private typealias F = HistoryFormat
 
+    /// One reading per service: of several quotas, the one used most.
+    static func readings(_ quotas: [HistoryQuotaMeter: Double]) -> [(meter: HistoryQuotaMeter, used: Double)] {
+        Dictionary(grouping: quotas.sorted { HistoryQuotaMeter.orderedBefore($0.key, $1.key) }, by: \.key.provider)
+            .compactMap { _, own in own.max { $0.value < $1.value }.map { ($0.key, $0.value) } }
+            .sorted { HistoryQuotaMeter.orderedBefore($0.meter, $1.meter) }
+    }
     static func numbers(_ usage: HistoryUsage?) -> [(HistoryMetric, String)] {
         let used = usage.flatMap { $0.tokens.total > 0 ? $0 : nil }, time = usage?.runningMS ?? 0
         return [(.tokens, used.map { F.tokens(Double($0.tokens.total)) } ?? "—"), (.value, F.dollars(used?.apiDollars)),
@@ -99,11 +105,11 @@ struct OverviewTodayCard: View {
                     Spacer(minLength: 12)
                     HistoryNumber(name: L10n.text("overview.quota_used")) {
                         HStack(spacing: 10) {
-                            ForEach(quotas.keys.sorted(by: HarnessRegistry.orderedBefore), id: \.self) { provider in
+                            ForEach(Self.readings(quotas), id: \.meter) { meter, used in
                                 HStack(spacing: 4) {
-                                    ProviderAppIcon(provider: provider, size: 14)
-                                    Text(F.percent(quotas[provider])).historyValue()
-                                }.accessibilityElement(children: .combine).accessibilityLabel(provider.displayName + " " + F.percent(quotas[provider]))
+                                    ProviderAppIcon(provider: meter.provider, size: 14)
+                                    Text(F.percent(used)).historyValue()
+                                }.accessibilityElement(children: .combine).accessibilityLabel(meter.name + " " + F.percent(used))
                             }
                         }
                     }

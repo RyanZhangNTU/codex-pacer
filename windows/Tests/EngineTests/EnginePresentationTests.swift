@@ -34,6 +34,7 @@ final class EnginePresentationTests: XCTestCase {
         // A new model without an effort clears the old one, so the change reports its effort too.
         tasks[1].applyRuntime(["method": "metadata", "threadId": tasks[1].threadID!, "model": "gpt-6.2-sol", "reasoningEffort": "high",
                                "at": now.timeIntervalSince1970])
+        tasks[1].speedMode = .fast
         let wire = EnginePresentation(activities: tasks, requests: [], inbox: CompletionInbox(), hideProjects: false, at: now)
         let line = try XCTUnwrap(wire.rows.first?.subagentLines?.first { $0.typeTag == "Check rows" })
         var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(line)) as? [String: Any])
@@ -41,6 +42,8 @@ final class EnginePresentationTests: XCTestCase {
         let expected = ActivityTaskRowPresentation.subagentLine(tasks[1], options: .init(), at: now)
         XCTAssertEqual(fields["title"] as? String, expected.title, "A Codex subagent's line says what it is doing")
         XCTAssertEqual(fields["model"] as? String, expected.model)
+        XCTAssertEqual((fields["row"] as? [String: Any])?["speedMode"] as? Int, 2)
+        XCTAssertTrue(line.accessibilityText.hasSuffix(L10n.text("collab.fast")))
         XCTAssertTrue((fields["model"] as? String ?? "").hasPrefix("Sol 6.2 "), "The model carries its reasoning effort")
         for key in ["typeTag", "nameTag", "title", "model", "statusText", "time"] { fields.removeValue(forKey: key) }
         let old = try JSONDecoder().decode(EngineSubagentLine.self, from: JSONSerialization.data(withJSONObject: fields))
@@ -161,6 +164,7 @@ final class EnginePresentationTests: XCTestCase {
             var value = CodexDelegationLink(parentID: claude.id, label: "Run \(number)", mode: .task, write: false, worktree: false,
                 status: ended ? .ok : .running, started: now.addingTimeInterval(Double(number) - 60),
                 directory: FileManager.default.temporaryDirectory.appendingPathComponent("pacer-run-\(number)"))
+            value.fast = true
             if ended { value.ended = now.addingTimeInterval(-2) }
             return value
         }
@@ -180,6 +184,7 @@ final class EnginePresentationTests: XCTestCase {
         XCTAssertEqual(folded.delegatedText, L10n.text("delegation.badge", 1), "The chip counts only the runs still running")
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(folded)) as? [String: Any])
         XCTAssertEqual((fields["delegations"] as? [[String: Any]])?.first?["modeTag"] as? String, L10n.text("delegation.mode.task"))
+        XCTAssertEqual((fields["delegations"] as? [[String: Any]])?.first?["speedMode"] as? Int, 2)
         XCTAssertNil(fields["modeTag"])
         XCTAssertEqual(fields["delegationsFolded"] as? String, L10n.text("delegation.folded", 2))
         let whole = try row(3)

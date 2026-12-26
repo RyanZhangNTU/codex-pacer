@@ -9,7 +9,10 @@ final class HistoryEstimatorTests: XCTestCase {
         cal.timeZone = TimeZone(secondsFromGMT: 0)!
         return cal
     }
-    private func fixture(_ provider: AgentProvider, seed: Int, caps: [Double], missing: Bool = false, sleep: Bool = false) throws -> HistoryQuotaEstimator {
+    /// `fine`: the meter reports fractions of a percent, as Antigravity's can.
+    private func fixture(_ meter: HistoryQuotaMeter, seed: Int, caps: [Double], missing: Bool = false, sleep: Bool = false,
+                         fine: Bool = false) throws -> HistoryQuotaEstimator {
+        let provider = meter.provider
         // Independent price arithmetic drives the simulated server. 10-minute
         // observations arrive up to 115s late. Other devices burst twice per day.
         var samples: [HistoryQuota] = [], requests: [HistoryRequest] = []
@@ -34,10 +37,11 @@ final class HistoryEstimatorTests: XCTestCase {
                         let count = amount * scale
                         let read = count * hit / 100, output = count / 50
                         let write = provider == .claude ? count / 20 : 0
+                        let counts = provider != .antigravity || name.hasPrefix("gemini") == (meter.group == "gemini")
                         let fresh = count - read - write - output
                         let cost = Double(fresh) * prices.0 + Double(read) * prices.1 + Double(write) * prices.2 + Double(output) * prices.3
                         // Fable counts double against a Claude plan.
-                        spent += cost / 1e6 * (name.contains("fable") ? 2 : 1) / (holiday ? 2 : 1)
+                        if counts { spent += cost / 1e6 * (name.contains("fable") ? 2 : 1) / (holiday ? 2 : 1) }
                         requests.append(.init(id: String(requests.count), at: time - 1000, model: name,
                             tokens: .init(input: fresh, read: read, write: write, write5m: 0, write1h: write, output: output), scope: "a"))
                     }
@@ -47,16 +51,21 @@ final class HistoryEstimatorTests: XCTestCase {
                         add("gpt-6.2-astra", 924, (8, 0.4, 8, 40))
                         add("gpt-6.2-sol", 70, (2, 0.1, 2, 10))
                         add("codex-auto-review", 6, (2, 0.1, 2, 10))
+                    } else if provider == .antigravity {
+                        // Both quotas fill at once, each from its own models.
+                        add("gemini-4-neon", 1250, (3, 0.15, 3, 15))
+                        add("gemini-4-carbon", 500, (4, 0.2, 4, 20))
+                        add("claude-opus-5-5", 1000, (4, 0.2, 4, 20))
                     } else {
                         add("claude-opus-5-5", 600, (4, 0.2, 8, 20))
                         add("claude-fable-5-2", 300, (8, 0.2, 16, 40))
                         add("claude-haiku-5-5", 100, (0.1, 0.01, 0.2, 0.5))
                     }
-                    if (tick + seed) % 72 < 17 { spent += Double(random(80) + 30) / 1000 }
+                    if (tick + seed) % 72 < 17 { spent += Double(random(80) + 30) / 1000 * (provider == .antigravity ? cap / 100 : 1) }
                 }
-                let used = min(100, (100 * spent / cap).rounded())
+                let used = min(100, fine ? 100 * spent / cap : (100 * spent / cap).rounded())
                 samples.append(.init(provider: provider, scope: "a", window: "w", minutes: 10080, reset: start + week,
-                                     at: observed, used: used, gap: missing && tick == 351 || sleep && start == base + week && tick == 60))
+                                     at: observed, used: used, group: meter.group, gap: missing && tick == 351 || sleep && start == base + week && tick == 60))
             }
         }
         return try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, pricing: .bundled(),
@@ -69,7 +78,7 @@ final class HistoryEstimatorTests: XCTestCase {
     private func simulate(sleep: Bool) throws {
         var eligible = 0, falseReductions = 0, comparisons = 0, reductions = 0
         var errors: [Double] = []
-        for provider in [AgentProvider.codex, .claude] {
+        for provider in [HistoryQuotaMeter.codex, .claude] {
             var serviceErrors: [Double] = []
             for seed in 1...6 {
                 let caps = [100.0, 100, 100, 95, 85]
@@ -88,13 +97,50 @@ final class HistoryEstimatorTests: XCTestCase {
                     }
                 }
             }
-            print("simulation sleep=\(sleep) \(provider.rawValue) n=\(serviceErrors.count) meanAbsolutePercent=\(serviceErrors.reduce(0,+) / Double(serviceErrors.count)) worst=\(serviceErrors.max()!)")
+            print("simulation sleep=\(sleep) \(provider.name) n=\(serviceErrors.count) meanAbsolutePercent=\(serviceErrors.reduce(0,+) / Double(serviceErrors.count)) worst=\(serviceErrors.max()!)")
             errors += serviceErrors
         }
         print("simulation sleep=\(sleep) meanAbsolutePercent=\(errors.reduce(0,+) / Double(errors.count)) falseReductions=\(falseReductions)/\(comparisons) eligible=\(eligible)/36 detected=\(reductions)/12")
         XCTAssertEqual(eligible, 36)
         XCTAssertEqual(falseReductions, 0); XCTAssertEqual(reductions, 12)
         XCTAssertLessThan(errors.max()!, 5)
+    }
+
+    func testAntigravityCrossingsSurviveARestart() throws {
+        let id = String(repeating: "a", count: 22)
+        let samples = [5, 6, 100 * (1 - 0.93), 7.1, 7.9999, 8].enumerated().map { i, used in
+            HistoryQuota(provider: .antigravity, scope: id, window: id, minutes: 10080, reset: base + week,
+                         at: base + i * 1000, used: used, group: "gemini")
+        }
+        let stored = try HistoryShard.encode(.init(quota: samples), base: base)
+        for readings in [samples, try HistoryShard.decode(stored, base: base).quota] {
+            let estimate = try XCTUnwrap(HistoryQuotaEstimator(samples: readings, requests: [], pricing: .bundled(),
+                calendar: calendar, now: base + 6000))
+            XCTAssertEqual(estimate.cycles.first?.observations.map(\.at), [base + 2000, base + 5000])
+            XCTAssertEqual(estimate.cycles.first?.observations.map(\.points), [1, 1])
+        }
+    }
+
+    /// Each of Antigravity's quotas gets its own limit from its own models,
+    /// whether the meter moves in whole percents or in fractions.
+    func testAntigravitysTwoQuotasAreEstimatedApart() throws {
+        for (group, cap) in [("gemini", 60.0), ("3p", 40.0)] {
+            for fine in [false, true] {
+                for seed in 1...4 {
+                    let meter = HistoryQuotaMeter(.antigravity, group: group), caps = [cap, cap, cap * 0.85]
+                    let result = try fixture(meter, seed: seed, caps: caps, sleep: true, fine: fine)
+                    XCTAssertEqual(result.meter, meter)
+                    for (cycle, cap) in zip(result.cycles, caps) {
+                        XCTAssertEqual(try XCTUnwrap(cycle.point) * 100 / cap, 1, accuracy: 0.05, "\(group) \(fine) \(seed)")
+                    }
+                    let end = base + caps.count * week, report = result.presentation(in: end - week..<end, bins: [])
+                    XCTAssertEqual(report.cycles.last?.possibleReduction, true)
+                    XCTAssertEqual(report.meter, meter)
+                    XCTAssertEqual(report.models.map(\.model), try HistoryPricing.bundled().newest(meter, at: end).map(\.id))
+                    XCTAssertTrue(report.models.allSatisfy { $0.tokens > 0 })
+                }
+            }
+        }
     }
 
     // Each cycle starts with a one-point rise, then one rise per request and
@@ -123,6 +169,68 @@ final class HistoryEstimatorTests: XCTestCase {
     }
     /// The helper's limits in Astra 6.2 output tokens, at $40 per million.
     private func tokens(_ dollars: Double?) throws -> Double { try XCTUnwrap(dollars) * 25_000 }
+
+    func testUltrafastUsesThePlanRateForBothWindowsAndTheAPIRateForValue() throws {
+        for minutes in [300, 10080] {
+            var samples = [HistoryQuota](), requests = [HistoryRequest]()
+            for i in 0...10 {
+                let at = base + i * 900_000
+                samples.append(.init(provider: .codex, scope: "a", window: "w", minutes: minutes,
+                                     reset: base + minutes * 60_000, at: at, used: Double(i)))
+                guard i > 0 else { continue }
+                // Each costs one point. During the promotion the Ultrafast requests cost half as many API dollars.
+                let ultra = i.isMultiple(of: 2)
+                requests.append(.init(id: String(i), at: at, model: "gpt-6.2-astra",
+                    tokens: .init(input: 0, read: 0, write: 0, output: ultra ? 1000 : 6000),
+                    speed: ultra ? .ultrafast : .standard, scope: "a"))
+            }
+            let end = base + 9_000_001
+            let estimate = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests,
+                pricing: .bundled(), calendar: calendar, now: end))
+            let cycle = try XCTUnwrap(estimate.presentation(in: base..<end, bins: []).cycles.last)
+            XCTAssertEqual(try XCTUnwrap(cycle.apiDollars), 24, accuracy: 1e-9)
+            XCTAssertEqual(try XCTUnwrap(cycle.value), 1.8, accuracy: 1e-9)
+            XCTAssertEqual(try XCTUnwrap(estimate.bar(base..<end).local), 10, accuracy: 1e-9)
+        }
+    }
+
+    func testClaudeFastLeavesTheLimitAndNewestModelMixAlone() throws {
+        for minutes in [300, 10080] {
+            let end = base + minutes * 60_000, ticks = minutes / 10
+            let perPoint = ticks / 10
+            var samples = [HistoryQuota](), standard = [HistoryRequest](), fast = [HistoryRequest]()
+            // Ten points over the window. Each Standard reply costs $0.20.
+            for i in 0..<ticks {
+                let at = base + i * 600_000
+                samples.append(.init(provider: .claude, scope: "a", window: "w", minutes: minutes,
+                                     reset: end, at: at, used: Double((i + 1) / perPoint)))
+                guard (i + 1).isMultiple(of: perPoint) else { continue }
+                standard.append(.init(id: "s\(i)", at: at - 700_000, model: "claude-opus-5-6",
+                    tokens: .init(input: 0, read: 0, write: 0, output: 10_000), speed: .standard, scope: "a"))
+                fast.append(.init(id: "f\(i)", at: at, model: "claude-fable-5-2",
+                    tokens: .init(input: 0, read: 100_000, write: 0, output: 100), speed: .fast, scope: "a"))
+                fast.append(.init(id: "u\(i)", at: at, model: "unknown",
+                    tokens: .init(input: 50_000, read: 0, write: 0, output: 0), speed: .fast, scope: "a"))
+                fast.append(.init(id: "p\(i)", at: at, tokens: .init(output: 100), speed: .fast, partial: true))
+            }
+            func report(_ requests: [HistoryRequest]) throws -> HistoryAllowance {
+                let estimate = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests,
+                    pricing: .bundled(), calendar: calendar, now: end))
+                return estimate.presentation(in: base..<(end - 600_000 + 1), bins: [])
+            }
+            let original = try report(standard), mixed = try report(standard + fast)
+            let before = try XCTUnwrap(original.cycles.last), after = try XCTUnwrap(mixed.cycles.last)
+            XCTAssertEqual(try XCTUnwrap(before.apiDollars), 20, accuracy: 1e-9)
+            XCTAssertEqual(after.apiDollars, before.apiDollars)
+            XCTAssertEqual(after.value, before.value)
+            XCTAssertEqual(after.support, before.support)
+            XCTAssertFalse(after.partial)
+            XCTAssertFalse(mixed.total.partial)
+            XCTAssertEqual(mixed.total.local, original.total.local)
+            XCTAssertEqual(original.models.count, 3)
+            XCTAssertEqual(mixed.models, original.models)
+        }
+    }
 
     func testWeeklyEstimateUsesSparseLocalSpansAmongEmptyRises() throws {
         for inputs in [[1000], [980, 1020], [970, 990, 1010, 1030]] {

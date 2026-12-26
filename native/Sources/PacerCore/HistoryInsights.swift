@@ -36,16 +36,16 @@ struct HistoryInsightList {
         candidates.append((priority, abs(value), line))
     }
 
-    mutating func exhausted(_ service: AgentProvider, minutes: Int, count: Int) {
+    mutating func exhausted(_ meter: HistoryQuotaMeter, minutes: Int, count: Int) {
         guard count > 0 else { return }
         let key = minutes == 300 ? "history.insight.short" : "history.insight.weekly"
-        add(0, Double(count), .exhausted, service, L10n.text(key, service.displayName), window: minutes)
+        add(0, Double(count), .exhausted, meter.provider, L10n.text(key, meter.phrase), window: minutes)
     }
 
-    mutating func cap(_ service: AgentProvider, minutes: Int, change delta: Double) {
+    mutating func cap(_ meter: HistoryQuotaMeter, minutes: Int, change delta: Double) {
         guard abs(delta) >= 10 - 1e-7 else { return }
         let key = delta < 0 ? "history.insight.capDown" : "history.insight.capUp"
-        add(delta < 0 ? 1 : 2, delta, .allowance, service, L10n.text(key, service.displayName, Self.percent(delta)), window: minutes)
+        add(delta < 0 ? 1 : 2, delta, .allowance, meter.provider, L10n.text(key, meter.phrase, Self.percent(delta)), window: minutes)
     }
 
     mutating func compare(_ metric: HistoryInsight.Kind, _ current: Int, _ previous: Int, minimum: Int, service: AgentProvider?) {
@@ -57,11 +57,11 @@ struct HistoryInsightList {
     }
 
     /// Medians from at least ten requests in each period.
-    mutating func speed(_ service: AgentProvider, model: String, name: String, rate: Double, earlier: Double) {
+    mutating func speed(_ service: AgentProvider, model: String, mode: HistorySpeed, name: String, rate: Double, earlier: Double) {
         guard earlier > 0 else { return }
         let loss = (1 - rate / earlier) * 100
         guard loss >= 15 - 1e-7 else { return }
-        add(3, -loss, .slower, service, L10n.text("history.insight.slower", name, Self.percent(loss), comparison), model: model)
+        add(3, -loss, .slower, service, L10n.text("history.insight.slower", [name, mode.name].compactMap { $0 }.joined(separator: " "), Self.percent(loss), comparison), model: model)
     }
 
     mutating func rewrites(_ cache: HistoryCache, previous prior: HistoryCache, service: AgentProvider?) {
@@ -86,10 +86,10 @@ extension HistoryAnalytics {
         var list = HistoryInsightList(period: query.period)
         if query.project == nil {
             for window in page.quota {
-                list.exhausted(window.provider, minutes: window.minutes, count: window.exhaustedCount)
+                list.exhausted(window.meter, minutes: window.minutes, count: window.exhaustedCount)
                 guard window.minutes == 10080, let cycle = window.cycles.last(where: { $0.last >= current.lowerBound && $0.start < current.upperBound }),
                       let delta = cycle.changePercent, cycle.apiDollars != nil else { continue }
-                list.cap(window.provider, minutes: window.minutes, change: delta)
+                list.cap(window.meter, minutes: window.minutes, change: delta)
             }
         }
         if let a = page.usage, let b = page.previous {
@@ -99,8 +99,8 @@ extension HistoryAnalytics {
             for row in speed {
                 guard let rate = row.overall.median, row.overall.samples >= 10, let previous = row.previous,
                       let earlier = previous.median, previous.samples >= 10, earlier > 0,
-                      compared.insert(row.provider.rawValue + "/" + row.model).inserted else { continue }
-                list.speed(row.provider, model: row.model, name: row.name, rate: rate, earlier: earlier)
+                      compared.insert(row.provider.rawValue + "/" + row.model + "/\(row.speedMode.rawValue)").inserted else { continue }
+                list.speed(row.provider, model: row.model, mode: row.speedMode, name: row.name, rate: rate, earlier: earlier)
             }
             if let cache, let prior = self.cache(in: bounds.previous) {
                 list.rewrites(cache, previous: prior, service: query.provider)
