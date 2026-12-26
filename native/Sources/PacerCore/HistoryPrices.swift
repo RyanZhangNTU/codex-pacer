@@ -43,14 +43,14 @@ struct HistoryPrices: Equatable, Sendable {
 }
 
 extension HistoryRecorder {
-    /// The shared estimate, made again after an hour.
+    /// The shared estimate, made again after an hour or once earlier logs were read.
     func prices(now: Date, calendar: Calendar, context: HistoryRollupCache.Context) async throws -> HistoryPrices {
         guard !context.scopes.isEmpty else { return .init() }
-        let known = rollupCache.prices(context)
-        if let known, abs(now.historyMS - known.at) < 3_600_000 { return known.prices }
+        let known = rollupCache.prices(context), backfills = rollupCache.backfills
+        if let known, known.backfills == backfills, abs(now.historyMS - known.at) < 3_600_000 { return known.prices }
         let data = try await analytics(HistoryQuery(.day, anchor: now), now: now, calendar: calendar)
         let prices = HistoryPrices(data.allowances, keeping: known?.prices ?? .init())
-        rollupCache.store(prices, at: now.historyMS, context: context)
+        rollupCache.store(prices, at: now.historyMS, backfills: backfills, context: context)
         return prices
     }
 }

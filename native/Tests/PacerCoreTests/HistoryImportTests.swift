@@ -665,6 +665,13 @@ final class HistoryImportTests: XCTestCase {
             if i == 3 { lines += Array(repeating: line(t, "event_msg", #""type":"agent_message""#), count: 520) }
         }
         try write("sessions/2026/12/15/rollout-\(thread).jsonl", lines)
+        // The estimate that every page shares, which an open page has asked for before the import.
+        func estimated() async throws -> Int {
+            let context = HistoryRollupCache.Context(await recorder.currentEpoch(), calendar: .current, pricing: try .current())
+            return try await recorder.prices(now: now, calendar: .current, context: context).windows.count
+        }
+        let none = try await estimated()
+        XCTAssertEqual(none, 0)
         let result = try await recorder.startImport(sources)
         XCTAssertTrue(result.unlinkedCycles.isEmpty)
         let days = await recorder.records(in: interval)
@@ -681,6 +688,31 @@ final class HistoryImportTests: XCTestCase {
         let full = try HistoryAnalytics(days: days, query: query, now: now, pricing: .bundled())
         XCTAssertEqual(cycle.observations.map(\.weight.raw), full.weekly(.codex)?.cycles.last?.observations.map(\.weight.raw))
         XCTAssertLessThan(data.work.reduce(0) { $0 + $1.segment.requests.count }, requests.count)
+
+        let known = try await estimated()
+        XCTAssertEqual(known, 1)
+        func shares() async throws -> [Double] {
+            let list = try await recorder.taskIndex(HistoryTaskQuery(), now: now).rows
+            var result = [Double]()
+            for row in list {
+                let page = try await recorder.analytics(HistoryQuery(.day, anchor: row.last.historyDate), now: now, shared: true).dayPage()
+                let shown = try XCTUnwrap(page.tasks.first { $0.id == row.id })
+                XCTAssertEqual(row.usage.share.points, shown.usage.share.points, accuracy: 0.001)
+                result.append(row.usage.share.points)
+            }
+            return result
+        }
+        let imported = try await shares()
+        XCTAssertEqual(imported.count, 1); XCTAssertGreaterThan(imported.first ?? 0, 0)
+
+        // Nobody reads the meter between Clear and the next import.
+        try await recorder.clear()
+        let cleared = try await estimated()
+        XCTAssertEqual(cleared, 0)
+        let again = try await recorder.startImport(sources)
+        XCTAssertEqual([again.requests, again.unlinkedCycles.count], [13, 0])
+        let repeated = try await shares()
+        XCTAssertEqual(repeated, imported)
     }
 
     func testResetJitterDoesNotOrphanLinkedFilesOrHideConflictingAccounts() {
