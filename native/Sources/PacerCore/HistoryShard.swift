@@ -3,7 +3,7 @@ import Foundation
 /// Integer columns are frozen by version. IDs, labels and model names are interned
 /// once per shard. Times are relative to UTC midnight, -1 denotes a missing count.
 struct HistoryShard {
-    static let version = 4
+    static let version = 5
     static let span = 86_400_000
     static let maximum = 2 * 1024 * 1024
     enum Failure: Error { case corrupt, newer, oversized, unavailable }
@@ -57,8 +57,7 @@ struct HistoryShard {
         }
     }
     private struct Wire: Codable {
-        // A day whose rows have the version 3 columns only says so, and an
-        // earlier build can read it.
+        // Use the oldest version that can read every row in this part.
         var version = 3
         // Import parts are separate from live parts. Their windows supply
         // speeds the same way live windows do.
@@ -122,7 +121,9 @@ struct HistoryShard {
                         r.start.map { r.at - $0 } ?? Int.min, r.end.map { r.at - $0 } ?? Int.min]
                 row += [r.ttft ?? -1, r.timing.rawValue, r.firstOutput.rawValue, r.context ?? -1,
                         r.capacity ?? -1, r.costNanoCNY ?? -1, index(r.scope), (r.partial ? 1 : 0) | (r.origin == .delegated ? 2 : 0)]
-                if let credits = r.creditMicros { row.append(credits); wire.version = 4 }
+                if let credits = r.creditMicros { row.append(credits); wire.version = max(wire.version, 4) }
+                // Older readers reject the whole day on an unknown speed.
+                if r.speed == .ultrafast { wire.version = 5 }
                 wire.requests.append(row)
             }
             for t in s.tools.values {
@@ -137,7 +138,7 @@ struct HistoryShard {
             let flags = (q.rollout ? 1 : 0) | (q.gap ? 2 : 0) | (q.redeemed ? 4 : 0) | (q.serviceWide ? 0 : 8)
             var row = [index(q.provider.rawValue), index(q.scope), index(q.window), q.minutes, time(q.reset),
                        time(q.at), Int((q.used * 10000).rounded()), flags, index(q.plan)]
-            if let group = q.group { row.append(index(group)); wire.version = 4 }
+            if let group = q.group { row.append(index(group)); wire.version = max(wire.version, 4) }
             wire.quota.append(row)
         }
         for (provider, gaps) in day.gaps {
@@ -233,7 +234,8 @@ struct HistoryShard {
             let tokens = try HistoryTokens(input: count(r[4]), read: count(r[5]), write: count(r[6]),
                                            write5m: count(r[7]), write1h: count(r[8]), output: count(r[9]), reasoning: count(wire.reasoning?[request] ?? -1))
             guard (0...(version == 1 ? 1 : 3)).contains(r[20]), tokens.valid,
-                  let speed = HistorySpeed(rawValue: r[10]), let timing = HistoryQuality(rawValue: r[14]),
+                  let speed = HistorySpeed(rawValue: r[10]), version >= 5 || speed != .ultrafast,
+                  let timing = HistoryQuality(rawValue: r[14]),
                   let first = HistoryQuality(rawValue: r[15]) else { throw bad }
             func relative(_ n: Int) throws -> Int? {
                 if n == Int.min { return nil }

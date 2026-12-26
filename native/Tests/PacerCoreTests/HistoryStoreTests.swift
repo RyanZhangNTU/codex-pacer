@@ -283,6 +283,36 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(combined.name, "Bash")
     }
 
+    func testSpeedMergesIndependentlyOfCountersAndRoundTripsThroughShardAndCSV() throws {
+        let base = HistoryStore.day(now.historyMS)
+        let key = HistoryKey(secret: Data(repeating: 42, count: 32))
+        let id = key.digest("segment", "turn"), request = key.digest("request", "one")
+        var segment = HistorySegment(id: id, session: key.digest("session", "demo"), provider: .codex,
+                                     start: base, last: base + 10, partial: false)
+        var r = HistoryRequest(id: request, at: base, tokens: .init(output: 4), speed: .fast)
+        let usage = HistoryRequest(id: request, at: base + 1, tokens: .init(input: 2, read: 1, write: 0, output: 4))
+        r.merge(usage)
+        XCTAssertEqual(r.speed, .fast)
+        var other = usage
+        other.merge(.init(id: request, at: base, tokens: .init(output: 4), speed: .standard))
+        XCTAssertEqual(other.speed, .standard)
+        for (speed, label, version) in [(HistorySpeed.fast, "fast", 3), (.standard, "standard", 3), (.ultrafast, "ultrafast", 5)] {
+            r.speed = speed
+            segment.requests[request] = r
+            let data = try HistoryShard.encode(.init(segments: [id: segment]), base: base)
+            XCTAssertEqual(try JSONDecoder().decode(HistoryShard.Header.self, from: data).version, version)
+            let day = try HistoryShard.decode(data, base: base)
+            XCTAssertEqual(day.segments[id], segment)
+            var csv = ""
+            try HistoryCSV.export([day], in: .init(start: base.historyDate, duration: 60)) { table, part in
+                if table == .requests { csv += String(decoding: part, as: UTF8.self) }
+            }
+            let lines = csv.components(separatedBy: "\r\n").map { $0.components(separatedBy: ",") }
+            let column = try XCTUnwrap(lines.first?.firstIndex(of: "speed"))
+            XCTAssertEqual(lines[1][column], "\"\(label)\"")
+        }
+    }
+
     func testLegacyRequestFlagsAndCreditRoundTrip() throws {
         let base = HistoryStore.day(now.historyMS)
         let key = HistoryKey(secret: Data(repeating: 42, count: 32))

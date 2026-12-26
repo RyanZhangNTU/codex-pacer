@@ -197,7 +197,7 @@ struct OverviewTaskRow: View, Equatable {
             }
             TaskPlaces(places: task.places).font(.system(size: 11.5))
             Spacer(minLength: 0).layoutPriority(-1)
-            TaskModel(name: task.model, effort: task.effort, provider: task.provider)
+            TaskModel(name: task.model, effort: task.effort, speedMode: task.speedMode, provider: task.provider)
         }
     }
 }
@@ -302,7 +302,7 @@ struct OverviewBranch: View {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         if let step = line.step { OverviewStepText(step: step, needsUser: line.needsUser, time: time) }
                         Spacer(minLength: 0).layoutPriority(-1)
-                        if let model = line.model { TaskModel(name: model, effort: line.effort, provider: provider) }
+                        if let model = line.model { TaskModel(name: model, effort: line.effort, speedMode: line.speedMode, provider: provider) }
                     }.font(.system(size: 11.5))
                 }
             }

@@ -1601,6 +1601,7 @@
     "model.effort.ultra": "Ultra",
     "model.effort.xhigh": "XHigh",
     "model.effort_help": "Reasoning effort %@",
+    "model.ultrafast": "Ultrafast mode",
     "module.antigravity.summary": "See Antigravity tasks, subagents and remaining quota.",
     "module.claude.summary": "See Claude Code tasks, quota and progress.",
     "module.codex.summary": "See Codex tasks, quota and progress.",

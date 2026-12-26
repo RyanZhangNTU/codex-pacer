@@ -25,7 +25,7 @@ struct HistoryTaskView: View {
         let places = row.places(state.choices.names, title: title)
         return HStack(alignment: .firstTextBaseline, spacing: 12) {
             if !places.isEmpty { TaskPlaces(places: places) }
-            TaskModel(name: row.modelLabel ?? row.provider.displayName, provider: row.provider, size: 12.5)
+            TaskModel(name: row.modelLabel ?? row.provider.displayName, speedMode: row.speedMode, provider: row.provider, size: 12.5)
         }.lineLimit(1)
     }
     var body: some View {
@@ -201,7 +201,7 @@ struct HistoryTaskView: View {
                 stat("sent", r.sent.map { F.time($0, seconds: true) } ?? "—")
                 stat("ttft", F.seconds(r.ttftMS.map(Double.init)))
                 stat("replyTime", F.seconds(r.durationMS.map(Double.init)))
-                stat("speed", F.rate(r.rate))
+                stat("speed", F.rate(r.rate), r.speedMode.name)
                 stat("context", F.percent(r.contextPercent), r.context.map { F.tokens(Double($0)) })
             }
             HStack {

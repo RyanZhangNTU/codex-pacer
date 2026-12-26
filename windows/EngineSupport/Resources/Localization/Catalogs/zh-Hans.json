@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "bc1a7602284ef9d9c5df9d52c95f2b3a477c70ef40731b2821992e83fb64adb7",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "5b02faeda7939aaa3afdee90b8d92412d8e7d6462194873ebe2d36c0c8b31ef8",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "0ea2fe115d70c0d8bbda3607b50d8d15dc909e6a4a8b7a361e24c010c586fb2d"
   },
   "strings": {
@@ -1605,6 +1605,7 @@
     "model.effort.ultra": "Ultra",
     "model.effort.xhigh": "\u6781\u9ad8",
     "model.effort_help": "\u63a8\u7406\u5f3a\u5ea6 %@",
+    "model.ultrafast": "\u6781\u901f\u6a21\u5f0f",
     "module.antigravity.summary": "\u67e5\u770b Antigravity \u7684\u4efb\u52a1\u3001\u5b50\u4ee3\u7406\u548c\u5269\u4f59\u989d\u5ea6\u3002",
     "module.claude.summary": "\u67e5\u770b Claude Code \u7684\u4efb\u52a1\u3001\u989d\u5ea6\u548c\u8fdb\u5ea6\u3002",
     "module.codex.summary": "\u67e5\u770b Codex \u7684\u4efb\u52a1\u3001\u989d\u5ea6\u548c\u8fdb\u5ea6\u3002",

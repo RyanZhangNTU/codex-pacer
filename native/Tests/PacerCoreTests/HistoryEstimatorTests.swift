@@ -170,6 +170,30 @@ final class HistoryEstimatorTests: XCTestCase {
     /// The helper's limits in Astra 6.2 output tokens, at $40 per million.
     private func tokens(_ dollars: Double?) throws -> Double { try XCTUnwrap(dollars) * 25_000 }
 
+    func testUltrafastUsesThePlanRateForBothWindowsAndTheAPIRateForValue() throws {
+        for minutes in [300, 10080] {
+            var samples = [HistoryQuota](), requests = [HistoryRequest]()
+            for i in 0...10 {
+                let at = base + i * 900_000
+                samples.append(.init(provider: .codex, scope: "a", window: "w", minutes: minutes,
+                                     reset: base + minutes * 60_000, at: at, used: Double(i)))
+                guard i > 0 else { continue }
+                // Each costs one point. During the promotion the Ultrafast requests cost half as many API dollars.
+                let ultra = i.isMultiple(of: 2)
+                requests.append(.init(id: String(i), at: at, model: "gpt-6.2-astra",
+                    tokens: .init(input: 0, read: 0, write: 0, output: ultra ? 1000 : 6000),
+                    speed: ultra ? .ultrafast : .standard, scope: "a"))
+            }
+            let end = base + 9_000_001
+            let estimate = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests,
+                pricing: .bundled(), calendar: calendar, now: end))
+            let cycle = try XCTUnwrap(estimate.presentation(in: base..<end, bins: []).cycles.last)
+            XCTAssertEqual(try XCTUnwrap(cycle.apiDollars), 24, accuracy: 1e-9)
+            XCTAssertEqual(try XCTUnwrap(cycle.value), 1.8, accuracy: 1e-9)
+            XCTAssertEqual(try XCTUnwrap(estimate.bar(base..<end).local), 10, accuracy: 1e-9)
+        }
+    }
+
     func testWeeklyEstimateUsesSparseLocalSpansAmongEmptyRises() throws {
         for inputs in [[1000], [980, 1020], [970, 990, 1010, 1030]] {
             let report = try allowance([inputs], liveTicks: inputs.count == 1 ? 20 : 192)

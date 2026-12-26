@@ -1601,6 +1601,7 @@
     "model.effort.ultra": "Ultra",
     "model.effort.xhigh": "极高",
     "model.effort_help": "推理强度 %@",
+    "model.ultrafast": "极速模式",
     "module.antigravity.summary": "查看 Antigravity 的任务、子代理和剩余额度。",
     "module.claude.summary": "查看 Claude Code 的任务、额度和进度。",
     "module.codex.summary": "查看 Codex 的任务、额度和进度。",

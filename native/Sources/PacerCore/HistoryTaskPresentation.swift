@@ -8,6 +8,8 @@ package struct HistoryTaskRow: Codable, Sendable {
     package let id: String
     package let provider: AgentProvider
     package let project, host, model: String?
+    /// How fast the latest reply was asked for, which `rate` covers alone.
+    package let speedMode: HistorySpeed
     package let origin: HistoryOrigin
     package let transport: HistoryTransport
     package let start, last: Int
@@ -44,6 +46,7 @@ package struct HistoryRequestDetail: Codable, Sendable {
     package var number: Int
     package let at: Int
     package let model: String?
+    package let speedMode: HistorySpeed
     package let sent, end, ttftMS: Int?
     /// From sending the request to the end of its reply.
     package let durationMS: Int?
@@ -136,6 +139,7 @@ package struct HistoryAgent: Codable, Sendable, Equatable {
     package let id: String
     package let main: Bool
     package let model: String?
+    package let speedMode: HistorySpeed
     /// When it started and last worked in the range. A mark can follow hours
     /// later, once a lost connection is noticed.
     package let start, last: Int
@@ -143,7 +147,7 @@ package struct HistoryAgent: Codable, Sendable, Equatable {
     package let spans: [HistorySpan]
     package let runningMS: Int
     package let requests, tools, tokens: Int
-    /// Median speed of its requests.
+    /// Median speed of its requests in that mode.
     package let rate: Double?
     package let result: HistoryResult
     /// Only on a live page: the newest request's speed and the call that runs now.
@@ -269,16 +273,17 @@ extension HistoryAnalytics {
         let main = requests.isEmpty ? [] : items.filter { $0.segment.session == first.root }
             .flatMap { $0.segment.requests.values }.filter { current.contains($0.at) }
         let own = main.isEmpty ? requests : main
+        let newest = own.max { $0.at < $1.at }, mode = newest?.speed.known ?? .standard
         let last = items.map(\.segment.last).max() ?? segment.last
         let origin = items.last(where: { !$0.child })?.segment.origin ??
             (items.contains { $0.segment.origin == .delegated } ? .delegated : .direct)
         var row = HistoryTaskRow(day: calendar.startOfDay(for: max(current.lowerBound, first.segment.start).historyDate).historyMS,
                                  id: first.root, provider: segment.provider, project: query.hideProjectNames ? nil : first.project,
-                                 host: first.segment.host, model: own.max(by: { $0.at < $1.at })?.model ?? segment.model,
+                                 host: first.segment.host, model: newest?.model ?? segment.model, speedMode: mode,
                                  origin: origin, transport: segment.transport,
                                  start: max(current.lowerBound, first.segment.start), last: min(current.upperBound, last),
                                  result: result(segment), usage: usage(items, in: current),
-                                 rate: HistoryRate(requests: own))
+                                 rate: HistoryRate(requests: own.filter { $0.speed.known == mode }))
         row.agents = Set(items.lazy.filter { $0.segment.session != first.root }.map(\.segment.session)).count
         return row
     }
@@ -393,7 +398,7 @@ extension HistoryAnalytics {
                 if let context = r.context, let capacity = r.capacity, capacity > 0 {
                     fraction = TaskContextLevel(used: context, capacity: capacity, at: r.at.historyDate, codex: s.provider == .codex).map { $0.fraction * 100 }
                 }
-                p.details.append(.init(id: r.id, segment: s.id, number: 0, at: r.at, model: r.model,
+                p.details.append(.init(id: r.id, segment: s.id, number: 0, at: r.at, model: r.model, speedMode: r.speed,
                     sent: r.start, end: r.end, ttftMS: r.ttft, durationMS: r.duration, rate: r.tokensPerSecond,
                     tokens: tokens, context: r.context, capacity: r.capacity, contextPercent: fraction,
                     compaction: before[i] != nil, afterCompaction: before[i - 1] != nil, compactionAt: before[i],
@@ -509,10 +514,11 @@ extension HistoryAnalytics {
                 let latest = list.max { ($0.segment.last, $0.segment.id) < ($1.segment.last, $1.segment.id) }?.segment
                 var ending = isMain ? task.result : latest.map(result) ?? .unconfirmed
                 if !isMain, ending == .unconfirmed || ending == .running, Self.handedBack(list) { ending = .completed }
-                var agent = HistoryAgent(id: key, main: isMain, model: requests.max { $0.at < $1.at }?.model ?? latest?.model,
+                let newest = requests.max { $0.at < $1.at }, mode = newest?.speed.known ?? .standard
+                var agent = HistoryAgent(id: key, main: isMain, model: newest?.model ?? latest?.model, speedMode: mode,
                                          start: start, last: last, spans: HistoryRange.capped(spans),
                                          runningMS: spans.reduce(0) { $0 + $1.count }, requests: requests.count,
-                                         tools: p.total, tokens: tokens.total, rate: HistoryRate(requests: requests).median,
+                                         tools: p.total, tokens: tokens.total, rate: HistoryRate(requests: requests.filter { $0.speed.known == mode }).median,
                                          result: ending)
                 if live != nil, !isMain {
                     agent.latestRate = p.details.last { $0.rate != nil }?.rate

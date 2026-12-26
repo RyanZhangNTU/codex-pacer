@@ -7,9 +7,7 @@ struct HistoryWeight: Sendable {
     var scopedRaw = 0
     var unknown = 0
     var usd = 0.0
-    /// API dollars as plan usage counts them: a model with more included
-    /// usage per dollar, such as GPT-6.3 Astra, counts for less, and so does
-    /// everything during a usage promotion.
+    /// Cost at the plan's speed and prompt rates, adjusted for allowances and promotions.
     var quota = 0.0
     var incomplete = 0
     var requests = 0
@@ -87,9 +85,16 @@ package struct HistoryPricing: Sendable {
         let from, until: Date
         let allowance: Allowance
     }
+    /// Included usage can have a different speed premium from API requests.
+    private struct PlanSpeed: Decodable, Sendable {
+        let fast: Double
+        let ultrafast: Double?
+        let url, checked: String
+    }
     private struct Rates: Decodable, Sendable {
         let input, cacheRead, output: Double
         let cacheWrite5m, cacheWrite1h: Double?
+        let ultrafastMultiplier: Double?
         let aboveTokens: Int?
         let countsCache: Bool?
         func validate(_ provider: AgentProvider) throws {
@@ -118,11 +123,12 @@ package struct HistoryPricing: Sendable {
         let changes: [Change]?
         /// CNY for a vendor that lists no US dollar price; dollars otherwise.
         private let currency: String?
+        let planSpeed: PlanSpeed?
         let fastMultiplier: Double?
         let longPrompt: Rates?
         let allowance: Allowance?
         let source: ModelSource?
-        enum CodingKeys: String, CodingKey { case provider, ids, changes, currency, fastMultiplier, longPrompt, allowance, source }
+        enum CodingKeys: String, CodingKey { case provider, ids, changes, currency, fastMultiplier, planSpeed, longPrompt, allowance, source }
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             provider = try container.decode(AgentProvider.self, forKey: .provider)
@@ -131,6 +137,7 @@ package struct HistoryPricing: Sendable {
             changes = try container.decodeIfPresent([Change].self, forKey: .changes)
             currency = try container.decodeIfPresent(String.self, forKey: .currency)
             fastMultiplier = try container.decodeIfPresent(Double.self, forKey: .fastMultiplier)
+            planSpeed = try container.decodeIfPresent(PlanSpeed.self, forKey: .planSpeed)
             longPrompt = try container.decodeIfPresent(Rates.self, forKey: .longPrompt)
             allowance = try container.decodeIfPresent(Allowance.self, forKey: .allowance)
             source = try container.decodeIfPresent(ModelSource.self, forKey: .source)
@@ -138,7 +145,11 @@ package struct HistoryPricing: Sendable {
         func validate() throws {
             guard currency == nil || currency == "CNY",
                   zip(changes ?? [], (changes ?? []).dropFirst()).allSatisfy({ $0.from < $1.from }) else { throw Failure.invalid }
-            for rates in [rates] + (changes ?? []).map(\.rates) { try rates.validate(provider) }
+            for rates in [rates] + (changes ?? []).map(\.rates) {
+                try rates.validate(provider)
+                guard (1...100).contains(rates.ultrafastMultiplier ?? 1),
+                      (rates.ultrafastMultiplier != nil) == (planSpeed?.ultrafast != nil) else { throw Failure.invalid }
+            }
         }
         func rates(at: Int) -> Rates { changes?.last { $0.from.historyMS <= at }?.rates ?? rates }
         /// US dollars for one unit of the listed currency.
@@ -189,8 +200,13 @@ package struct HistoryPricing: Sendable {
             guard providers.contains(model.provider), !model.ids.isEmpty,
                   (1...100).contains(model.fastMultiplier ?? 1) else { throw Failure.invalid }
             try model.validate()
+            if let speed = model.planSpeed {
+                guard model.provider == .codex, model.fastMultiplier != nil, (1...100).contains(speed.fast),
+                      (1...100).contains(speed.ultrafast ?? 1),
+                      official(speed.url, checked: speed.checked, host: ["learn.chatgpt.com"]) else { throw Failure.invalid }
+            }
             if let tier = model.longPrompt {
-                guard let threshold = tier.aboveTokens, threshold > 0, tier.countsCache == true else { throw Failure.invalid }
+                guard let threshold = tier.aboveTokens, threshold > 0, tier.countsCache == true, tier.ultrafastMultiplier == nil else { throw Failure.invalid }
                 try tier.validate(model.provider)
             }
             if let allowance = model.allowance { try validate(allowance, model.provider) }
@@ -268,15 +284,21 @@ package struct HistoryPricing: Sendable {
         model(r.model, provider: provider).flatMap { price(r, as: $0, provider: provider) }
     }
     /// The request's tokens at a model's rates, which need not be its own.
-    /// `plan`: at the rates plan usage counts, which can leave out the higher
-    /// API price of long prompts.
+    /// Included usage can differ in both speed and long-prompt rates.
     private func price(_ r: HistoryRequest, as model: Model, provider: AgentProvider, plan: Bool = false) -> Price? {
         let t = r.tokens
         guard t.valid, let input = t.input, let read = t.read, let write = t.write, let output = t.output else { return nil }
         var rate = model.rates(at: r.at)
+        // The same speed factor applies to short and long rates.
+        let included = plan ? model.planSpeed : nil
+        let speed: Double = switch r.speed {
+        case .unspecified, .standard: 1
+        case .fast: included?.fast ?? model.fastMultiplier ?? 1
+        case .ultrafast: included?.ultrafast ?? rate.ultrafastMultiplier ?? 1
+        }
         if let tier = model.longPrompt, input + read + write > (tier.aboveTokens ?? Int.max),
            !plan || model.allowance?.longPrompt != false { rate = tier }
-        let multiplier = (r.speed == .fast ? model.fastMultiplier ?? 1 : 1) * model.dollars / 1_000_000
+        let multiplier = speed * model.dollars / 1_000_000
         // Only Claude Code says how long a write lasts; the API's own default is five minutes.
         var writePrice = rate.cacheWrite5m ?? rate.input
         if provider == .claude, write > 0 {
@@ -295,7 +317,8 @@ package struct HistoryPricing: Sendable {
         guard let model = model(r.model, provider: provider), let p = price(r, as: model, provider: provider) else {
             return .init(raw: raw, unknown: raw, incomplete: r.partial ? 1 : 0)
         }
-        let counted = model.allowance?.longPrompt == false ? price(r, as: model, provider: provider, plan: true)?.usd ?? p.usd : p.usd
+        let different = model.allowance?.longPrompt == false || model.planSpeed != nil && (r.speed == .fast || r.speed == .ultrafast)
+        let counted = different ? price(r, as: model, provider: provider, plan: true)?.usd ?? p.usd : p.usd
         return .init(raw: raw, usd: p.usd, quota: counted / times(model, provider: provider, at: r.at), incomplete: r.partial ? 1 : 0)
     }
     /// The request against a weekly quota whose point is worth this much.

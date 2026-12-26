@@ -86,7 +86,7 @@ final class HistoryChartTests: XCTestCase {
 
     func testSubagentsAtWorkComeFirstThenTheCostliest() {
         func conversation(_ id: String, main: Bool = false, _ result: HistoryResult = .completed, dollars: Double? = nil) -> HistoryAgent {
-            HistoryAgent(id: id, main: main, model: nil, start: 0, last: 1, spans: [], runningMS: 1, requests: 1, tools: 0, tokens: 1,
+            HistoryAgent(id: id, main: main, model: nil, speedMode: .standard, start: 0, last: 1, spans: [], runningMS: 1, requests: 1, tools: 0, tokens: 1,
                          rate: nil, result: result, usage: dollars.map { var usage = HistoryUsage(); usage.api.output = $0; return usage })
         }
         let agents = [conversation("cheap", dollars: 1), conversation("new", .running), conversation("unknown"),
@@ -113,7 +113,7 @@ final class HistoryChartTests: XCTestCase {
 
     private func lane(_ kind: HistoryLane.Kind) -> HistoryLane { .init(kind: kind, id: kind.rawValue, start: 0, end: 10) }
     private func agent(_ id: String, _ start: Int, _ last: Int, main: Bool = false) -> HistoryAgent {
-        .init(id: id, main: main, model: nil, start: start, last: last, spans: [], runningMS: last - start,
+        .init(id: id, main: main, model: nil, speedMode: .standard, start: start, last: last, spans: [], runningMS: last - start,
               requests: 1, tools: 0, tokens: 1, rate: nil, result: .completed)
     }
 

@@ -12,7 +12,45 @@ package enum HistoryState: Int, Sendable {
 }
 package enum HistoryQuality: Int, Sendable { case unavailable, observed, reported }
 package enum HistoryToolMode: Int, Sendable { case unknown, foreground, background }
-package enum HistorySpeed: Int, Codable, Sendable { case unspecified, standard, fast }
+package enum HistorySpeed: Int, Codable, Sendable {
+    case unspecified, standard, fast, ultrafast
+
+    static func codexSettings(_ outer: String?, _ payload: [String: Any], thread: String?) -> Self? {
+        guard outer == "event_msg", payload["type"] as? String == "thread_settings_applied",
+              let owner = payload["thread_id"] as? String, owner.lowercased() == thread else { return nil }
+        return Self(codexTier: (payload["thread_settings"] as? [String: Any])?["service_tier"])
+    }
+
+    init(codexTier: Any?) {
+        switch codexTier as? String {
+        case "default": self = .standard
+        case "priority", "fast": self = .fast
+        case "ultrafast": self = .ultrafast
+        default: self = .unspecified
+        }
+    }
+
+    init(claude value: Any?) {
+        switch value as? String {
+        case "standard": self = .standard
+        case "fast": self = .fast
+        default: self = .unspecified
+        }
+    }
+
+    /// A reply that names no speed counts as a standard one.
+    package var known: Self { self == .unspecified ? .standard : self }
+    /// The bolts beside a model at this speed.
+    package var bolts: Int { self == .fast ? 1 : self == .ultrafast ? 2 : 0 }
+    /// Said and written beside a faster model; standard speed goes unnamed.
+    package var name: String? {
+        switch self {
+        case .unspecified, .standard: nil
+        case .fast: L10n.text("collab.fast")
+        case .ultrafast: L10n.text("model.ultrafast")
+        }
+    }
+}
 package enum HistoryTrigger: Int, Sendable {
     case unknown, manual, automatic
     /// As Claude's transcripts and Codex's hooks name it.
@@ -103,8 +141,8 @@ package struct HistoryRequest: Equatable, Sendable {
             tokens = next.tokens
             if let exactOutput { tokens.output = exactOutput }
             at = next.at
-            speed = next.speed
-        }
+            if next.speed != .unspecified { speed = next.speed }
+        } else if speed == .unspecified { speed = next.speed }
         // A live observation wins over an imported envelope of the same response.
         let preferNext = imported == next.imported ? next.timing >= timing : !next.imported || start == nil
         if next.start != nil, preferNext {

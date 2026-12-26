@@ -284,6 +284,25 @@ final class OverviewPresentationTests: XCTestCase {
         XCTAssertNil(task([]))
     }
 
+    func testTheSpeedModeFollowsTheTurnAndThenTheRecords() throws {
+        func records(_ speeds: [HistorySpeed]) throws -> HistoryTaskPage {
+            var s = segment("task", minutes: 10)
+            for (i, speed) in speeds.enumerated() {
+                s.requests["r\(i)"] = .init(id: "r\(i)", at: at - 60_000 + i, model: "claude-opus-5-6", tokens: .init(input: 10, read: 0, write: 0, output: 10), speed: speed)
+            }
+            return try page([s])
+        }
+        var claude = activity()
+        XCTAssertEqual(OverviewTask(row(claude), page: try records([.standard, .fast])).speedMode, .fast, "The latest reply's")
+        claude.speedMode = .standard
+        XCTAssertEqual(OverviewTask(row(claude), page: try records([.standard, .fast])).speedMode, .standard)
+        var codex = run(1, of: claude)
+        codex.speedMode = .ultrafast
+        let group = try XCTUnwrap(ActivityTaskGroup.make([claude, codex]).first)
+        let task = OverviewTask(.init(activity: claude, group: group, attention: nil, unread: false, at: now))
+        XCTAssertEqual(task.branches.flatMap(\.lines).map(\.speedMode), [.ultrafast])
+    }
+
     /// The ledger keeps runs of earlier turns for a follow-up.
     func testOnlyRunsThatEndedInTheTurnCount() throws {
         let claude = activity()
@@ -296,12 +315,13 @@ final class OverviewPresentationTests: XCTestCase {
 
     // MARK: Endings
 
-    private func record(_ id: String, minutes: Int, result: HistoryState = .completed, project: String? = "notes-app", host: String? = nil) throws -> HistoryTaskRow {
+    private func record(_ id: String, minutes: Int, result: HistoryState = .completed, project: String? = "notes-app", host: String? = nil,
+                        speed: HistorySpeed = .unspecified) throws -> HistoryTaskRow {
         var s = HistorySegment(id: id, session: id, provider: .claude, host: host, project: project, model: "claude-opus-5-6", start: at - (minutes + 10) * minute,
                                last: at - minutes * minute, partial: false,
                                marks: [.init(at: at - (minutes + 10) * minute, state: .running), .init(at: at - minutes * minute, state: result)],
                                transport: host == nil ? .local : .ssh)
-        s.requests = [id: .init(id: id, at: at - (minutes + 5) * minute, model: s.model, tokens: .init(input: 10, read: 80, write: 0, output: 10))]
+        s.requests = [id: .init(id: id, at: at - (minutes + 5) * minute, model: s.model, tokens: .init(input: 10, read: 80, write: 0, output: 10), speed: speed)]
         var day = HistoryDay()
         day.segments[id] = s
         return try XCTUnwrap(try HistoryAnalytics(days: [day], query: .init(.day, anchor: now), now: now, calendar: calendar, pricing: .bundled()).taskRows().first)
@@ -309,13 +329,14 @@ final class OverviewPresentationTests: XCTestCase {
 
     func testEndingsJoinTheIslandWithHistoryNewestFirst() throws {
         let ended = activity(1, .claude, .finished, since: 120), running = activity(2)
-        let history = try [record("a", minutes: 2), record("b", minutes: 30, result: .failed, project: nil), record("c", minutes: 60, result: .interrupted), record("d", minutes: 1)]
+        let history = try [record("a", minutes: 2), record("b", minutes: 30, result: .failed, project: nil, speed: .fast), record("c", minutes: 60, result: .interrupted), record("d", minutes: 1)]
         let ids = ["a": ended.id, "d": running.id]
         let list = OverviewEnding.list([row(ended, unread: true), row(running)], history: history, ids: ids, titles: ["c": "Clean up"])
         XCTAssertEqual(list.map(\.id), ["a", "b", "c"], "A task that runs again has not ended")
         XCTAssertEqual(list.map(\.title), ["Fix the parser", L10n.text("activity.hidden_name"), "Clean up"])
         XCTAssertEqual(list.map(\.places), [[.init(.project, "notes-app")], [], [.init(.project, "notes-app")]])
         XCTAssertEqual(list.map(\.model), Array(repeating: "Opus 5.6", count: 3))
+        XCTAssertEqual(list.map(\.speedMode.bolts), [0, 1, 0])
         XCTAssertEqual(list.map(\.symbol), [.completed, .failed, .interrupted])
         XCTAssertEqual(list.map(\.activity), [ended.id, nil, nil])
         XCTAssertEqual(list.map(\.unread), [true, false, false])

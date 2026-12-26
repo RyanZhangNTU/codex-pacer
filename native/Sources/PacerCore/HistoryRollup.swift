@@ -2,10 +2,11 @@ import Foundation
 
 /// The service, model, folder and source that a share of work has in common.
 /// Tokens and prices follow each request's model. Running time and task counts
-/// follow the task's latest model, so a task is never split between models.
+/// follow the task's latest reply, so a task is never split between models or speeds.
 package struct HistoryGroupKey: Hashable, Sendable {
     package let provider: AgentProvider
     package let model: String?
+    package let speedMode: HistorySpeed
     package let project: String?
     package let host: String?
     package let delegated: Bool
@@ -42,6 +43,8 @@ struct HistorySpeedSample: Sendable {
 struct HistoryModelKey: Hashable, Sendable {
     let provider: AgentProvider
     let model: String
+    /// Fast replies are a series of their own.
+    let speedMode: HistorySpeed
 }
 
 /// What the cache and compactions did in one folder for one service.
@@ -105,7 +108,7 @@ extension HistoryAnalytics {
             change(&cells[slot, default: HistoryRollupCell(key: key, hour: slot.hour)])
         }
         func rowKey(_ row: HistoryTaskRow) -> HistoryGroupKey {
-            .init(provider: row.provider, model: row.model, project: row.project, host: row.host,
+            .init(provider: row.provider, model: row.model, speedMode: row.speedMode, project: row.project, host: row.host,
                   delegated: row.origin == .delegated, transport: row.transport)
         }
         var spans: [String: [HistoryRange]] = [:]
@@ -114,14 +117,14 @@ extension HistoryAnalytics {
             let s = item.segment
             let row = byRoot[item.root]
             let delegated = (row?.origin ?? s.origin) == .delegated
-            func key(_ model: String?) -> HistoryGroupKey {
-                .init(provider: s.provider, model: model, project: row?.project ?? item.project, host: s.host,
+            func key(_ model: String?, _ mode: HistorySpeed = .standard) -> HistoryGroupKey {
+                .init(provider: s.provider, model: model, speedMode: mode, project: row?.project ?? item.project, host: s.host,
                       delegated: delegated, transport: row?.transport ?? s.transport, subagent: s.session != item.root)
             }
             let cycles = weeklies(s.provider)
             for r in s.requests.values where range.contains(r.at) {
                 let model = r.model ?? s.model
-                add(key(model), at: r.at) { cell in
+                add(key(model, r.speed.known), at: r.at) { cell in
                     cell.usage.requests += 1
                     cell.usage.tokens.add(r.tokens)
                     cell.usage.api.add(pricing.value(r, provider: s.provider))
@@ -136,7 +139,7 @@ extension HistoryAnalytics {
                     }
                 }
                 if let model, let sample = HistorySpeedSample(r, hour: hour(r.start ?? r.at)) {
-                    samples[HistoryModelKey(provider: s.provider, model: model), default: []].append(sample)
+                    samples[HistoryModelKey(provider: s.provider, model: model, speedMode: r.speed.known), default: []].append(sample)
                 }
             }
             for tool in s.tools.values {
