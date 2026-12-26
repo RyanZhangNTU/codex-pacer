@@ -129,19 +129,21 @@ internal static class AntigravityPresentationChecks
             await PresentationWait.UntilAsync(() => Get<Button>(settings, tile) is { Tag: "added" }
                 && PresentationWait.Places(session.Current.ExpandedPanelLayout, Provider), "The editor must add Antigravity");
             await ((IHistoryHost)settings).OpenQuota(Provider);
-            await Wait(settings, "quota.history.week.gemini");
-            Check(Name(Get<TextBlock>(settings, "quota.history.week.gemini")).Contains(groups.Options[0].Label)
-                && Name(Get<TextBlock>(settings, "quota.history.week.3p")).Contains(thirdParty),
-                "Quota must keep both weekly groups when the selected group changes");
+            const string quotaGroup = "settings.history.quota.group.";
+            await Wait(settings, quotaGroup + "gemini");
+            Check(Get<RadioButton>(settings, quotaGroup + "3p").IsChecked == true && Name(Get<RadioButton>(settings, quotaGroup + "3p")) == thirdParty
+                && Name(Get<RadioButton>(settings, quotaGroup + "gemini")) == groups.Options[0].Label,
+                "Quota must offer both groups and open on the island's");
+            Check(!Descendants(settings).OfType<QuotaHistoryChart>().Any(c => c.IsVisible), "A group without a measured week must not borrow another group's chart");
+            Get<RadioButton>(settings, quotaGroup + "gemini").IsChecked = true;
+            await PresentationWait.UntilAsync(() => Descendants(settings).OfType<QuotaHistoryChart>().Any(c => c.IsVisible), "Quota must draw the chosen group's week");
+            Check(session.Current.HarnessQuotaGroups.GetValueOrDefault(groups.DefaultsKey) == "3p" && Module()?.QuotaGroups?.Selected == "3p",
+                "Looking at another group in Quota must not change the island's");
             settings.CapturePreview(Path.Combine(output, $"antigravity-quota-{language}-{(dark ? "dark" : "light")}.png"));
 
             var reading = engine.LatestSnapshot!.QuotaDashboard!.Providers.Single(p => p.Provider == Provider);
             var weeks = reading.GroupWeeks!;
-            var chart = weeks.Single(w => w.Id == "gemini").Chart;
-            Check(chart != null && weeks.Single(w => w.Id == "3p").Chart == null, "Only a measured cycle can supply chart points");
-            var history = new QuotaHistoryView(ui, PacerPalette.Provider(Provider), () => Task.CompletedTask);
-            history.Update(reading.History, weeks.Select(w => w with { Chart = chart }).ToArray());
-            Check(Descendants(history).OfType<QuotaHistoryChart>().Count() == 2, "Both measured weekly cycles must draw their own chart");
+            Check(weeks.Single(w => w.Id == "gemini").Chart != null && weeks.Single(w => w.Id == "3p").Chart == null, "Only a measured cycle can supply chart points");
 
             await settings.NavigateAsync("modules");
             await Wait(settings, "settings.modules.antigravity");
