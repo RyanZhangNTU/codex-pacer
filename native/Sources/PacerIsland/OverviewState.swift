@@ -39,9 +39,10 @@ final class OverviewState: ObservableObject {
                     if ActivityTaskRowPresentation.isRunningDelegation(run) { active.insert(run.id) }
                 }
             }
-            // Only so many are looked up, so what runs goes first.
+            // Only so many are looked up, so what runs goes first. A run's root
+            // here would replace the reviewer chosen above.
             let first = Set(candidates.map(\.id))
-            candidates += activities.filter { !first.contains($0.id) }.compactMap(HistoryLiveCandidate.init)
+            candidates += activities.filter { !$0.isCodexDelegation && !first.contains($0.id) }.compactMap(HistoryLiveCandidate.init)
         }
     }
     struct Live {

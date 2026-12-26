@@ -334,16 +334,16 @@ package struct OverviewEnding: Equatable, Identifiable, Sendable {
     /// island's; a task the island still lists as active is left out.
     package static func list(_ rows: [ActivityTaskRowPresentation], history: [HistoryTaskRow], ids: [String: String], titles: [String: String] = [:],
                              names: HistoryMachineNames = .init(), hidesProject: Bool = false) -> [Self] {
-        let pages = Dictionary(ids.map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        let records = Dictionary(history.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // A remote task has a possible id on each host. Only one has its records.
+        let records = Dictionary(history.compactMap { row in ids[row.id].map { ($0, row) } }, uniquingKeysWith: { first, _ in first })
         var items: [Self] = [], active: Set<String> = []
         for row in rows {
-            let activity = row.activity, record = pages[activity.id].flatMap { records[$0] }
+            let activity = row.activity, record = records[activity.id]
             guard covers(row), let ended = activity.phaseChangedAt else {
-                if let id = pages[activity.id] { active.insert(id) }
+                if let record { active.insert(record.id) }
                 continue
             }
-            items.append(.init(id: pages[activity.id] ?? activity.id, activity: activity.id,
+            items.append(.init(id: record?.id ?? activity.id, activity: activity.id,
                 page: record.map { .init(id: $0.id, day: $0.day, last: $0.last) }, provider: activity.provider, title: row.title,
                 places: row.places(hidesProject: hidesProject), model: activity.modelName == nil ? record?.modelLabel ?? row.model : row.model,
                 effort: row.effort, symbol: row.symbol, unread: row.unread,
