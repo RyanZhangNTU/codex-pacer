@@ -14,7 +14,9 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sparkle_key  # noqa: E402
@@ -45,6 +47,40 @@ def succeeds(*arguments):
 
 def models(table):
     return {f"{entry['provider']}/{model}" for entry in table["models"] for model in entry["ids"]}
+
+
+def validate_speeds(table):
+    """Keep the optional speed fields readable by the schema 1 loader."""
+    def factor(value):
+        return type(value) in (int, float) and 1 <= value <= 100
+
+    for model in table["models"]:
+        fast = model.get("fastMultiplier")
+        plan = model.get("planSpeed")
+        if fast is not None and not factor(fast):
+            raise SystemExit("Invalid Fast multiplier.")
+        if plan is not None:
+            if (model["provider"] != "codex" or fast is None or not isinstance(plan, dict)
+                    or not factor(plan.get("fast")) or plan.get("ultrafast") is not None and not factor(plan["ultrafast"])):
+                raise SystemExit("Invalid included usage speed factors.")
+            url = urlsplit(plan.get("url", ""))
+            checked = date.fromisoformat(plan["checked"])
+            if (url.scheme != "https" or url.hostname != "learn.chatgpt.com" or url.username is not None
+                    or not url.path or checked.isoformat() != plan["checked"] or plan["checked"] > table["revision"]):
+                raise SystemExit("Invalid included usage speed source.")
+        if (model.get("longPrompt") or {}).get("ultrafastMultiplier") is not None:
+            raise SystemExit("Long rates share the model's speed factors.")
+        has_ultra = (plan or {}).get("ultrafast") is not None
+        previous = None
+        for rates in [model, *(model.get("changes") or [])]:
+            ultra = rates.get("ultrafastMultiplier")
+            if (ultra is not None) != has_ultra or has_ultra and not factor(ultra):
+                raise SystemExit("Invalid or unmatched Ultrafast multiplier.")
+            if rates is not model:
+                start = datetime.fromisoformat(rates["from"].replace("Z", "+00:00"))
+                if start.tzinfo is None or previous is not None and start <= previous:
+                    raise SystemExit("Price changes must be in time order.")
+                previous = start
 
 
 def published(commit):
@@ -93,6 +129,11 @@ def main():
     revision = table.get("revision", "")
     if table.get("schema") != 1 or not re.fullmatch(r"\d{4}-\d\d-\d\d", revision):
         raise SystemExit("The table needs schema 1 and a YYYY-MM-DD revision.")
+
+    try:
+        validate_speeds(table)
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise SystemExit(f"Invalid speed or dated price data: {error}") from error
 
     local, remote = f"refs/heads/{BRANCH}", f"refs/remotes/origin/{BRANCH}"
     has_local, has_remote = succeeds("rev-parse", "--verify", local), succeeds("rev-parse", "--verify", remote)

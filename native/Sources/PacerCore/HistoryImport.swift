@@ -223,6 +223,9 @@ struct HistoryImportCheckpoint: Codable {
     var countedSession: String?
     var recentRequests: [String]?
     var owner: HistoryImportOwner?
+    // Older Codex checkpoints lack this field. Replay only speeds through the
+    // old text position (the whole file if finished), then import normally.
+    var speedOnlyThrough: UInt64?
     var stagedRequests: Int?
 
     /// Where to go on once the same text has grown or is in another file.
@@ -230,7 +233,7 @@ struct HistoryImportCheckpoint: Codable {
         let position = text ?? offset
         return .init(identity: identity, size: info.size, modified: info.modified, offset: compressed ? 0 : position,
                      text: compressed ? position : nil, cursor: cursor, countedSession: countedSession,
-                     recentRequests: recentRequests, owner: owner, stagedRequests: stagedRequests)
+                     recentRequests: recentRequests, owner: owner, speedOnlyThrough: speedOnlyThrough, stagedRequests: stagedRequests)
     }
 }
 
@@ -258,6 +261,7 @@ final class HistoryImportJob {
     private let began = DispatchTime.now().uptimeNanoseconds
     private var seen = Set<String>()
     private var tasks = Set<String>(), requests = Set<String>()
+    private var speeds = [Int: [String: HistorySpeed]]()
     private var anchors = HistoryImportQuota()
     private var reader: HistoryImportReader {
         HistoryImportReader(files: sources.files, batch: recorder.store.files, stopping: { [recorder] in recorder.imports.stopping },
@@ -326,8 +330,13 @@ final class HistoryImportJob {
         let id = HistoryImportFile.id(url, home: home, provider: provider, key: key)
         guard seen.insert(id).inserted else { return }
         let identity = key.digest("import-inode", info.identity)
-        var cp = HistoryImportCheckpoint(identity: identity, size: info.size, modified: info.modified, text: compressed ? 0 : nil)
-        if let old = journal.files[id] {
+        var cp = HistoryImportCheckpoint(identity: identity, size: info.size, modified: info.modified,
+                                         text: compressed ? 0 : nil, speedOnlyThrough: provider == .codex ? 0 : nil)
+        if let old = journal.files[id], provider == .codex, old.speedOnlyThrough == nil {
+            cp.countedSession = old.countedSession; cp.owner = old.owner
+            cp.stagedRequests = old.stagedRequests; cp.recentRequests = old.recentRequests
+            cp.speedOnlyThrough = old.offset == old.size ? .max : old.text ?? old.offset
+        } else if let old = journal.files[id] {
             // The same text in another file: compressed since, or continued and no longer compressed.
             let converted = compressed || old.text != nil
             if old.identity == identity && old.size <= info.size || converted {
@@ -343,7 +352,7 @@ final class HistoryImportJob {
         // A completed checkpoint wins even on hosts without birth times.
         // Keep an unreadable or undated prefix eligible for the normal reader.
         let boundary = journal.boundaries[provider.rawValue] ?? now
-        if let first = began(file, near: boundary), first.historyMS >= boundary { return }
+        if (cp.speedOnlyThrough ?? 0) == 0, let first = began(file, near: boundary), first.historyMS >= boundary { return }
         candidates.append(file)
         estimate.bytes += file.remaining; estimate.files += 1; estimate.providers.insert(provider)
     }
@@ -366,9 +375,37 @@ final class HistoryImportJob {
     private func save(force: Bool = false) throws {
         let tick = DispatchTime.now().uptimeNanoseconds
         guard force || tick - saved >= 1_000_000_000 else { return }
+        try repairSpeeds()
         let bytes = try JSONEncoder().encode(journal)
         try ordered { try $0.saveCheckpoint(bytes) }
         saved = tick
+    }
+    // Commit corrections before the journal advances. A retry changes nothing.
+    private func repairSpeeds() throws {
+        for (day, byRequest) in speeds {
+            let stages = journal.stages.keys.filter { $0.hasPrefix("\(generation).\(day).") }.map { "stage." + $0 }
+            for name in try ordered({ $0.importParts(day) }) + stages {
+                try recorder.store.files.withImportBatch {
+                    let bytes = try ordered { try $0.files.read(name) }
+                    var part = try HistoryShard.decode(bytes, base: day)
+                    var changed = false
+                    for (id, segment) in part.segments where segment.provider == .codex {
+                        for (key, request) in segment.requests where request.speed == .unspecified {
+                            guard let speed = byRequest[key] else { continue }
+                            part.segments[id]?.requests[key]?.speed = speed
+                            changed = true
+                        }
+                    }
+                    guard changed else { return }
+                    let data = try HistoryShard.encode(part, base: day)
+                    try ordered {
+                        if name.hasPrefix("stage.") { try $0.files.replace(name, with: data) }
+                        else { try $0.publishImport(data, day: day, name: name) }
+                    }
+                }
+            }
+        }
+        speeds.removeAll()
     }
     private func report(bytes: Int = 0) {
         progress.bytes += Int64(bytes)
@@ -402,6 +439,7 @@ final class HistoryImportJob {
             return result
         }
         if !estimate.available { return HistoryImportResult() }
+        let speedsOnly = journal.finished && candidates.allSatisfy { $0.checkpoint.speedOnlyThrough == .max }
         tasks = Set(journal.files.values.compactMap(\.countedSession))
         journal.finished = false
         if journal.files.isEmpty {
@@ -438,9 +476,10 @@ final class HistoryImportJob {
                 finish(file)
                 try save()
             }
-            if !recorder.imports.stopping {
+            if !recorder.imports.stopping && !speedsOnly {
                 progress.phase = .linking
                 report()
+                try repairSpeeds()
                 try recorder.store.files.withImportBatch { try linkQuota() }
                 try consolidateImports()
             }
@@ -459,14 +498,27 @@ final class HistoryImportJob {
     private func finish(_ file: HistoryImportFile) {
         var cp = journal.files[file.id] ?? file.checkpoint
         cp.offset = file.info.size; cp.cursor = nil; cp.recentRequests = nil
+        if file.provider == .codex { cp.speedOnlyThrough = 0 }
         journal.files[file.id] = cp
         progress.files += 1
     }
 
     private func checkpoint(_ file: HistoryImportFile, parser: HistoryImportParser, offset: UInt64) throws {
         var cp = journal.files[file.id] ?? file.checkpoint
+        if let end = cp.speedOnlyThrough, end > 0 {
+            for (day, part) in parser.days {
+                for segment in part.segments.values {
+                    for request in segment.requests.values where request.speed != .unspecified {
+                        speeds[day, default: [:]][request.id] = request.speed
+                    }
+                }
+            }
+            if offset >= end { cp.speedOnlyThrough = 0 }
+            parser.drain()
+        } else {
+            cp.owner = parser.owner
+        }
         var recent = cp.recentRequests ?? []
-        cp.owner = parser.owner
         for (day, part) in parser.days {
             let token = key.digest("import-part", file.id, String(offset)).replacingOccurrences(of: "/", with: "_")
             let partID = generation + "." + String(day) + "." + token

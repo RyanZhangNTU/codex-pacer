@@ -494,11 +494,12 @@ final class HistoryPageState: ObservableObject {
     func filter(_ change: (inout HistoryTaskQuery) -> Void) {
         var selection = taskQuery
         change(&selection)
+        if selection.model != taskQuery.model { selection.speedMode = nil }
         if selection.provider != taskQuery.provider {
             selection.project = nil
             selection.host = nil
             if let model = selection.model, let provider = selection.provider,
-               !models.contains(HistoryModelChoice(provider: provider, model: model)) { selection.model = nil }
+               !models.contains(HistoryModelChoice(provider: provider, model: model)) { selection.model = nil; selection.speedMode = nil }
             folders = []
         }
         let term = selection.text.trimmingCharacters(in: .whitespacesAndNewlines)

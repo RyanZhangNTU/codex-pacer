@@ -4,7 +4,7 @@ import XCTest
 final class HistoryPricingTests: XCTestCase {
     func testBoundariesWriteLifetimesSpeedAndAliases() throws {
         let pricing = try HistoryPricing.bundled()
-        XCTAssertEqual(pricing.revision, "2026-12-25")
+        XCTAssertEqual(pricing.revision, "2026-12-26")
         var r = HistoryRequest(id: "1", at: 0, model: "claude-haiku-5-5", tokens: .init(input: 9000, read: 90000,
             write: 1000, write5m: 200, write1h: 800, output: 99))
         func check(_ provider: AgentProvider, _ weight: Double, file: StaticString = #filePath, line: UInt = #line) {
@@ -53,6 +53,11 @@ final class HistoryPricingTests: XCTestCase {
             ("2026-12-23", "2026-02-31"), ("platform.claude.com", "example.test"),
             ("https://developers.openai.com/api/docs/models/", "https://example.test/"),
             (#""checked""#, #""unchecked""#), (#""fastMultiplier": 2"#, #""fastMultiplier": 0"#),
+            (#""ultrafastMultiplier": 3"#, #""ultrafastMultiplier": 0"#), (#""ultrafastMultiplier": 6"#, #""ultrafastMultiplier": 101"#),
+            (#""fast": 2.5"#, #""fast": -1"#), (#""ultrafast": 8"#, #""ultrafast": 0"#),
+            (#""ultrafast": 6"#, #""missing": 6"#), ("learn.chatgpt.com", "example.test"),
+            (#"speed-multipliers", "checked": "2026-12-26"#, #"speed-multipliers", "checked": "2026-12-27"#),
+            ("2027-03-01T08:00:00Z", "invalid"),
             ("claude-mythos-5-2", "claude-fable-5-2"), ("claude-mythos-5-2", "claude-fable-5-2-20260101"),
             (#""cacheRead": 0.2"#, #""cacheRead": -1"#), (#""cacheWrite1h""#, #""missing""#),
             (#""countsCache": true"#, #""countsCache": false"#), ("272000", "0"),
@@ -69,6 +74,50 @@ final class HistoryPricingTests: XCTestCase {
             XCTAssertNotEqual(table, invalid)
             XCTAssertThrowsError(try HistoryPricing(data: Data(invalid.utf8)), key)
         }
+    }
+
+    func testCodexSpeedInAPIValueAndIncludedUsage() throws {
+        let pricing = try HistoryPricing.bundled()
+        let change = try XCTUnwrap(SessionActivity.parseDate("2027-03-01T08:00:00Z")).historyMS
+        let models: [(String, Double, Double, Double, Double)] = [
+            // Fast API and plan, then Ultrafast API (before March) and plan.
+            ("gpt-6.3-astra", 2, 2, 1, 1), ("gpt-6.2-astra", 2, 2, 3, 6), ("gpt-6.2-sol", 2, 2, 3, 6),
+            ("gpt-6.1-sol", 2, 2.5, 6, 8), ("gpt-6.1-terra", 2, 2.5, 1, 1),
+            ("gpt-6-astra", 2, 2.5, 6, 8), ("gpt-6-sol", 2, 2.5, 1, 1), ("gpt-6-luna", 2, 2.5, 1, 1),
+            ("gpt-5.6-sol", 2, 2, 1, 1), ("gpt-5.5", 2.5, 2.5, 1, 1), ("gpt-5-codex", 1, 1, 1, 1)
+        ]
+        for (model, fast, included, ultra, plan) in models {
+            for input in [172_000, 172_001] {
+                var r = HistoryRequest(id: "speed", at: change - 1, model: model,
+                    tokens: .init(input: input, read: 100_000, write: 0, output: 100_000), speed: .standard)
+                let standard = pricing.weight(r, provider: .codex)
+                XCTAssertGreaterThan(standard.usd, 0, model)
+                func check(_ speed: HistorySpeed, _ api: Double, _ quota: Double) {
+                    r.speed = speed
+                    let weight = pricing.weight(r, provider: .codex)
+                    XCTAssertEqual(weight.usd, standard.usd * api, accuracy: 1e-9, model)
+                    XCTAssertEqual(pricing.value(r, provider: .codex).total, weight.usd, accuracy: 1e-9, model)
+                    XCTAssertEqual(weight.quota, standard.quota * quota, accuracy: 1e-9, model)
+                    XCTAssertEqual(pricing.share(r, provider: .codex, point: 2).points, weight.quota / 2, accuracy: 1e-9, model)
+                }
+                check(.unspecified, 1, 1)
+                check(.fast, fast, included)
+                check(.ultrafast, ultra, plan)
+                r.at = change
+                check(.ultrafast, ultra == 3 ? 6 : ultra, plan)
+            }
+        }
+        var r = HistoryRequest(id: "newest", at: change - 1, model: "gpt-6.1-sol",
+            tokens: .init(input: 0, read: 0, write: 0, output: 100_000), speed: .ultrafast)
+        let newest = try XCTUnwrap(pricing.newestPrices(r, provider: .codex))
+        XCTAssertEqual(newest.x, 4, accuracy: 1e-9)
+        XCTAssertEqual(newest.y, 24, accuracy: 1e-9)
+        XCTAssertEqual(newest.z, 6, accuracy: 1e-9)
+        r.model = "claude-opus-5-6"
+        r.speed = .fast
+        let claude = pricing.weight(r, provider: .claude)
+        XCTAssertEqual(claude.usd, 4, accuracy: 1e-9)
+        XCTAssertEqual(claude.quota, 4, accuracy: 1e-9)
     }
 
     func testOlderCodexModelsKeepTheirPrices() throws {

@@ -818,6 +818,7 @@
 "model.effort.enabled" = "On";
 "model.effort.disabled" = "Off";
 "model.effort_help" = "Reasoning effort %@";
+"model.ultrafast" = "Ultrafast mode";
 
 /* DeepSeek */
 "common.save" = "Save";

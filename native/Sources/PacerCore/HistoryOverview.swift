@@ -77,6 +77,7 @@ package struct HistoryBand: Codable, Sendable, Equatable {
 package struct HistoryModelStat: Codable, Sendable {
     package let provider: AgentProvider
     package let model: String
+    package let speedMode: HistorySpeed
     package let name: String
     package let usage: HistoryUsage
     package let share: Double?
@@ -286,7 +287,7 @@ struct HistoryOverviewBuilder {
             list.compare(.time, a.runningMS, b.runningMS, minimum: 300000, service: query.provider)
             for row in models {
                 guard let band = row.speed, band.samples >= 10, let prior = row.previous, prior.samples >= 10 else { continue }
-                list.speed(row.provider, model: row.model, name: row.name, rate: band.median, earlier: prior.median)
+                list.speed(row.provider, model: row.model, mode: row.speedMode, name: row.name, rate: band.median, earlier: prior.median)
             }
             if let cache, let prior = self.cache(earlier) {
                 list.rewrites(cache, previous: prior, service: query.provider)
@@ -521,13 +522,14 @@ struct HistoryOverviewBuilder {
 
     private func modelStats(_ days: [HistoryDayRollup], earlier: [HistoryDayRollup],
                             bins: [HistoryOverviewBin], index: (Int) -> Int?) -> [HistoryModelStat] {
-        var usage: [HistoryModelKey: HistoryUsage] = [:]
+        var usage: [HistoryModelKey: HistoryUsage] = [:], models: [HistoryModelChoice: Int] = [:]
         var total = 0
         for day in days {
             for cell in day.cells where selected(cell.key) {
                 total += cell.usage.tokens.total
                 guard let model = cell.key.model else { continue }
-                usage[HistoryModelKey(provider: cell.key.provider, model: model), default: .init()].add(cell.usage)
+                usage[HistoryModelKey(provider: cell.key.provider, model: model, speedMode: cell.key.speedMode), default: .init()].add(cell.usage)
+                models[HistoryModelChoice(provider: cell.key.provider, model: model), default: 0] += cell.usage.tokens.total
             }
         }
         // Speeds follow the folder filter through the rows of the same day.
@@ -552,15 +554,16 @@ struct HistoryOverviewBuilder {
             }
             let prior = filtered ? nil : HistoryBand(values(samples(earlier, key), \.speed))
             let u = usage[key] ?? HistoryUsage()
-            return HistoryModelStat(provider: key.provider, model: key.model, name: ModelDisplay.name(key.model, provider: key.provider),
+            return HistoryModelStat(provider: key.provider, model: key.model, speedMode: key.speedMode, name: ModelDisplay.name(key.model, provider: key.provider),
                                     usage: u, share: total > 0 ? Double(u.tokens.total) / Double(total) : nil,
                                     speed: HistoryBand(values(all, \.speed)), ttft: HistoryBand(values(all, \.ttft)), previous: prior,
                                     byDate: byDate(\.speed), byHour: byHour(\.speed), ttftByDate: byDate(\.ttft), ttftByHour: byHour(\.ttft))
         }
-        return Array(rows.sorted {
-            $0.usage.tokens.total != $1.usage.tokens.total ? $0.usage.tokens.total > $1.usage.tokens.total
-                : ($0.provider.rawValue, $0.model) < ($1.provider.rawValue, $1.model)
-        }.prefix(24))
+        // The busiest model first, with its speeds next to each other.
+        func order(_ m: HistoryModelStat) -> (Int, String, String, Int, Int) {
+            (-(models[.init(provider: m.provider, model: m.model)] ?? 0), m.provider.rawValue, m.model, -m.usage.tokens.total, m.speedMode.rawValue)
+        }
+        return Array(rows.sorted { order($0) < order($1) }.prefix(24))
     }
 
     private func modelOrder() -> [HistoryModelChoice] {

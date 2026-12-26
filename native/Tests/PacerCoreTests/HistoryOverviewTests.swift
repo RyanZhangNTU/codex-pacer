@@ -124,7 +124,7 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertEqual(rollup.peak, 1)
         XCTAssertEqual(Set(rollup.tasks.map(\.id)), ["a", "b"])
         XCTAssertTrue(rollup.complete)
-        let speeds = try XCTUnwrap(rollup.speeds[HistoryModelKey(provider: .claude, model: "claude-opus-5-5")])
+        let speeds = try XCTUnwrap(rollup.speeds[HistoryModelKey(provider: .claude, model: "claude-opus-5-5", speedMode: .standard)])
         XCTAssertEqual(speeds.map(\.hour), [9, 10].map(UInt8.init))
     }
 
@@ -601,6 +601,60 @@ final class HistoryOverviewTests: XCTestCase {
             if id == "earlier" { XCTAssertNil(task) }
             else { XCTAssertEqual(task ?? -1, folder ?? -1, accuracy: 1e-6, id) }
         }
+    }
+
+    func testFastRepliesHaveTheirOwnSpeedInStatsAndTasks() async throws {
+        let model = "gpt-6.1-sol", last = monday - 7 * day + 9 * hour, start = monday + 9 * hour
+        // Fast writes 100 tokens a second and Standard 40, last week only in Fast.
+        func work(_ id: String, _ start: Int, _ replies: [HistorySpeed]) -> HistorySegment {
+            var s = segment(id, start, minutes: 30, provider: .codex, model: model)
+            for (i, speed) in replies.enumerated() {
+                var r = request(id + "\(i)", start + (i + 1) * minute, model: model, output: speed == .fast ? 300 : 120)
+                r.speed = speed
+                s.requests[r.id] = r
+            }
+            return s
+        }
+        let fast = Array(repeating: HistorySpeed.fast, count: 12)
+        let segments = [work("past", last, fast), work("fast", start, fast),
+                        work("standard", start + hour, Array(repeating: .standard, count: 10) + Array(repeating: .unspecified, count: 5)),
+                        work("both", start + 2 * hour, [.standard, .standard, .standard, .fast])]
+        let recorder = try await recorder(segments)
+        let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: calendar)
+        XCTAssertEqual(week.models.map(\.speedMode), [.standard, .fast], "One row for each speed, the busier one first")
+        XCTAssertEqual(week.models.compactMap { $0.speed?.median }, [40, 100])
+        XCTAssertEqual(week.models.compactMap { $0.speed?.samples }, [18, 13])
+        XCTAssertEqual(week.models.map(\.usage.requests), [18, 13])
+        XCTAssertEqual(week.models.map { $0.previous?.median }, [nil, 100], "Fast compares with Fast only")
+        XCTAssertEqual(week.models.reduce(0) { $0 + $1.usage.tokens.total }, week.usage?.tokens.total)
+        XCTAssertEqual(week.modelOrder.count, 1, "Both speeds share the model's color")
+        XCTAssertFalse(week.insights.contains { $0.kind == .slower }, "A week in Standard is no slower model")
+        let summary = try HistoryAnalytics(days: [HistoryDay(segments: Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0) }))],
+                                           query: .init(.week, anchor: now), now: now, calendar: calendar, pricing: .bundled()).periodPage()
+        XCTAssertEqual(summary.speed.map(\.speedMode), [.standard, .fast])
+        XCTAssertEqual(summary.speed.map(\.overall.median), [40, 100])
+        XCTAssertFalse(summary.insights.contains { $0.kind == .slower })
+
+        // A task goes by its latest reply, and so does its speed.
+        var query = HistoryTaskQuery()
+        query.range = .sevenDays; query.model = model
+        let all = try await recorder.taskIndex(query, now: now, calendar: calendar).rows
+        XCTAssertEqual(all.map(\.id), ["both", "standard", "fast"])
+        XCTAssertEqual(all.map(\.speedMode), [.fast, .standard, .fast])
+        XCTAssertEqual(all.map(\.rate.median), [100, 40, 100])
+        XCTAssertEqual(all.first?.rate.samples, 1)
+        query.speedMode = .fast
+        let filtered = try await recorder.taskIndex(query, now: now, calendar: calendar).rows
+        XCTAssertEqual(filtered.map(\.id), ["both", "fast"])
+    }
+
+    func testASlowerFastModeIsNamed() {
+        var list = HistoryInsightList(period: .week)
+        list.speed(.codex, model: "gpt-6.1-sol", mode: .fast, name: "GPT-6.1 Sol", rate: 60, earlier: 100)
+        list.speed(.codex, model: "gpt-6.1-sol", mode: .standard, name: "GPT-6.1 Sol", rate: 30, earlier: 40)
+        XCTAssertEqual(list.result.count, 2)
+        XCTAssertTrue(list.result[0].text.contains("GPT-6.1 Sol " + L10n.text("collab.fast")))
+        XCTAssertFalse(list.result[1].text.contains(L10n.text("collab.fast")))
     }
 
     func testTaskIndexSortsFiltersAndPagesEveryTask() async throws {

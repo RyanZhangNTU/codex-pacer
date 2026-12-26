@@ -41,6 +41,7 @@ struct HistoryImportCursor: Codable {
     var delegated = false, ignored = false, inherited = false
     // Optional for journals written before segment provenance.
     var owned, partial, review, guardian: Bool?
+    var speedMode, nextSpeedMode: HistorySpeed?
     var usage: CodexHistoryCursor.Resume?
     var deepTurn: Int?
     var workBuddy: WorkBuddyHistory?
@@ -77,7 +78,11 @@ final class HistoryImportParser {
     var skipped = [String: Int]()
     var resume: HistoryImportCursor {
         var result = state
-        if file.provider == .codex { result.usage = codex.resume }
+        if file.provider == .codex {
+            result.usage = codex.resume
+            result.speedMode = activity.speedMode
+            result.nextSpeedMode = activity.nextSpeedMode
+        }
         return result
     }
     init(file: HistoryImportFile, key: HistoryKey, floor: Int, until: Int, since: Int? = nil, followed: HistoryFollowed? = nil) {
@@ -106,6 +111,8 @@ final class HistoryImportParser {
                     activity.consume(["type": "turn_context", "timestamp": stamp, "payload": ["turn_id": id, "model": model]])
                 }
             }
+            activity.speedMode = state.speedMode ?? .unspecified
+            activity.nextSpeedMode = state.nextSpeedMode ?? .unspecified
         }
     }
     func drain() { days.removeAll(); skipped.removeAll(); count = 0 }
@@ -329,10 +336,8 @@ final class HistoryImportParser {
                 let tokens = HistoryTokens(input: row["input"] as? Int, read: row["read"] as? Int, write: row["write"] as? Int,
                     write5m: row["write5m"] as? Int, write1h: row["write1h"] as? Int, output: output)
                 guard tokens.valid else { continue }
-                let speed: HistorySpeed = row["speed"] as? String == "fast" ? .fast :
-                    row["speed"] as? String == "standard" ? .standard : .unspecified
                 state.response?.tokens = tokens
-                state.response?.speed = speed
+                state.response?.speed = .init(claude: row["speed"])
                 state.response?.model = model
             case "thinking", "response": evidence(at)
             case "toolStart", "toolEnd":
@@ -410,7 +415,7 @@ final class HistoryImportParser {
         let terminal = outer == "event_msg" && (kind == "task_complete" || kind == "turn_aborted")
         if !anchor, let turn, turn != state.segment { return }
         if terminal, turn == nil || state.ended { return }
-        if anchor || terminal { activity.consume(value) }
+        if anchor || terminal || outer == "event_msg" && kind == "thread_settings_applied" { activity.consume(value) }
         // A review child may precede its runner parent. Keep its owned facts
         // private in staging until linking proves the parent's origin.
         var owner = activity
@@ -479,7 +484,8 @@ final class HistoryImportParser {
             let pending = codex.resume
             if pending.exact, !pending.seen, let response = pending.id, let sent = pending.at,
                sent >= start, at >= sent {
-                batch.add(owner, at: date, .request(.init(id: response, at: sent, tokens: .init(output: pending.output))))
+                let request = HistoryRequest(id: response, at: sent, tokens: .init(output: pending.output), speed: owner.speedMode)
+                batch.add(owner, at: date, .request(request))
             }
         }
         for row in batch.rows {

@@ -818,6 +818,7 @@
 "model.effort.enabled" = "开启";
 "model.effort.disabled" = "关闭";
 "model.effort_help" = "推理强度 %@";
+"model.ultrafast" = "极速模式";
 
 /* DeepSeek */
 "common.save" = "保存";

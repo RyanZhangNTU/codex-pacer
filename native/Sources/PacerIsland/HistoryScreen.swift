@@ -226,7 +226,10 @@ struct HistoryScreen: View {
         if !query.hideProjectNames, let name = query.project {
             tags.append(("project", state.choices.project(name, host: query.host), { $0.project = nil; $0.host = nil }))
         }
-        if let model = query.model { tags.append(("model", modelChoices.first { $0.0 == model }?.1 ?? model, { $0.model = nil })) }
+        if let model = query.model {
+            let mode = query.speedMode.map { $0.name ?? L10n.text("delegation.detail.standard") }
+            tags.append(("model", [modelChoices.first { $0.0 == model }?.1 ?? model, mode].compactMap { $0 }.joined(separator: " · "), { $0.model = nil }))
+        }
         if let result = query.result { tags.append(("result", historyLabel(result.rawValue), { $0.result = nil })) }
         if let slot = query.slot { tags.append(("slot", Self.slotLabel(slot), { $0.slot = nil })) }
         return tags

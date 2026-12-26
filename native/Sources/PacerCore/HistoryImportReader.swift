@@ -167,7 +167,8 @@ struct HistoryImportReader {
                 line.finish(parser)
                 i = end + 1
                 boundary = position + UInt64(i)
-                if !last || i < raw.count, parser.count >= 512 || boundary - saved >= 32 << 20 {
+                if !last || i < raw.count, parser.count >= 512 || boundary - saved >= 32 << 20 ||
+                    boundary == file.checkpoint.speedOnlyThrough {
                     try checkpoint(boundary)
                     saved = boundary
                 }

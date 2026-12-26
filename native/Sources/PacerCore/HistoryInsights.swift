@@ -57,11 +57,11 @@ struct HistoryInsightList {
     }
 
     /// Medians from at least ten requests in each period.
-    mutating func speed(_ service: AgentProvider, model: String, name: String, rate: Double, earlier: Double) {
+    mutating func speed(_ service: AgentProvider, model: String, mode: HistorySpeed, name: String, rate: Double, earlier: Double) {
         guard earlier > 0 else { return }
         let loss = (1 - rate / earlier) * 100
         guard loss >= 15 - 1e-7 else { return }
-        add(3, -loss, .slower, service, L10n.text("history.insight.slower", name, Self.percent(loss), comparison), model: model)
+        add(3, -loss, .slower, service, L10n.text("history.insight.slower", [name, mode.name].compactMap { $0 }.joined(separator: " "), Self.percent(loss), comparison), model: model)
     }
 
     mutating func rewrites(_ cache: HistoryCache, previous prior: HistoryCache, service: AgentProvider?) {
@@ -99,8 +99,8 @@ extension HistoryAnalytics {
             for row in speed {
                 guard let rate = row.overall.median, row.overall.samples >= 10, let previous = row.previous,
                       let earlier = previous.median, previous.samples >= 10, earlier > 0,
-                      compared.insert(row.provider.rawValue + "/" + row.model).inserted else { continue }
-                list.speed(row.provider, model: row.model, name: row.name, rate: rate, earlier: earlier)
+                      compared.insert(row.provider.rawValue + "/" + row.model + "/\(row.speedMode.rawValue)").inserted else { continue }
+                list.speed(row.provider, model: row.model, mode: row.speedMode, name: row.name, rate: rate, earlier: earlier)
             }
             if let cache, let prior = self.cache(in: bounds.previous) {
                 list.rewrites(cache, previous: prior, service: query.provider)

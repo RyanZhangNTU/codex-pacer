@@ -51,6 +51,7 @@ package struct HistoryProject: Codable, Sendable {
 package struct HistoryModelSpeed: Codable, Sendable {
     package let provider: AgentProvider
     package let model: String
+    package let speedMode: HistorySpeed
     package let name: String
     package let overall: HistoryRate
     package let previous: HistoryRate?
@@ -195,16 +196,18 @@ extension HistoryAnalytics {
         }
     }
 
-    private struct Model: Hashable { let provider: AgentProvider; let id: String }
+    private struct Model: Hashable { let provider: AgentProvider; let id: String; let speedMode: HistorySpeed }
     func speed() -> [HistoryModelSpeed] {
         var groups: [Model: [HistoryRate.Sample]] = [:]
         for item in work {
             for r in item.segment.requests.values where !r.accountingOnly && (current.contains(r.at) || bounds.previous.contains(r.at)) {
                 guard let model = r.model, let sample = HistoryRate.Sample(r) else { continue }
-                groups[.init(provider: item.provider, id: model), default: []].append(sample)
+                groups[.init(provider: item.provider, id: model, speedMode: r.speed.known), default: []].append(sample)
             }
         }
-        let keys = groups.keys.sorted { ($0.provider.rawValue, $0.id) < ($1.provider.rawValue, $1.id) }
+        let keys = groups.keys.sorted {
+            ($0.provider.rawValue, $0.id, $0.speedMode.rawValue) < ($1.provider.rawValue, $1.id, $1.speedMode.rawValue)
+        }
         let compare = comparable
         var rows: [HistoryModelSpeed] = []
         for key in keys {
@@ -219,7 +222,7 @@ extension HistoryAnalytics {
                 return value.samples > 0 || value.ttftSamples > 0 ? value : nil
             }
             guard let overall = rate(requests) else { continue }
-            rows.append(.init(provider: key.provider, model: key.id, name: ModelDisplay.name(key.id, provider: key.provider),
+            rows.append(.init(provider: key.provider, model: key.id, speedMode: key.speedMode, name: ModelDisplay.name(key.id, provider: key.provider),
                               overall: overall, previous: compare ? rate(prior) : nil,
                               byDate: dates.map(rate), byHour: (0..<24).map { rate(hours[$0] ?? []) }))
         }

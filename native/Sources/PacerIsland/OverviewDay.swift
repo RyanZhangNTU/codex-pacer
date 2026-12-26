@@ -58,7 +58,7 @@ private struct OverviewEndingRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     TaskPlaces(places: item.places).font(.system(size: 11.5))
                     Spacer(minLength: 0).layoutPriority(-1)
-                    TaskModel(name: item.model, effort: item.effort, provider: item.provider).opacity(item.unread ? 1 : 0.7)
+                    TaskModel(name: item.model, effort: item.effort, speedMode: item.speedMode, provider: item.provider).opacity(item.unread ? 1 : 0.7)
                 }
             }
             OverviewChatButton(open: openChat).frame(width: 22, height: 22).padding(.leading, -2)

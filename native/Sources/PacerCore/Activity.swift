@@ -167,6 +167,10 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     private var cloudReplyRate: OutputEstimate?
     mutating func setCloudReplyRate(_ rate: OutputEstimate?) { cloudReplyRate = rate }
     public private(set) var phase: ActivityPhase = .unknown
+    /// The speed of a Codex turn or of Claude's latest reply, if known.
+    package internal(set) var speedMode: HistorySpeed = .unspecified
+    // Thread settings apply to future turns. The running turn keeps its snapshot.
+    var nextSpeedMode: HistorySpeed = .unspecified
     public private(set) var turnID: String?
     /// Start of a request that spans multiple physical turns.
     var continuedRequestStart: Date?
@@ -482,6 +486,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         }
         if sameTurn || bothUnattached {
             if modelName == nil { modelName = other.modelName }
+            if speedMode == .unspecified { speedMode = other.speedMode }
             let ownEffortAt = reasoningEffortReportedAt ?? .distantPast
             let otherEffortAt = other.reasoningEffortReportedAt ?? .distantPast
             if modelName != nil, modelName == other.modelName, other.reasoningEffortReported,
@@ -902,6 +907,14 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
            outer == "token_usage_record" || outer == "turn_context" || outer == "event_msg" {
             ownsRolloutSegment = true
         }
+        if let speed = HistorySpeed.codexSettings(outer, payload, thread: threadID) { nextSpeedMode = speed }
+        // A remote reader sends the start of a running turn with its speed and the next turn's.
+        defer {
+            if payload["_service_tier"] != nil || payload["_next_service_tier"] != nil, let turnID, payload["turn_id"] as? String == turnID {
+                speedMode = HistorySpeed(codexTier: payload["_service_tier"])
+                nextSpeedMode = HistorySpeed(codexTier: payload["_next_service_tier"])
+            }
+        }
         if !isInternalReview, parentThreadID == nil || (turnID != nil && ownsRolloutSegment),
            let timestamp = value["timestamp"] as? String,
            (payload["turn_id"] as? String).map({ $0 == turnID }) ?? true,
@@ -1044,6 +1057,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         let previous = currentProgress
         let goal = codexGoal
         let sameTurn = id != nil && id == turnID
+        if !sameTurn { speedMode = nextSpeedMode }
         let continues = !sameTurn && id != nil && verifiedRoot != nil && verifiedRoot == codexRootTurnID && !codexGoalExpired(at: date) &&
             [.running, .waitingForInput].contains(phase)
         let root = verifiedRoot ?? (sameTurn ? codexRootTurnID : id)
@@ -1120,6 +1134,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
 
     /// Retain provenance while rejecting lifecycle/rate assumptions across a gap.
     mutating func markDiscontinuity() {
+        speedMode = .unspecified; nextSpeedMode = .unspecified
         ownsRolloutSegment = false
         logTurnStart = nil
         phase = .unknown

@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "5bf6f45a2c411616320b017ea33a22e74f311145d993a5b8d54d36c7b4db8deb",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "81cda37b8ba0b5d646cce9078c1ac6a76b517e780254cda6fb842617818365bd",
     "windows/EngineSupport/Resources/Localization/en.json": "51299887e44e97a259df0ce37e917eddd42ceea3877ff052247d2a84f14e5f32"
   },
   "strings": {
@@ -1605,6 +1605,7 @@
     "model.effort.ultra": "Ultra",
     "model.effort.xhigh": "XHigh",
     "model.effort_help": "Reasoning effort %@",
+    "model.ultrafast": "Ultrafast mode",
     "module.antigravity.summary": "See Antigravity tasks, subagents and remaining quota.",
     "module.claude.summary": "See Claude Code tasks, quota and progress.",
     "module.codex.summary": "See Codex tasks, quota and progress.",

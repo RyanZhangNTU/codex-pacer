@@ -53,6 +53,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
         package let title: String
         package var step: Step?
         package var model, effort: String?
+        package var speedMode = HistorySpeed.unspecified
         package var rate: Double?
         package var usage: HistoryUsage?
         package var since: Date?
@@ -86,6 +87,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
     package let turnStart: Date?
     package let model: String
     package let effort: String?
+    package let speedMode: HistorySpeed
     package let places: [TaskPlace]
     package let rate: Double?
     package let rateIsFresh: Bool
@@ -112,6 +114,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
         turnStart = activity.turnStartedAt ?? live?.turnStart.historyDate
         model = Self.model(row, page) ?? row.model
         effort = row.effort
+        speedMode = row.speedMode == .unspecified ? page?.task.speedMode ?? .unspecified : row.speedMode
         places = row.places(hidesProject: hidesProject)
         rate = row.rate?.value ?? live?.rate
         rateIsFresh = row.rate?.isFresh == true
@@ -217,7 +220,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
                     : agent.running.map(runs) ?? child?.stage.label
                 lines.append(Line(id: agent.id, title: name?.title ?? L10n.text("history.agentFallback", String((numbered.firstIndex(of: agent.id) ?? 0) + 1)),
                                   step: status.map { Step(text: $0) }, model: agent.model.map { ModelDisplay.name($0, provider: provider) },
-                                  effort: child?.reasoningEffort.flatMap { ModelDisplay.effortLabel($0) }, rate: agent.latestRate, usage: some(agent.usage), since: agent.start.historyDate, needsUser: asks))
+                                  effort: child?.reasoningEffort.flatMap { ModelDisplay.effortLabel($0) }, speedMode: agent.speedMode, rate: agent.latestRate, usage: some(agent.usage), since: agent.start.historyDate, needsUser: asks))
             }
             hidden = running.count - lines.count
             let turn = page?.live?.turnStart ?? 0
@@ -228,7 +231,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
                 let activity = line.row.activity
                 lines.append(Line(id: activity.id, title: line.title.isEmpty ? line.nameTag ?? line.row.title : line.title,
                                   step: Step(text: line.statusText ?? line.row.status),
-                                  model: activity.modelName == nil ? nil : line.row.model, effort: line.row.effort, rate: line.row.rate?.value,
+                                  model: activity.modelName == nil ? nil : line.row.model, effort: line.row.effort, speedMode: line.row.speedMode, rate: line.row.rate?.value,
                                   since: activity.turnStartedAt, needsUser: line.dot == .attention))
             }
             hidden = row.foldedSubagents?.active ?? 0
@@ -246,7 +249,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
             // A follow-up without a reply yet has nothing of its own to show.
             let page = pages[run.activity.id], usage = some(runs[run.activity.id]?.current), live = usage == nil ? nil : page?.live
             return Line(id: run.activity.id, title: run.title, step: step(run, status: run.detail, live: live, commands: commands),
-                        model: model(run, page), effort: run.effort, rate: run.rate?.value ?? live?.rate, usage: usage, since: run.delegation?.started)
+                        model: model(run, page), effort: run.effort, speedMode: run.speedMode == .unspecified ? page?.task.speedMode ?? .unspecified : run.speedMode, rate: run.rate?.value ?? live?.rate, usage: usage, since: run.delegation?.started)
         }
         let states = ended.compactMap(\.codexDelegation?.status), failed = states.filter { $0 == .failed || $0 == .timedOut }.count
         let count = lines.reduce(0) { $0 + (runs[$1.id]?.finished ?? 0) } + ended.reduce(0) { $0 + max(1, runs[$1.id]?.finished ?? 0) }
@@ -316,6 +319,7 @@ package struct OverviewEnding: Equatable, Identifiable, Sendable {
     /// The service's name if no model is known, as on the island.
     package let model: String
     package let effort: String?
+    package let speedMode: HistorySpeed
     package let symbol: TaskSymbol
     package let unread: Bool
     package let runningMS: Int?
@@ -346,7 +350,7 @@ package struct OverviewEnding: Equatable, Identifiable, Sendable {
             items.append(.init(id: record?.id ?? activity.id, activity: activity.id,
                 page: record.map { .init(id: $0.id, day: $0.day, last: $0.last) }, provider: activity.provider, title: row.title,
                 places: row.places(hidesProject: hidesProject), model: activity.modelName == nil ? record?.modelLabel ?? row.model : row.model,
-                effort: row.effort, symbol: row.symbol, unread: row.unread,
+                effort: row.effort, speedMode: row.speedMode == .unspecified ? record?.speedMode ?? .unspecified : row.speedMode, symbol: row.symbol, unread: row.unread,
                 runningMS: record?.usage.runningMS ?? activity.turnStartedAt.map { max(0, Int(ended.timeIntervalSince($0) * 1000)) },
                 usage: record.flatMap { $0.usage.tokens.total > 0 ? $0.usage : nil }, ended: ended))
         }
@@ -361,7 +365,7 @@ package struct OverviewEnding: Equatable, Identifiable, Sendable {
             }
             items.append(.init(id: row.id, activity: nil, page: .init(id: row.id, day: row.day, last: row.last), provider: row.provider,
                 title: title, places: row.places(names, title: title, hidesProject: hidesProject), model: row.modelLabel ?? row.provider.displayName,
-                effort: nil, symbol: symbol, unread: false,
+                effort: nil, speedMode: row.speedMode, symbol: symbol, unread: false,
                 runningMS: row.usage.runningMS, usage: row.usage.tokens.total > 0 ? row.usage : nil, ended: row.last.historyDate))
         }
         items.sort { ($0.ended, $0.id) > ($1.ended, $1.id) }
