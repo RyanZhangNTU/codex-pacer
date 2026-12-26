@@ -54,6 +54,20 @@ def validate_speeds(table):
     def factor(value):
         return type(value) in (int, float) and 1 <= value <= 100
 
+    def validate_source(source, host):
+        url = urlsplit(source.get("url", ""))
+        checked = date.fromisoformat(source["checked"])
+        if (url.scheme != "https" or url.hostname != host or url.username is not None
+                or not url.path or checked.isoformat() != source["checked"] or source["checked"] > table["revision"]):
+            raise SystemExit("Invalid included usage speed source.")
+
+    credits = table.get("fastCreditsOnly")
+    if credits is not None:
+        if (not isinstance(credits, dict) or credits.get("provider") != "claude"
+                or not any(source["provider"] == "claude" for source in table["sources"])):
+            raise SystemExit("Invalid provider for Fast usage credits.")
+        validate_source(credits, "code.claude.com")
+
     for model in table["models"]:
         fast = model.get("fastMultiplier")
         plan = model.get("planSpeed")
@@ -63,11 +77,7 @@ def validate_speeds(table):
             if (model["provider"] != "codex" or fast is None or not isinstance(plan, dict)
                     or not factor(plan.get("fast")) or plan.get("ultrafast") is not None and not factor(plan["ultrafast"])):
                 raise SystemExit("Invalid included usage speed factors.")
-            url = urlsplit(plan.get("url", ""))
-            checked = date.fromisoformat(plan["checked"])
-            if (url.scheme != "https" or url.hostname != "learn.chatgpt.com" or url.username is not None
-                    or not url.path or checked.isoformat() != plan["checked"] or plan["checked"] > table["revision"]):
-                raise SystemExit("Invalid included usage speed source.")
+            validate_source(plan, "learn.chatgpt.com")
         if (model.get("longPrompt") or {}).get("ultrafastMultiplier") is not None:
             raise SystemExit("Long rates share the model's speed factors.")
         has_ultra = (plan or {}).get("ultrafast") is not None

@@ -97,13 +97,19 @@ struct HistoryCharge: Sendable {
     let at: Int
     let scope: String?
     let weight: HistoryWeight
-    /// The same tokens at the API prices of the service's newest models,
-    /// which converts a limit into tokens. Zero for unscoped or unpriced requests.
+    /// Prices used to convert the limit to tokens of the newest models.
+    /// Only scoped, priced requests against the plan contribute.
     let newest: SIMD3<Double>
 
     init(_ r: HistoryRequest, provider: AgentProvider, pricing: HistoryPricing) {
         at = r.at
         scope = r.scope
+        // The cycle's API value also depends on the mix of requests against the plan.
+        if pricing.creditsOnly(r, provider: provider) {
+            weight = .init()
+            newest = .zero
+            return
+        }
         var value = pricing.weight(r, provider: provider)
         if scope == nil { value = HistoryWeight(raw: value.raw, incomplete: 1) }
         else { value.scopedRaw = value.raw }

@@ -117,7 +117,45 @@ final class HistoryPricingTests: XCTestCase {
         r.speed = .fast
         let claude = pricing.weight(r, provider: .claude)
         XCTAssertEqual(claude.usd, 4, accuracy: 1e-9)
-        XCTAssertEqual(claude.quota, 4, accuracy: 1e-9)
+        XCTAssertEqual(claude.quota, 0, accuracy: 1e-9)
+    }
+
+    func testClaudeFastUsesCreditsEvenWithoutAModelMultiplier() throws {
+        let pricing = try HistoryPricing.bundled()
+        for (model, standard, fast) in [("claude-opus-5-6", 2.0, 4.0), ("claude-sonnet-5-6", 1.0, 1.0)] {
+            var r = HistoryRequest(id: "r", at: 0, model: model,
+                tokens: .init(input: 0, read: 0, write: 0, output: 100_000), speed: .fast, scope: "a")
+            let weight = pricing.weight(r, provider: .claude)
+            XCTAssertEqual(weight.usd, fast, accuracy: 1e-9)
+            XCTAssertEqual(pricing.value(r, provider: .claude).total, fast, accuracy: 1e-9)
+            XCTAssertEqual(weight.quota, 0)
+            XCTAssertNil(pricing.newestPrices(r, provider: .claude))
+            XCTAssertEqual(pricing.share(r, provider: .claude, point: nil), .init())
+            for provider in [AgentProvider.antigravity, .workbuddy] {
+                XCTAssertEqual(pricing.weight(r, provider: provider).quota, fast, accuracy: 1e-9)
+            }
+            r.speed = .standard
+            let fallback = pricing.weight(r, provider: .claude)
+            XCTAssertEqual(fallback.usd, standard, accuracy: 1e-9)
+            XCTAssertEqual(fallback.quota, standard, accuracy: 1e-9)
+        }
+    }
+
+    func testClaudeFastRuleRequiresAnOfficialSourceAndCanChangeWithTheTable() throws {
+        let path = try XCTUnwrap(L10n.sharedResourceBundle.url(forResource: "history-pricing-v1", withExtension: "json"))
+        var table = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
+        let source = try XCTUnwrap(table.removeValue(forKey: "fastCreditsOnly") as? [String: String])
+        let pricing = try HistoryPricing(data: JSONSerialization.data(withJSONObject: table))
+        let r = HistoryRequest(id: "r", at: 0, model: "claude-opus-5-6",
+            tokens: .init(input: 0, read: 0, write: 0, output: 100_000), speed: .fast)
+        XCTAssertEqual(pricing.weight(r, provider: .claude).quota, 4, accuracy: 1e-9)
+        for (key, value) in [("url", "https://example.test/fast-mode"), ("checked", nil), ("provider", "codex")] {
+            var invalid = source
+            invalid[key] = value
+            table["fastCreditsOnly"] = invalid
+            let data = try JSONSerialization.data(withJSONObject: table)
+            XCTAssertThrowsError(try HistoryPricing(data: data), key)
+        }
     }
 
     func testOlderCodexModelsKeepTheirPrices() throws {

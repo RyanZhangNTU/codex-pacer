@@ -273,6 +273,7 @@ extension HistoryAnalytics {
                 let point = provider == .deepseek ? 1 : weekly(.init(provider, model: r.model))?.point(at: r.at, scope: r.scope)
                 add(items[entry.item], model: r.model) { part in
                     part.rewrites += 1
+                    guard premium != 0 else { return }
                     if let premium, let point { part.extra = (part.extra ?? 0) + premium / point }
                     else { part.unpriced = true }
                 }

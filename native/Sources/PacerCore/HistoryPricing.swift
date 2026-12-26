@@ -55,6 +55,7 @@ package struct HistoryPricing: Sendable {
     package let revision: String
     private let models: [AgentProvider: [String: Model]]
     private let latest: [HistoryQuotaMeter: [(id: String, model: Model)]]
+    private let fastCreditsOnly: AgentProvider?
     private let promotions: [AgentProvider: [(range: Range<Int>, times: Double)]]
     enum Failure: Error { case unavailable, invalid, duplicate }
     private struct Source: Decodable { let provider: AgentProvider; let url: String; let checked: String }
@@ -67,6 +68,7 @@ package struct HistoryPricing: Sendable {
         /// Up to three of each service's newest models, newest first. A
         /// service with several quotas has a list for each, "service/quota".
         let latest: [String: [String]]
+        let fastCreditsOnly: Source?
         let promotions: [Promotion]?
         let models: [Model]
     }
@@ -191,6 +193,11 @@ package struct HistoryPricing: Sendable {
             guard let hosts = priceHosts[source.provider], official(source.url, checked: source.checked, host: hosts),
                   providers.insert(source.provider).inserted else { throw Failure.invalid }
         }
+        if let source = table.fastCreditsOnly {
+            guard source.provider == .claude, providers.contains(source.provider),
+                  official(source.url, checked: source.checked, host: ["code.claude.com"]) else { throw Failure.invalid }
+        }
+        fastCreditsOnly = table.fastCreditsOnly?.provider
         func validate(_ allowance: Allowance, _ provider: AgentProvider) throws {
             guard allowance.times.isFinite, allowance.times > 0, allowance.times <= 100,
                   official(allowance.url, checked: allowance.checked, host: allowanceHosts[provider] ?? []) else { throw Failure.invalid }
@@ -312,6 +319,10 @@ package struct HistoryPricing: Sendable {
                      saved: Double(read) * max(0, rate.input - rate.cacheRead) * multiplier,
                      premium: max(0, writePrice - rate.cacheRead) * multiplier)
     }
+    /// The service and recorded speed decide this even when the model is unknown.
+    func creditsOnly(_ r: HistoryRequest, provider: AgentProvider) -> Bool {
+        r.speed == .fast && provider == fastCreditsOnly
+    }
     func weight(_ r: HistoryRequest, provider: AgentProvider) -> HistoryWeight {
         guard r.tokens.valid, let raw = r.tokens.total else { return .init(incomplete: 1) }
         guard let model = model(r.model, provider: provider), let p = price(r, as: model, provider: provider) else {
@@ -319,19 +330,22 @@ package struct HistoryPricing: Sendable {
         }
         let different = model.allowance?.longPrompt == false || model.planSpeed != nil && (r.speed == .fast || r.speed == .ultrafast)
         let counted = different ? price(r, as: model, provider: provider, plan: true)?.usd ?? p.usd : p.usd
-        return .init(raw: raw, usd: p.usd, quota: counted / times(model, provider: provider, at: r.at), incomplete: r.partial ? 1 : 0)
+        let quota = creditsOnly(r, provider: provider) ? 0 : counted / times(model, provider: provider, at: r.at)
+        return .init(raw: raw, usd: p.usd, quota: quota, incomplete: r.partial ? 1 : 0)
     }
     /// The request against a weekly quota whose point is worth this much.
     func share(_ r: HistoryRequest, provider: AgentProvider, point: Double?) -> HistoryShare {
+        if creditsOnly(r, provider: provider) { return .init() }
         let w = weight(r, provider: provider)
         let group = HistoryQuotaMeter(provider, model: r.model).group
         guard let point else { return .init(tokens: w.raw, unpriced: w.raw, group: group) }
         return .init(points: w.quota / point, tokens: w.raw, unpriced: w.unknown, group: group)
     }
     /// The request's tokens at each of the service's newest models' prices, as
-    /// plan usage counts them. Nil when its own model has no price.
+    /// plan usage counts them. Nil for credits or when its own model has no price.
     func newestPrices(_ r: HistoryRequest, provider: AgentProvider) -> SIMD3<Double>? {
-        guard let own = model(r.model, provider: provider), price(r, as: own, provider: provider) != nil else { return nil }
+        guard !creditsOnly(r, provider: provider), let own = model(r.model, provider: provider),
+              price(r, as: own, provider: provider) != nil else { return nil }
         var result = SIMD3<Double>()
         for (k, entry) in (latest[HistoryQuotaMeter(provider, model: r.model)] ?? []).enumerated() {
             guard let p = price(r, as: entry.model, provider: provider, plan: true) else { return nil }
@@ -369,6 +383,7 @@ package struct HistoryPricing: Sendable {
     /// What rewriting reused cache cost beyond reading it: DeepSeek's own
     /// price in US dollars, otherwise API dollars as plan usage counts them.
     func rewritePremium(_ request: HistoryRequest, provider: AgentProvider, reused: Int) -> Double? {
+        if creditsOnly(request, provider: provider) { return 0 }
         if provider == .deepseek {
             guard request.costNanoCNY != nil, let model = request.model, let rate = DeepSeekPricing.rate(for: model) else { return nil }
             let date = Date(timeIntervalSince1970: Double(request.at) / 1000)

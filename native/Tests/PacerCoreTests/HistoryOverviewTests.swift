@@ -603,6 +603,52 @@ final class HistoryOverviewTests: XCTestCase {
         }
     }
 
+    func testClaudeFastKeepsItsUsageButAddsNoShareToTasksProjectsOrDays() throws {
+        let start = monday + 9 * hour
+        let samples = (0...4).map { i in
+            HistoryQuota(provider: .claude, scope: "a", window: "w", minutes: 10080, reset: monday + 7 * day,
+                         at: start + i * 15 * minute, used: Double(i), rollout: true)
+        }
+        func work(_ id: String, _ offset: Int, _ speeds: [HistorySpeed]) -> HistorySegment {
+            var s = segment(id, start + offset * minute, minutes: 10, project: id)
+            for (i, speed) in speeds.enumerated() {
+                var r = request(id + String(i), s.start + i * minute)
+                r.speed = speed; r.scope = "a"
+                if i == 2 { r.model = "unknown" }
+                s.requests[r.id] = r
+            }
+            return s
+        }
+        let records = [HistoryDay(segments: [
+            "standard": work("standard", 20, [.standard]),
+            "mixed": work("mixed", 35, [.fast, .standard, .fast]),
+            "fast": work("fast", 50, [.fast])
+        ], quota: samples)]
+        let page = try HistoryAnalytics(days: records, query: .init(.day, anchor: start.historyDate), now: now,
+                                        calendar: calendar, pricing: .bundled()).dayPage()
+        let week = try HistoryOverview.make(days: records, query: .init(.week, anchor: now), now: now,
+                                            calendar: calendar, pricing: .bundled())
+        let standard = try XCTUnwrap(page.tasks.first { $0.id == "standard" }?.usage)
+        XCTAssertEqual(try XCTUnwrap(standard.estimatedPoints), 1, accuracy: 1e-9)
+        for usage in [page.tasks.first { $0.id == "mixed" }?.usage, week.projects.first { $0.project == "mixed" }?.usage] {
+            XCTAssertEqual(usage?.share, standard.share)
+            XCTAssertEqual(usage?.api.unpriced, standard.tokens.total)
+        }
+        for usage in [page.tasks.first { $0.id == "fast" }?.usage, week.projects.first { $0.project == "fast" }?.usage] {
+            let fast = try XCTUnwrap(usage)
+            XCTAssertNil(fast.estimatedPoints)
+            XCTAssertEqual(fast.tokens, standard.tokens)
+            XCTAssertEqual(fast.api.total, 2 * standard.api.total, accuracy: 1e-9)
+            XCTAssertEqual(fast.api.saved, 2 * standard.api.saved, accuracy: 1e-9)
+        }
+        XCTAssertEqual(week.models.filter { $0.speedMode == .fast }.map(\.usage.requests).reduce(0, +), 3)
+        for usage in [page.summary.usage, week.usage] {
+            XCTAssertEqual(usage?.requests, 5)
+            XCTAssertEqual(usage?.tokens.total, 5 * standard.tokens.total)
+            XCTAssertEqual(try XCTUnwrap(usage?.estimatedPoints), 2, accuracy: 1e-9)
+        }
+    }
+
     func testFastRepliesHaveTheirOwnSpeedInStatsAndTasks() async throws {
         let model = "gpt-6.1-sol", last = monday - 7 * day + 9 * hour, start = monday + 9 * hour
         // Fast writes 100 tokens a second and Standard 40, last week only in Fast.
