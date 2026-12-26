@@ -140,13 +140,14 @@ package struct HistoryTaskQuery: Sendable {
     }
 
     /// The Day query for a task row; through its last day for a task listed once.
+    /// `last` is the end of the day for a task that went on past the listed days.
     package func dayQuery(_ day: Int, through last: Int? = nil, calendar: Calendar = .current) -> HistoryQuery {
         var query = HistoryQuery(.day, anchor: day.historyDate, provider: provider, project: project)
         query.host = host
         query.hideProjectNames = hideProjectNames
         if let last {
             let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: day.historyDate),
-                                               to: calendar.startOfDay(for: last.historyDate)).day ?? 0
+                                               to: calendar.startOfDay(for: (last - 1).historyDate)).day ?? 0
             query.days = max(1, days + 1)
         }
         return query

@@ -691,19 +691,25 @@ final class HistoryImportTests: XCTestCase {
 
         let known = try await estimated()
         XCTAssertEqual(known, 1)
-        func shares() async throws -> [Double] {
-            let list = try await recorder.taskIndex(HistoryTaskQuery(), now: now).rows
-            var result = [Double]()
-            for row in list {
-                let page = try await recorder.analytics(HistoryQuery(.day, anchor: row.last.historyDate), now: now, shared: true).dayPage()
+        // The task runs past midnight in UTC, but not eight hours further east. Its
+        // page shows what its row in the list does, also when that is one day of it.
+        func shares(_ range: HistoryTaskRange = .sevenDays, _ sort: HistoryTaskSort = .newest, hours: Int = 0) async throws -> [Double] {
+            var calendar = Calendar(identifier: .gregorian), query = HistoryTaskQuery(), result = [Double]()
+            calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: hours * 3600))
+            query.range = range; query.sort = sort
+            for row in try await recorder.taskIndex(query, now: now, calendar: calendar).rows {
+                let day = query.dayQuery(row.day, through: sort == .newest ? nil : row.last, calendar: calendar)
+                let page = try await recorder.analytics(day, now: now, calendar: calendar, shared: true).dayPage()
                 let shown = try XCTUnwrap(page.tasks.first { $0.id == row.id })
                 XCTAssertEqual(row.usage.share.points, shown.usage.share.points, accuracy: 0.001)
-                result.append(row.usage.share.points)
+                result.append((row.usage.share.points * 1000).rounded() / 1000)
             }
             return result
         }
-        let imported = try await shares()
-        XCTAssertEqual(imported.count, 1); XCTAssertGreaterThan(imported.first ?? 0, 0)
+        let first = now.historyMS + (midnight - 60) * 1000
+        let imported = [try await shares(), try await shares(.sevenDays, .value), try await shares(.day(first), .value),
+                        try await shares(hours: 8), try await shares(.day(first), .value, hours: 8)]
+        XCTAssertEqual(imported, [[5, 6], [11], [6], [11], [11]])
 
         // Nobody reads the meter between Clear and the next import.
         try await recorder.clear()
@@ -712,7 +718,7 @@ final class HistoryImportTests: XCTestCase {
         let again = try await recorder.startImport(sources)
         XCTAssertEqual([again.requests, again.unlinkedCycles.count], [13, 0])
         let repeated = try await shares()
-        XCTAssertEqual(repeated, imported)
+        XCTAssertEqual(repeated, imported.first)
     }
 
     func testResetJitterDoesNotOrphanLinkedFilesOrHideConflictingAccounts() {
