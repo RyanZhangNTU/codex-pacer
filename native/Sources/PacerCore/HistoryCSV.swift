@@ -68,7 +68,9 @@ package enum HistoryCSV {
                 row(.tasks, [s.id, s.session, s.parent ?? "", s.provider.rawValue, hideProjectNames ? "" : s.project ?? "",
                              s.model ?? "", s.host ?? "local", stamp(max(range.lowerBound, s.start)), stamp(min(range.upperBound, s.last)),
                              String(s.incomplete), String(s.continuation), n(s.context), n(s.capacity),
-                             n(s.requests.values.reduce(into: Int?.none) { sum, r in if let v = r.creditMicros { sum = (sum ?? 0) + v } })])
+                             n(s.requests.values.reduce(into: Int?.none) { sum, r in
+                                 if range.contains(r.at), let v = r.creditMicros { sum = (sum ?? 0) + v }
+                             })])
             }
             for m in s.marks where range.contains(m.at) { row(.states, [s.id, stamp(m.at), String(describing: m.state)]) }
             for r in s.requests.values where range.contains(r.at) {

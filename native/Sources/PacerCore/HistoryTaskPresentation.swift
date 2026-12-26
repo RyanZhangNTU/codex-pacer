@@ -317,7 +317,7 @@ extension HistoryAnalytics {
 
     /// Calls with which a main conversation waits for its subagents.
     static let agentCalls: Set<String> = ["Agent", "Task", "wait_agent"]
-    static let commandTools: Set<String> = ["bash", "exec_command", "shell_command"]
+    static let commandTools: Set<String> = ["bash", "exec_command", "shell_command", "run_command"]
     /// Whether giving its result back was a subagent's last work. An imported
     /// transcript has no other ending, and over SSH the recorded one can be missed.
     private static func handedBack(_ list: [HistoryWork]) -> Bool {

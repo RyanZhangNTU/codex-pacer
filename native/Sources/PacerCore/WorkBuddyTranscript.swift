@@ -102,6 +102,7 @@ struct WorkBuddyTranscript {
     /// What the lines read since the last `drain` add to History.
     private var history: WorkBuddyHistory?
     private var rows: [HistoryObservation] = []
+    private var attached = false
     private var identity: String?
     private var offset: UInt64 = 0
     private var droppingLine = false
@@ -119,8 +120,14 @@ struct WorkBuddyTranscript {
     init(recording: Bool = false) { history = recording ? .init() : nil }
 
     /// The new rows for History, with how much context the task's model can hold.
-    mutating func drain(capacity: Int?) -> [HistoryObservation] {
+    mutating func drain(capacity: Int?, since: Int?) -> [HistoryObservation] {
         defer { rows.removeAll() }
+        // Keep the open turn's own request ID and original start. Only its
+        // last state in the baseline can stand for it when recording begins.
+        if !attached, let i = rows.lastIndex(where: { if case .state = $0.fact { true } else { false } }) {
+            attached = true
+            if let since, rows[i].at < since, !rows[i].ends { rows[i].at = since }
+        }
         guard let capacity else { return rows }
         return rows.map { row in
             guard case .request(var request) = row.fact else { return row }

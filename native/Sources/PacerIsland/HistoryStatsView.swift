@@ -1,6 +1,13 @@
 import PacerCore
 import SwiftUI
 
+extension HistoryFormat {
+    static func wholePercent(_ value: Double?) -> String {
+        if let value, value > 0, value < 0.5 { return "<" + percent(1) }
+        return percent(value?.rounded())
+    }
+}
+
 /// Stats for the last seven days, a month or a year, built from each day's
 /// rollup: usage, models and their speed, projects, active days with context
 /// and cache, and spending, in that order. The control above switches the
@@ -222,7 +229,7 @@ struct HistoryStatsUsage: View {
                                 text + Text(item.offset > 0 ? "  " : "")
                                     + Text(Image(systemName: "circle.fill")).font(.system(size: 6.5)).baselineOffset(1.5)
                                         .foregroundStyle(HistoryPalette.quota(item.element.meter))
-                                    + Text(" " + F.percent(item.element.total?.rounded()))
+                                    + Text(" " + F.wholePercent(item.element.total))
                             }.historyValue(13).lineLimit(1)
                         } else {
                             HStack(spacing: 9) {

@@ -144,6 +144,9 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         var status: HarnessSourceStatus?
         var rows: [AntigravityStore.Summary] = []
         var records: [String: (revision: UInt64, record: AntigravityRemoteFrame.Record?)] = [:]
+        /// A root and its history can arrive in one read. Wait for the island
+        /// to project the children before deciding how their parents ended.
+        var background: Set<String>?
         /// The host's clock at its last frame; its times are compared with this.
         var now: Date?
         var connection: UUID?
@@ -177,6 +180,8 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         var handshake: RemoteHistoryHandshake?
         var ticket: RemoteHistoryTicket?
         var request = 0
+        var pending: [AntigravityStore.Owner: [AntigravityRemoteFrame.History]] = [:]
+        var pendingRead: Bool?
         var conversations: [String: (history: AntigravityHistory, begun: Bool)] = [:]
         init(target: RemoteActivityTarget) { self.target = target }
 
@@ -194,10 +199,15 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         }
         mutating func receive(_ part: AntigravityRemoteFrame.History) {
             guard part.request == request, let ticket, ticket.isCurrent else { return }
+            if let root = roots[part.owner], root.background == nil {
+                pending[part.owner, default: []].append(part)
+                return
+            }
             func thread(_ id: String) -> String { part.owner == .cli ? AntigravitySession.cli(id) : id }
             let id = thread(part.id)
             var item = conversations[id] ?? (.init(thread: id, parent: part.parent.map(thread), project: part.project, owner: part.owner), false)
-            var rows = item.history.consume(part.records, background: part.background)
+            let background = part.background || roots[part.owner]?.background?.contains(id) == true
+            var rows = item.history.consume(part.records, background: background)
             if !item.begun, !part.more {
                 item.begun = true
                 if let standing = item.history.standing(at: ticket.since) { rows.append(standing) }
@@ -207,12 +217,16 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         }
         /// Ends the runs whose own records do not say how they ended.
         mutating func settle(_ rows: [AntigravityStore.Summary], owner: AntigravityStore.Owner, shown: [SessionActivity]) {
-            guard answering, let ticket, ticket.isCurrent else { return }
             let tasks = Dictionary(shown.compactMap { row in row.threadID.map { ($0, row) } }, uniquingKeysWith: { first, _ in first })
+            roots[owner]?.background = Set(shown.compactMap { $0.currentBackgroundWait == nil ? nil : $0.threadID })
+            guard answering, let ticket, ticket.isCurrent else { return }
+            for part in pending.removeValue(forKey: owner) ?? [] { receive(part) }
             for row in rows {
                 let id = owner == .cli ? AntigravitySession.cli(row.id) : row.id
                 guard var item = conversations[id], item.begun, item.history.isOpen else { continue }
-                record(item.history.conclude(background: row.background, task: tasks[id], now: ticket.now))
+                let task = tasks[id], last = roots[owner]?.records[row.id]?.record?.trajectory?.last?.index
+                record(item.history.conclude(background: row.background || row.running || task?.currentBackgroundWait != nil,
+                                             task: task, now: ticket.now, latestStep: last))
                 conversations[id] = item
             }
         }
@@ -652,7 +666,10 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         var batch = HistoryBatch()
         func thread(_ id: String) -> String { store.owner == .cli ? AntigravitySession.cli(id) : id }
         for row in rows {
-            guard var item = cache[row.id], item.history != nil || row.updated.historyMS >= history.since else { continue }
+            let task = shown[thread(row.id)]
+            let background = row.background || task?.currentBackgroundWait != nil
+            guard var item = cache[row.id], item.history != nil || row.updated.historyMS >= history.since ||
+                    row.running || background || task?.phase == .running || task?.phase == .waitingForInput else { continue }
             let changed = item.historyStamps != item.stamps
             guard changed || item.history?.isOpen == true else { continue }
             do {
@@ -660,11 +677,15 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
                     let origin = try store.historyOrigin(row.id)
                     item.history = .init(thread: thread(row.id), parent: (origin.parent ?? row.parent).map(thread), project: origin.project, owner: store.owner)
                 }
-                let records = changed ? try store.history(row.id, from: &item.cursor, since: history.since) : .init()
+                let baseline = item.cursor == nil
+                // A run can have ended before attachment while its children still work.
+                let since = background ? min(row.inputTime?.historyMS ?? 0, history.since) : history.since
+                let records = changed ? try store.history(row.id, from: &item.cursor, since: since) : .init()
                 item.historyStamps = item.stamps
                 batch.rows += records.isEmpty
-                    ? item.history?.conclude(background: row.background, task: shown[thread(row.id)], now: io.now().historyMS) ?? []
-                    : item.history?.consume(records, background: row.background) ?? []
+                    ? item.history?.conclude(background: background || row.running, task: task, now: io.now().historyMS) ?? []
+                    : item.history?.consume(records, background: background) ?? []
+                if baseline, let standing = item.history?.standing(at: history.since) { batch.rows.append(standing) }
             } catch {
                 // The next pass reads on from the same place.
                 if error as? AntigravityStore.Failure == .retrySoon { retryFiles = true }
@@ -916,6 +937,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         // Its last frame is where the next connection has to go on.
         host.history?.close(last: host.lastFrame)
         host.history = nil; host.handshake = nil; host.ticket = nil; host.conversations = [:]
+        host.pending = [:]; host.pendingRead = nil
         host.process = nil; host.buffer = Data(); host.identity = UUID(); host.lastFrame = nil
         if failed {
             host.failures += 1
@@ -962,15 +984,20 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
                         else if let old = root.records[row.summary.id] { records[row.summary.id] = old }
                     }
                     root.rows = value.rows.map(\.summary); root.records = records
+                    root.background = nil
                 }
                 host.roots[value.owner] = root
                 changed = true
             case .historyHello(let value):
                 host.ticket?.reset(); host.ticket = nil
+                host.pending = [:]; host.pendingRead = nil
                 host.handshake = host.history.flatMap { RemoteHistoryHandshake(value, opened: $0.opened, now: $0.now, known: host.handshake?.offset ?? 0) }
             case .history(let part): host.receive(part)
             case .historyRead(let request, let complete):
-                if request == host.request, host.ticket?.resume != nil { host.ticket?.recovered(complete: complete) }
+                if request == host.request, host.ticket?.resume != nil {
+                    if !host.pending.isEmpty { host.pendingRead = complete }
+                    else { host.ticket?.recovered(complete: complete) }
+                }
             }
         }
         hosts[id] = host
@@ -1024,6 +1051,10 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
                 hosts[id]?.settle(root.rows, owner: owner, shown: part.activities)
                 parts.append(part)
                 status.attachedThreads += part.activities.count
+            }
+            if let complete = hosts[id]?.pendingRead {
+                hosts[id]?.pendingRead = nil
+                hosts[id]?.ticket?.recovered(complete: complete)
             }
             statuses[id] = status
         }

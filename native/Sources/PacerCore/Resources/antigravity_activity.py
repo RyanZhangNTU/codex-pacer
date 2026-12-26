@@ -695,14 +695,33 @@ class History(object):
                     project = folder_name(wire.string_of(folder, 4096), root.home) if folder is not None else None
             cursor['parent'], cursor['project'] = parent or row['parent'], project
         else:
-            cursor = dict(cursor, open=dict(cursor['open']))
+            cursor = dict(cursor, open=dict(cursor['open']), executions=list(cursor.get('executions', [])))
         frame['parent'], frame['project'] = cursor.get('parent'), cursor.get('project')
-        # Going back to an earlier message removes what came after it.
+        # A rewind can replace the entire tail between reads. Compare executions
+        # and bisect the changed suffix, as in AntigravityStore.history.
         last = db.execute('SELECT MAX(idx) FROM steps').fetchone()[0]
         count = number(last, -1) + 1
-        if count < cursor['step']:
-            cursor['step'] = count
-            cursor['open'] = dict((index, tries) for index, tries in cursor['open'].items() if index < count)
+        old_run, executions = cursor['run'], cursor['executions']
+
+        def unchanged(index):
+            wire = self.metadata(db, index)
+            return wire is not None and wire.string(12, 128) == next(run for first, run in reversed(executions) if first <= index)
+
+        if executions and not unchanged(cursor['step'] - 1):
+            lo, hi = executions[0][0], cursor['step'] - 1
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if unchanged(mid):
+                    lo = mid + 1
+                else:
+                    hi = mid
+            if lo == executions[0][0]:
+                cursor.update(self.start(db))
+            else:
+                cursor['step'], cursor['run'] = lo, 0
+                cursor['open'] = dict((index, tries) for index, tries in cursor['open'].items() if index < lo)
+                cursor['executions'] = [item for item in executions if item[0] < lo]
+        start = cursor['step']
         calls, more = is_table(db, 'gen_metadata'), False
         again = ','.join(map(str, sorted(cursor['open'])[:HISTORY_STEPS]))
         steps = db.execute('SELECT rowid, idx, step_type, status, CASE WHEN length(metadata) <= %d THEN metadata END FROM steps '
@@ -729,13 +748,16 @@ class History(object):
                 if status in settled and calls:
                     owner = wire.message(20)
                     call = generator_call(db, (owner.integer(3) if owner is not None else None) or 0, index)
-                    missing = call is None
+                    missing = call is None and status not in (6, 12)
             elif kind not in (14, 17, 23, 101):
                 named = wire.message(4)
                 tool = named.string(2, 128) if named is not None else None
                 if tool == 'call_mcp_tool':
                     data = blob(db, 'steps', 'step_payload', rowid, RECORD_LIMIT)
                     tool = (mcp_tool(Wire(data)) if data is not None else None) or tool
+            execution = wire.string(12, 128)
+            if index >= cursor['step'] and (not cursor['executions'] or cursor['executions'][-1][1] != execution):
+                cursor['executions'].append((index, execution))
             cursor['step'] = max(cursor['step'], index + 1)
             tries = cursor['open'].pop(index, 0)
             if status not in settled:
@@ -744,7 +766,7 @@ class History(object):
                 # The record of a call can come a moment after its reply.
                 cursor['open'][index] = tries + 1
                 continue
-            frame['steps'].append([index, kind, status, wire.string(12, 128), milliseconds(wire.timestamp(1)), milliseconds(wire.timestamp(7)),
+            frame['steps'].append([index, kind, status, execution, milliseconds(wire.timestamp(1)), milliseconds(wire.timestamp(7)),
                                    milliseconds(wire.timestamp(8)), changes, tool, call])
         if not more and count > cursor['step'] and len(steps) == 2 * HISTORY_STEPS:
             more = True
@@ -752,27 +774,46 @@ class History(object):
             for index, data in db.execute('SELECT idx, data FROM executor_metadata WHERE idx >= %d AND length(data) <= 65536 ORDER BY idx' % cursor['run']):
                 wire = Wire(data) if isinstance(data, bytes) else None
                 end, reason = (wire.integer(3), wire.integer(1)) if wire is not None else (None, None)
-                # Its last step comes first.
-                if end is None or not reason or end >= cursor['step'] or end in cursor['open']:
+                if end is None:
                     break
-                frame['runs'].append([end, reason])
+                execution = wire.string(9, 128)
+                # A run can survive a rewind that removed or replaced its steps.
+                if wire.field(9) is not None:
+                    step = self.metadata(db, end)
+                    if execution is None or step is None or step.string(12, 128) != execution:
+                        if end < cursor['step']:
+                            cursor['run'] = index + 1
+                        continue
+                # Its last step comes first.
+                if not reason or end >= cursor['step'] or end in cursor['open']:
+                    break
+                if index >= old_run or end >= start:
+                    frame['runs'].append([end, reason, execution] if execution is not None else [end, reason])
                 cursor['run'] = index + 1
         return frame, cursor, more
+
+    @staticmethod
+    def metadata(db, index):
+        found = db.execute('SELECT CASE WHEN length(metadata) <= %d THEN metadata END FROM steps WHERE idx=?' % RECORD_LIMIT,
+                           (index,)).fetchone()
+        return Wire(found[0]) if found and isinstance(found[0], bytes) else None
 
     def start(self, db):
         """Before the first run that ended after `since`."""
         if is_table(db, 'executor_metadata'):
             for index, data in db.execute('SELECT idx, data FROM executor_metadata WHERE length(data) <= 65536 ORDER BY idx DESC LIMIT 512').fetchall():
-                last = Wire(data).integer(3) if isinstance(data, bytes) else None
-                found = db.execute('SELECT CASE WHEN length(metadata) <= %d THEN metadata END FROM steps WHERE idx=?' % RECORD_LIMIT,
-                                   (last,)).fetchone() if last is not None else None
-                if not found or not isinstance(found[0], bytes):
+                run = Wire(data) if isinstance(data, bytes) else None
+                last = run.integer(3) if run is not None else None
+                wire = self.metadata(db, last) if last is not None else None
+                if wire is None:
                     continue
-                wire = Wire(found[0])
                 end = wire.timestamp(8) or wire.timestamp(7)
                 if end is not None and milliseconds(end) < self.since:
-                    return {'step': last + 1, 'run': index + 1, 'open': {}}
-        return {'step': 0, 'run': 0, 'open': {}}
+                    execution = wire.string(12, 128)
+                    if run.field(9) is not None and (execution is None or run.string(9, 128) != execution):
+                        continue
+                    return {'step': last + 1, 'run': index + 1, 'open': {}, 'executions': [(last, execution)]}
+        return {'step': 0, 'run': 0, 'open': {}, 'executions': []}
 
 
 class Writers(object):

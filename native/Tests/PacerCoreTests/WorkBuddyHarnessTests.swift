@@ -756,7 +756,8 @@ extension WorkBuddyHarnessTests {
     private func sample() throws -> [Data] {
         [try user("r1", 0), try line("reasoning", "r1", 2, metadata: ["messageId": "m1"]),
          try call("Bash", "r1", 3, "c1", arguments: #"{"command":"make test","run_in_background":true}"#, metadata: bill("m1")),
-         try result("r1", 5, "c1"), try reply("r1", 9, metadata: bill("m2", credit: 0.5)),
+         try result("r1", 5, "c1"), try line("message", "r1", 9, ["role": "assistant", "status": "completed",
+            "content": [["type": "output_text", "text": String(repeating: "答", count: 1400)]]], metadata: bill("m2", credit: 0.5)),
          try user("r2", 20), try call("AskUserQuestion", "r2", 23, "c2", metadata: bill("m3")), try result("r2", 40, "c2"),
          try call("DeferExecuteTool", "r2", 42, "c3", arguments: #"{"toolName":"mcp__image__make"}"#, metadata: bill("m4", credit: nil)),
          try result("r2", 60, "c3"), try reply("r2", 62, status: "failed"),
@@ -814,6 +815,59 @@ extension WorkBuddyHarnessTests {
         XCTAssertEqual(detail.title, "Fixture task"); XCTAssertEqual(Array(detail.commands.values), ["make test"])
         let tools = Dictionary(uniqueKeysWithValues: segments.flatMap(\.tools.values).map { ($0.name ?? "", $0.mode) })
         XCTAssertEqual(tools["Bash"], .background); XCTAssertEqual(tools["Read"], .foreground)
+    }
+
+    func testBindingDuringWorkAndDuringAQuestion() async throws {
+        let fixture = try Fixture(), session = Fixture.session, home = fixture.home
+        try fixture.createSessions()
+        try fixture.exec("""
+            ALTER TABLE sessions ADD COLUMN cwd TEXT;
+            INSERT INTO sessions VALUES ('\(session)','account','working',\(updated + 10000),NULL,'local',NULL,0,0,'Fixture task','/work/sample');
+            """)
+        let folder = home.appendingPathComponent("projects/work-sample", isDirectory: true), file = folder.appendingPathComponent(session + ".jsonl")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (provider, waiting) in [(AgentProvider.workbuddy, false), (.workbuddyAI, true)] {
+            let clock = Clock(at.addingTimeInterval(10))
+            let live = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock.now })
+            var modules = LocalHarnessMonitors(platform: .windows, io: .init(files: TestFileSystem(), events: NoEvents(), now: { clock.now }))
+            let monitor = modules.monitor(for: try XCTUnwrap(modules.definition(for: provider)))
+            var data = try user("request", 1)
+            if waiting { data += try call("AskUserQuestion", "request", 5, "question") }
+            try data.write(to: file)
+            let source = live.bind(provider, home: home)
+            await monitor.record(in: source, remote: nil)
+            await monitor.start(home: home, policy: .expanded) { _ in }
+            await monitor.refresh()
+            clock.set(at.addingTimeInterval(30))
+            if waiting { data += try result("request", 15, "question") }
+            data += try reply("request", 20, metadata: bill("reply"))
+            try data.write(to: file)
+            await monitor.refresh()
+            await monitor.stop()
+            let days = await live.records(in: .init(start: at, duration: 60)), turns = HistoryDay.joinedSegments(days)
+            XCTAssertEqual(turns.count, 1)
+            let turn = try XCTUnwrap(turns.first)
+            XCTAssertTrue(turn.partial)
+            XCTAssertEqual(turn.marks.map(\.state), waiting ? [.waitingForUser, .running, .completed] : [.running, .completed])
+            XCTAssertEqual(turn.marks.first?.at, source.since)
+            XCTAssertEqual(turn.requests.count, 1)
+            try FileManager.default.setAttributes([.modificationDate: clock.now], ofItemAtPath: file.path)
+            _ = try await live.startImport(.init(homes: [provider: [home]], files: HistoryImportTestFiles()))
+            let joined = await live.records(in: .init(start: at, duration: 60))
+            XCTAssertEqual(HistoryDay.joinedSegments(joined).map(\.id), [turn.id])
+            XCTAssertEqual(HistoryDay.joinedSegments(joined).first?.start, at.historyMS + 1000)
+        }
+
+        let now = at.addingTimeInterval(10)
+        var finished = WorkBuddyTranscript(recording: true)
+        finished.consume(try user("old", 1), session: session, now: now)
+        finished.consume(try reply("old", 4, metadata: bill("final")), session: session, now: now)
+        XCTAssertEqual(states(finished.drain(capacity: nil, since: now.historyMS)), ["running 1", "completed 4"])
+        var pending = WorkBuddyTranscript(recording: true)
+        pending.consume(try user("active", 1), session: session, now: now)
+        XCTAssertEqual(states(pending.drain(capacity: nil, since: now.historyMS)), ["running 10"])
+        pending.recordWait(.init(call: "approval", time: at.addingTimeInterval(5)), session: session)
+        XCTAssertEqual(states(pending.drain(capacity: nil, since: now.historyMS)), ["waitingForUser 5"], "Only the baseline attaches")
     }
 
     /// Nothing is missing while a question waits for its answer or a command

@@ -541,7 +541,7 @@ extension HistoryRecorder {
         let floor = max(begin, retained), limit = now + 300_000
         let other = remote.counterpart(slot)
         let loss = recovered ? nil : batch.gaps.lazy.filter { $0 >= floor && $0 <= limit }.min()
-        for row in batch.rows where row.at >= floor && row.at <= limit && row.at < (loss ?? Int.max) {
+        for var row in batch.rows where row.at >= floor && row.at <= limit && row.at < (loss ?? Int.max) {
             guard row.thread.utf8.count <= 256, (row.parent?.utf8.count ?? 0) <= 256,
                   (1...256).contains(row.turn.utf8.count), let session = slot.session(row.thread, key: key) else { continue }
             let parent = row.parent.flatMap { slot.session($0, key: key) }
@@ -589,7 +589,13 @@ extension HistoryRecorder {
                     }
                     owner.open[id] = (session, row.at, row.thread)
                 }
-            case .tool(let tool):
+            case .tool(var tool):
+                // Antigravity repeats the start at completion. Only an earlier
+                // reader can supply a start from before this connection's floor.
+                if owner.reader == .antigravity, tool.end == row.at, let start = tool.start, start < floor {
+                    tool.start = nil
+                    row.fact = .tool(tool)
+                }
                 guard (1...512).contains(tool.id.utf8.count), (tool.parent?.utf8.count ?? 0) <= 512,
                       validTime(tool.start, relativeTo: row.at), validTime(tool.end, relativeTo: row.at),
                       (tool.start ?? floor) >= floor, (tool.end ?? floor) >= floor, validCount(tool.costNanoCNY) else { continue }
