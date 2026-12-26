@@ -117,6 +117,10 @@ private final class CLIFixture {
             throw NSError(domain: "sqlite", code: 1, userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(connections[url.path]))])
         }
     }
+    /// Windows does not change the times of a file that is still open. The next `sql` opens it again.
+    func close(_ url: URL) {
+        if let db = connections.removeValue(forKey: url.path) { sqlite3_close(db) }
+    }
     private func hex(_ data: Data) -> String { "x'" + data.map { String(format: "%02x", $0) }.joined() + "'" }
 
     func summary(_ id: String, in home: URL, label: String, state: String, at: Int, steps: Int, parent: String? = nil, input: Int? = nil) throws {
@@ -1330,6 +1334,7 @@ final class AntigravityHistoryTests: XCTestCase {
             let resumed = live.bind(.antigravity, home: f.cli)
             clock.advance(20)
             resumed.submit(.init(rows: new))
+            f.close(store.conversationURL(cliRoot))
             try FileManager.default.setAttributes([.modificationDate: clock.now], ofItemAtPath: store.conversationURL(cliRoot).path)
             live.readBack(.init(homes: [:], files: HistoryImportTestFiles()))
             live.importQueue.sync {}
