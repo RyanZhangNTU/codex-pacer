@@ -170,10 +170,12 @@ package final class HistoryRecorder: @unchecked Sendable {
             queue.async {
                 self.stopImport()
                 self.remote.clear()
-                self.lastSample.removeAll(); self.accounts.removeAll(); self.seen.removeAll(); self.reading.removeAll()
+                self.lastSample.removeAll(); self.seen.removeAll(); self.reading.removeAll()
                 self.rollupCache.removeAll()
+                let now = self.clock().historyMS
+                // The accounts stay verified: an import that follows at once links its quota to them.
+                for provider in self.accounts.keys { self.accounts[provider]?.since = now }
                 next.resume(with: Result {
-                    let now = self.clock().historyMS
                     try self.store.clear(now: now)
                     for provider in self.bindings.keys {
                         self.store.bind(provider, at: now)
@@ -454,6 +456,7 @@ package final class HistoryRecorder: @unchecked Sendable {
             }
         }
         if position.pauses.contains(where: { !$0.asleep }) { countReadings(provider, across: part, now: now) }
+        rollupCache.noteBackfill()
         store.maintain(now: now)
     }
     /// The meter's rise from its last reading before a loss to the first one

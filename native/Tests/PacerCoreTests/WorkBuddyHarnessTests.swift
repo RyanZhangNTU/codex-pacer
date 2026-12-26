@@ -489,6 +489,85 @@ final class WorkBuddyHarnessTests: XCTestCase {
         await monitor.stop()
     }
 
+    func testParallelToolResultKeepsEarlierOpenCallAndQuestionAwaiting() async throws {
+        // Pacer asks models to batch report_progress with other tool calls.
+        // When report_progress returns first, the earlier open tool must still
+        // hold the pending approval wait.
+        let fixture = try Fixture(), monitor = try monitor(), updates = Updates()
+        let session = Fixture.session
+        try fixture.createSessions()
+        try fixture.exec("""
+            ALTER TABLE sessions ADD COLUMN cwd TEXT;
+            INSERT INTO sessions VALUES ('\(session)','account','working',\(updated - 2000),NULL,'local',NULL,1,0,'Fixture task','C:/fixture');
+            """)
+        let workspace = fixture.home.appendingPathComponent("projects/C-fixture", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let file = workspace.appendingPathComponent(session + ".jsonl")
+        func event(_ type: String, _ id: String, _ parent: String?, _ milliseconds: Int64, _ fields: [String: Any] = [:],
+                   metadata: [String: Any] = [:]) throws -> Data {
+            var row = fields
+            row["type"] = type; row["id"] = id; row["parentId"] = parent
+            row["timestamp"] = updated + milliseconds; row["sessionId"] = session
+            row["providerData"] = ["conversationRequestId": "r1"].merging(metadata) { _, new in new }
+            return try JSONSerialization.data(withJSONObject: row) + Data([10])
+        }
+        let start = try event("message", "user", nil, -9000, ["role": "user"], metadata: ["startsNewUserRequest": true])
+        let gated = try event("function_call", "call1", "user", -3000, ["callId": "image", "name": "DeferExecuteTool"])
+        let report = try event("function_call", "call2", "call1", -2900, ["callId": "pacer1",
+            "name": "mcp__pacer_progress__report_progress", "arguments": ["percent": 40]])
+        let reportDone = try event("function_call_result", "res2", "call2", -2800, ["callId": "pacer1",
+            "status": "completed", "output": ["type": "text", "text": "pacer-progress:accepted"]])
+        try (start + gated + report + reportDone).write(to: file)
+        await monitor.start(home: fixture.home, policy: .expanded) { await updates.append($0) }
+        let first = await updates.history.last?.activities.first
+        let working = try XCTUnwrap(first)
+        XCTAssertEqual(working.phase, .running)
+        XCTAssertEqual(working.currentProgress?.percent, 40)
+
+        try fixture.exec("UPDATE sessions SET status='pending',updated_at=\(updated - 1000) WHERE id='\(session)'")
+        await monitor.refresh()
+        let waiting = await updates.history.last
+        XCTAssertEqual(waiting?.activities.map(\.id), [working.id], "A finished sibling call must not drop a still-open approval wait")
+        XCTAssertEqual(waiting?.activities.first?.phase, .waitingForInput)
+        XCTAssertEqual(waiting?.activities.first?.currentProgress?.percent, 40)
+        XCTAssertEqual(waiting?.requests.map(\.kind), [.approval])
+        XCTAssertEqual(waiting?.requests.first?.threadID, working.threadID)
+
+        let gatedDone = try event("function_call_result", "res1", "res2", -500, ["callId": "image", "status": "completed"])
+        try (start + gated + report + reportDone + gatedDone).write(to: file)
+        try fixture.exec("UPDATE sessions SET status='working',updated_at=\(updated) WHERE id='\(session)'")
+        await monitor.refresh()
+        let resumed = await updates.history.last
+        XCTAssertEqual(resumed?.activities.first?.phase, .running)
+        XCTAssertTrue(resumed?.requests.isEmpty == true)
+        await monitor.stop()
+
+        // Overlapping questions and tool calls also retain earlier open entries in order.
+        var transcript = WorkBuddyTranscript()
+        func line(_ type: String, _ id: String, _ parent: String?, _ ms: Int64, _ fields: [String: Any] = [:],
+                  metadata: [String: Any] = [:]) throws {
+            let bytes = try event(type, id, parent, ms, fields, metadata: metadata)
+            XCTAssertTrue(transcript.consume(bytes, session: session, now: at))
+        }
+        try line("message", "u1", nil, -5000, ["role": "user"], metadata: ["startsNewUserRequest": true])
+        try line("function_call", "q1", "u1", -4000, ["callId": "ask1", "name": "AskUserQuestion"])
+        try line("function_call", "q2", "q1", -3500, ["callId": "ask2", "name": "AskUserQuestion"])
+        try line("function_call", "b1", "q2", -3000, ["callId": "bash1", "name": "Bash"])
+        try line("function_call_result", "r2", "b1", -2500, ["callId": "ask2", "status": "completed"])
+        XCTAssertEqual(transcript.turn?.question?.call, "ask1")
+        XCTAssertEqual(transcript.turn?.awaiting?.kind, .input)
+        XCTAssertEqual(transcript.turn?.awaiting?.call.call, "ask1")
+        try line("function_call_result", "r1", "r2", -2000, ["callId": "ask1", "status": "completed"])
+        XCTAssertNil(transcript.turn?.question)
+        XCTAssertEqual(transcript.turn?.latestCall?.call, "bash1")
+        XCTAssertEqual(transcript.turn?.awaiting?.kind, .approval)
+        XCTAssertEqual(transcript.turn?.awaiting?.call.call, "bash1")
+        try line("function_call_result", "r3", "r1", -1500, ["callId": "bash1", "status": "completed"])
+        XCTAssertTrue(transcript.turn?.calls.isEmpty == true)
+        XCTAssertNil(transcript.turn?.latestCall)
+        XCTAssertNil(transcript.turn?.awaiting)
+    }
+
     func testProjectsTurnModelThoughtLevelAndThroughputFromLocalRecords() async throws {
         let fixture = try Fixture(), monitor = try monitor(), updates = Updates()
         let session = Fixture.session
@@ -780,13 +859,32 @@ extension WorkBuddyHarnessTests {
     /// a turn without a last line has ended.
     func testWhatOnlyTheDatabaseSays() throws {
         var history = WorkBuddyHistory()
-        XCTAssertNil(history.wait(thread: Fixture.session, at: at)); XCTAssertNil(history.end(.completed, thread: Fixture.session, at: at))
+        func wait(_ call: String, _ second: Double) -> [HistoryObservation] {
+            history.wait(for: call, thread: Fixture.session, at: at.addingTimeInterval(second)).map { [$0] } ?? []
+        }
+        XCTAssertTrue(wait("c1", 0).isEmpty); XCTAssertNil(history.end(.completed, thread: Fixture.session, at: at))
         var all = try rows(&history, [try user("r1", 0), try call("DeferExecuteTool", "r1", 3, "c1", metadata: bill("m1"))])
-        all += [history.wait(thread: Fixture.session, at: at.addingTimeInterval(3)), history.wait(thread: Fixture.session, at: at.addingTimeInterval(3))].compactMap { $0 }
+        all += wait("c1", 3) + wait("c1", 3)
         all += try rows(&history, [try result("r1", 30, "c1")])
         XCTAssertNil(history.end(.completed, thread: Fixture.session, at: at.addingTimeInterval(10)), "The database's row is older than the transcript")
         all += [history.end(.interrupted, thread: Fixture.session, at: at.addingTimeInterval(33)), history.end(.interrupted, thread: Fixture.session, at: at.addingTimeInterval(34))].compactMap { $0 }
         XCTAssertEqual(states(all), ["running 0", "waitingForUser 3", "running 30", "interrupted 33"])
+
+        // Two calls at once: the newest seems to wait until it finishes, and the other still does.
+        all = try rows(&history, [try user("r2", 40), try call("DeferExecuteTool", "r2", 43, "c2", metadata: bill("m2")), try call("Read", "r2", 44, "c3")])
+        all += wait("c3", 44)
+        all += try rows(&history, [try result("r2", 46, "c3")])
+        all += wait("c2", 43) + wait("c2", 43)
+        all += try rows(&history, [try result("r2", 70, "c2")])
+        XCTAssertEqual(states(all), ["running 40", "waitingForUser 44", "running 46", "waitingForUser 46", "running 70"])
+    }
+
+    func testAQuestionWaitsForItsOwnAnswer() throws {
+        var history = WorkBuddyHistory()
+        let all = try rows(&history, [try user("r1", 0), try call("AskUserQuestion", "r1", 3, "c1", metadata: bill("m1")), try call("AskUserQuestion", "r1", 4, "c2"),
+                                      try call("Read", "r1", 5, "c3"), try result("r1", 6, "c3"), try result("r1", 20, "c2"), try result("r1", 30, "c1"),
+                                      try reply("r1", 33, metadata: bill("m2"))])
+        XCTAssertEqual(states(all), ["running 0", "waitingForUser 3", "running 30", "completed 33"])
     }
 
     /// WorkBuddy keeps tasks from its home screen in a folder named by date and time.

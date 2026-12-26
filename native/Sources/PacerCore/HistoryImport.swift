@@ -120,14 +120,14 @@ extension HistoryRecorder {
         guard imports.begin() else { throw HistoryShard.Failure.unavailable }
         return try await withCheckedThrowingContinuation { next in
             importQueue.async {
-                do {
-                    let result = try HistoryImportJob(self, sources: sources, starting: true).run()
-                    self.imports.report(.finished(result))
-                    next.resume(returning: result)
-                } catch {
-                    self.imports.report(.failed)
-                    next.resume(throwing: error)
+                let result = Result { try HistoryImportJob(self, sources: sources, starting: true).run() }
+                // Even an import that stopped or failed has stored some of it.
+                self.rollupCache.noteBackfill()
+                switch result {
+                case .success(let value): self.imports.report(.finished(value))
+                case .failure: self.imports.report(.failed)
                 }
+                next.resume(with: result)
             }
         }
     }

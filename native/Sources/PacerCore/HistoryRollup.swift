@@ -226,13 +226,18 @@ final class HistoryRollupCache: @unchecked Sendable {
     }
     private let lock = NSLock()
     private var entries: [Int: Entry] = [:]
-    private var shared: (context: Context, at: Int, prices: HistoryPrices)?
+    private var shared: (context: Context, at: Int, backfills: Int, prices: HistoryPrices)?
+    private var filled = 0
 
-    func prices(_ context: Context) -> (at: Int, prices: HistoryPrices)? {
-        lock.withLock { shared.flatMap { $0.context == context ? ($0.at, $0.prices) : nil } }
+    /// How often logs of earlier times were read. An estimate that was begun
+    /// before the last time lacks what they told.
+    var backfills: Int { lock.withLock { filled } }
+    func noteBackfill() { lock.withLock { filled += 1 } }
+    func prices(_ context: Context) -> (at: Int, backfills: Int, prices: HistoryPrices)? {
+        lock.withLock { shared.flatMap { $0.context == context ? ($0.at, $0.backfills, $0.prices) : nil } }
     }
-    func store(_ prices: HistoryPrices, at: Int, context: Context) {
-        lock.withLock { shared = (context, at, prices) }
+    func store(_ prices: HistoryPrices, at: Int, backfills: Int, context: Context) {
+        lock.withLock { shared = (context, at, backfills, prices) }
     }
 
     func lookup(_ day: Int, context: Context, now: Int, prices: HistoryPrices, revision: (Int) -> UInt64) -> HistoryDayRollup? {
