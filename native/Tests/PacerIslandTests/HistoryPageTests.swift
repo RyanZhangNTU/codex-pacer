@@ -1119,6 +1119,31 @@ extension HistoryPageTests {
         XCTAssertEqual(query.provider, allowance.provider)
     }
 
+    func testLiveReviewUsesTheIslandReviewer() async throws {
+        var sample = OverviewExample()
+        sample.addReview("local", to: "page")
+        sample.addReview("away", to: "remote")
+        let (model, _, root) = try demo(at: sample.now)
+        model.activities = sample.activities.filter { $0.id != sample.ids["away"] }
+        let actions = sample.actions(sample.recorder(in: root))
+        for id in ["local", "away"] {
+            let link = HistoryTaskLink(id: id, day: sample.now.historyMS, last: sample.now.historyMS)
+            let state = HistoryPageState(pane: .tasks, task: link)
+            state.connect(actions, hidden: false)
+            defer { state.leave() }
+            await state.work?.value
+            let page = try XCTUnwrap(state.page?.task), live = try XCTUnwrap(page.live)
+            let host = NSHostingView(rootView: HistoryLiveSection(state: state, page: page, live: live, model: model).frame(width: 700))
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            host.layoutSubtreeIfNeeded()
+            try await TestWait.until { !state.liveIDs.isEmpty }
+            XCTAssertEqual(state.liveIDs[id], sample.ids[id + "-reviewer"], id)
+        }
+    }
+
     func testRunningTasksReadAgainWhileShownAndStopWhenHiddenOrDone() async throws {
         actor Reads {
             var revision: UInt64 = 1, lists = 0, loads = 0, done = false
