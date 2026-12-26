@@ -218,16 +218,7 @@ struct EngineHistoryListing: Encodable {
         let running = items.filter { $0.state != "unconfirmed" }
         active = running.count
         cards = running + items.filter { $0.state == "unconfirmed" }
-        let records = overview.today?.ended ?? []
-        var preferred: [String: String] = [:]
-        for id in overview.ids.keys.sorted() {
-            if let activity = overview.ids[id], preferred[activity] == nil { preferred[activity] = id }
-        }
-        for row in records.reversed() {
-            if let activity = overview.ids[row.id] { preferred[activity] = row.id }
-        }
-        let endingIDs = overview.ids.filter { preferred[$0.value] == $0.key }
-        endings = OverviewEnding.list(rows, history: records, ids: endingIDs, titles: overview.titles,
+        endings = OverviewEnding.list(rows, history: overview.today?.ended ?? [], ids: overview.ids, titles: overview.titles,
                                       names: overview.names, hidesProject: hidden).map { item in
             Ending(id: identifier(item.id), activity: item.activity.map { identifier($0) }, page: item.page.map(Page.init),
                    provider: item.provider.rawValue, title: hidden ? placeholder : item.title,

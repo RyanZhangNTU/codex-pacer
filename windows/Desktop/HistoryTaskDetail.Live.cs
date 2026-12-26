@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -29,6 +31,7 @@ internal sealed partial class HistoryTaskDetail
     private long? liveStart;
     private long observed;
     private double? fraction;
+    private (string? Digest, string? Id, ulong Sequence) digestMatch;
 
     private long ClockTime => liveStart.GetValueOrDefault() + Environment.TickCount64 - observed;
     private static readonly Regex DirectoryChange = new(
@@ -78,6 +81,7 @@ internal sealed partial class HistoryTaskDetail
         loop?.Cancel();
         loop?.Dispose();
         loop = null;
+        digestMatch = default;
     }
 
     private async Task Loop(CancellationToken token)
@@ -207,7 +211,8 @@ internal sealed partial class HistoryTaskDetail
         UpdateRecent();
     }
 
-    private string? Typed(HistoryOpenWork call) => commands.TryGetValue(call.Id, out string? text) ? Command(text) : null;
+    private string? Typed(HistoryOpenWork call) =>
+        !Host.HideProjects && commands.TryGetValue(call.Id, out string? text) ? Command(text) : null;
 
     private HistoryStep Step(HistoryLiveTask live, EngineTaskRow? island, bool waiting)
     {
@@ -240,15 +245,35 @@ internal sealed partial class HistoryTaskDetail
             command, calls.Length - 1, call.Start);
     }
 
+    private EngineTaskRow? LiveRow(EngineSnapshot? snapshot, string? id)
+    {
+        if (id == null || snapshot == null || snapshot.Presentation == null) return null;
+        var rows = snapshot.Presentation.Rows.SelectMany(r => (r.Delegations ?? []).Prepend(r));
+        var row = rows.FirstOrDefault(r => r.Id == id);
+        if (row != null || !Host.HideProjects) return row;
+        if (snapshot.ActivityLinks?.FirstOrDefault(l => l.Context == id) is { } link)
+            return rows.FirstOrDefault(r => r.Id == link.ActivityID);
+        if (id.Length != 64) return null;
+
+        // Runs without a link use a digest. Keep the ID across snapshots, but retry a miss on the next one.
+        if (digestMatch.Digest == id)
+        {
+            if (digestMatch.Id != null) return rows.FirstOrDefault(r => r.Id == digestMatch.Id);
+            if (digestMatch.Sequence == snapshot.Sequence) return null;
+        }
+        row = rows.FirstOrDefault(r => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(r.Id))) == id);
+        digestMatch = (id, row?.Id, snapshot.Sequence);
+        return row;
+    }
+
     private void UpdateTurn(HistoryLiveTask live, long at)
     {
         var task = page!.Task;
         var snapshot = Host.Snapshot;
-        var island = reply?.Activity is string id ? snapshot?.Presentation?.Rows
-            .SelectMany(r => (r.Delegations ?? []).Prepend(r)).FirstOrDefault(r => r.Id == id) : null;
+        var island = LiveRow(snapshot, reply?.Activity);
         var activity = island == null ? null : snapshot?.Tasks.FirstOrDefault(t => t.Id == island.Id);
         bool waiting = island?.Attention != null || island?.Phase == "waitingForInput";
-        var step = Step(live, Host.HideProjects ? null : island, waiting);
+        var step = Step(live, island, waiting);
         stage.Text = step.Text;
         stage.SetResourceReference(TextBlock.ForegroundProperty, waiting ? "SettingsWarning" : "SettingsPrimary");
         elapsed.Text = step.Since is long since ? HistoryFormat.Clock(at - since) : "";

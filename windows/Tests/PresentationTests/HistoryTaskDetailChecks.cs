@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -65,6 +67,7 @@ internal static class HistoryTaskDetailChecks
             await Details(data);
             await Privacy(data);
             await Live(data);
+            await HiddenLive(data);
         }
         await Paging();
         await Expanded();
@@ -292,6 +295,46 @@ internal static class HistoryTaskDetailChecks
                 TokensPerSecond = 85, RateIsFresh = true, ContextLevel = new(24_000, 48_000, .5, data.Now / 1000d) };
         return new(1, "snapshot", 1, true, data.Now / 1000d, [], [], [], [], [], 1, 0, 85, true,
             new([row], 1, 1, 1, new(1, null, new Dictionary<string, int>(), null, null, null, false)));
+    }
+
+    private static async Task HiddenLive(HistorySamples data)
+    {
+        var snapshot = Island(data);
+        var shown = snapshot.Presentation!;
+        var run = shown.Rows[0] with { Id = "remote-ssh-discovered:workbench:review", Title = "Private title", Source = "workbench",
+            Symbol = "sparkle", Status = data.Format.Labels.Catalog.Text("activity.thinking") };
+        var parent = run with { Id = "remote-ssh-discovered:workbench:parent", ProgressFraction = .31, Delegations = [run] };
+        var reply = data.Running with { Activity = "context" };
+        var host = new TaskHistoryFixture(data, new((method, _, _) => Result(method == "historyTask" ? reply : new HistoryEmpty())))
+        {
+            HideProjects = true,
+            Snapshot = snapshot with { Presentation = shown with { Rows = [parent] }, ActivityLinks = [new(parent.Id, parent.Provider, "context")] }
+        };
+        var detail = new HistoryTaskDetail(host, LinkFor(reply), null);
+        var root = host.Mount(detail);
+        await detail.Work;
+        Layout(root);
+        detail.SetLive(true);
+        var progress = Find<TextBlock>(root, "task.live.progress");
+        var speed = Find<StackPanel>(root, "task.turn.4");
+        Check(progress.Text == "31%", "hidden remote task matches its link context");
+        reply = reply with { Activity = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(run.Id))) };
+        detail.Refresh();
+        await detail.Work;
+        string words = Words(root);
+        Check(progress.Text == "64%" && Find<TextBlock>(root, "task.live.stage").Text == run.Status && Words(speed).Contains("85 t/s") &&
+            Find<TextBlock>(root, "task.live.command").Text == "" &&
+            !new[] { run.Title, data.Running.Title!, "sample-app", "workbench" }.Any(words.Contains), "hidden run matches its digest without exposing names");
+        var updated = parent with { Delegations = [run with { ProgressFraction = .72 }] };
+        host.Snapshot = snapshot with { Sequence = 2, Presentation = shown with { Rows = [updated] } };
+        detail.SnapshotChanged(host.Snapshot);
+        Check(progress.Text == "72%", "a cached match reads the latest progress");
+        reply = reply with { Activity = new string('0', 64) };
+        detail.Refresh();
+        await detail.Work;
+        Check(progress.Visibility == Visibility.Collapsed && Words(speed).Contains(data.Format.Rate(data.Running.Page!.Live!.Rate)),
+            "unknown digest falls back to History");
+        detail.Leave();
     }
 
     private static async Task Live(HistorySamples data)

@@ -309,7 +309,15 @@ struct EngineHistoryProjection: Sendable {
             next.needsCommands = page?.focus == nil && page?.lanes.contains { $0.open == true && next.text.commands[$0.id] == nil } == true
         }
         if page?.live != nil, let island {
-            next.candidates = island.activities.compactMap(HistoryLiveCandidate.init)
+            if row?.origin == .delegated {
+                // History knows the root, but the run's line gets its readings from the reviewer.
+                next.candidates = island.presentation.groups.flatMap(\.delegations).compactMap { run in
+                    guard run.isCodexReviewRun, let root = run.codexDelegation?.rootThread else { return HistoryLiveCandidate(run) }
+                    return .init(provider: run.provider, thread: root, id: run.id, remote: run.sourceHostID != nil)
+                }
+            } else {
+                next.candidates = island.activities.compactMap(HistoryLiveCandidate.init)
+            }
             if let prior, prior.activity != nil, prior.candidates == next.candidates { next.activity = prior.activity }
             else { next.activity = await history.lookup().liveTaskIDs(next.candidates)[id] }
             try Task.checkCancellation()

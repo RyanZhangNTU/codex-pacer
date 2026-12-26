@@ -65,6 +65,8 @@ final class EngineHistoryQueryTests: XCTestCase {
     private let child = "00000000-0000-4000-8000-000000000002"
     private let runThread = "00000000-0000-4000-8000-000000000003"
     private let ended = "00000000-0000-4000-8000-000000000004"
+    private let reviewer = "00000000-0000-4000-8000-000000000006"
+    private let ssh = ConnectionSource.sshPrefix + "east", wsl = ConnectionSource.wslPrefix + "west"
     private let missing = String(repeating: "A", count: 22)
     private var list: Object { ["range": ["kind": "sevenDays"], "sort": "newest", "offset": 0] }
     private var stats: Object { ["period": "week", "metric": "tokens", "grouping": "model", "axis": "date"] }
@@ -136,7 +138,8 @@ final class EngineHistoryQueryTests: XCTestCase {
     }
 
     @discardableResult
-    private func seed(_ runtime: EngineRuntime, agents: Bool = false, delegation: Bool = false, count: Int = 1) async throws -> [String: String] {
+    private func seed(_ runtime: EngineRuntime, agents: Bool = false, delegation: ClaudeCodexDelegation.Mode? = nil, count: Int = 1,
+                      remote: (host: String, transport: HistoryTransport)? = nil) async throws -> [String: String] {
         let recorder = try await recorder(runtime)
         let secret = await recorder.lookupKey()
         let key = try XCTUnwrap(secret)
@@ -144,13 +147,14 @@ final class EngineHistoryQueryTests: XCTestCase {
         var ids: [String: String] = [:]
         func add(_ session: String, _ provider: AgentProvider, parent: String? = nil, finished: Bool = false, requests: Int = 1) {
             let home = root.appendingPathComponent(provider.rawValue, isDirectory: true)
-            let id = key.session(provider, home: home, thread: session)
+            let id = remote.map { key.digest("history-remote-session", provider.rawValue, $0.host, key.digest("history-root", "fixture"), session) }
+                ?? key.session(provider, home: home, thread: session)
             ids[session] = id
             let segment = key.digest("segment", id, "turn")
             let model = provider == .codex ? "gpt-6.3-astra" : "claude-opus-5-5"
-            var value = HistorySegment(id: segment, session: id, provider: provider, parent: parent, project: "PrivateFolder",
+            var value = HistorySegment(id: segment, session: id, provider: provider, parent: parent, host: remote?.host, project: "PrivateFolder",
                                        model: model, start: at - 60_000, last: at - 500, partial: false,
-                                       marks: [.init(at: at - 60_000, state: .running)])
+                                       marks: [.init(at: at - 60_000, state: .running)], transport: remote?.transport ?? .local)
             for index in 0..<requests {
                 let name = key.digest("request", segment, String(index))
                 value.requests[name] = .init(id: name, at: at - 40_000 + index, model: model,
@@ -160,13 +164,17 @@ final class EngineHistoryQueryTests: XCTestCase {
                 let call = key.digest("tool", segment, "call")
                 value.tools[call] = .init(id: call, name: "Bash", start: at - 20_000, mode: .foreground)
             }
-            if session == runThread { value.markDelegated() }
+            if provider == .codex { value.markDelegated() }
             if finished { value.marks.append(.init(at: at - 500, state: .completed)) }
             recorder.queue.sync { recorder.store.edit(HistoryStore.day(at)) { $0.segments[segment] = value } }
         }
         add(thread, .claude, requests: count)
         if agents { add(child, .claude, parent: ids[thread]) }
-        if delegation { add(runThread, .codex); add(ended, .claude, finished: true) }
+        if let delegation {
+            add(runThread, .codex, requests: delegation == .review ? 0 : 1)
+            if delegation == .review { add(reviewer, .codex, parent: ids[runThread]) }
+            add(ended, .claude, finished: true)
+        }
         return ids
     }
 
@@ -303,7 +311,7 @@ final class EngineHistoryQueryTests: XCTestCase {
         XCTAssertNil(absent["page"])
     }
 
-    private func island(hidden: Bool) -> EngineHistoryIsland {
+    private func island(hidden: Bool, mode: ClaudeCodexDelegation.Mode = .task, source: String? = nil, omitting: String? = nil) -> EngineHistoryIsland {
         func activity(_ thread: String, _ provider: AgentProvider, host: String? = nil, finished: Bool = false) -> SessionActivity {
             let id = provider.activityID(sessionID: thread, sourceHostID: host)
             var value = SessionActivity(id: id, sourceHost: host.map { _ in "PrivateMachine" }, sourceHostID: host, provider: provider, sessionID: thread)
@@ -312,17 +320,33 @@ final class EngineHistoryQueryTests: XCTestCase {
                                     at: now.addingTimeInterval(-1), live: true, model: nil)
             return value
         }
-        let parent = activity(thread, .claude)
-        var helper = activity(child, .claude)
+        let parent = activity(thread, .claude, host: source)
+        var helper = activity(child, .claude, host: source)
         helper.updateParent(thread)
         helper.subagentDisplay = SubagentDisplay(claudeType: nil, description: "IslandAgent")
-        var delegated = activity(runThread, .codex)
-        var link = CodexDelegationLink(parentID: parent.id, label: "PrivateRun", mode: .task, write: false, worktree: false,
-                                       status: .running, started: now.addingTimeInterval(-65), directory: root)
+        var delegated = activity(runThread, .codex, host: source)
+        let reference: ClaudeCodexDelegation.RunReference = source.map { .ssh(sourceID: $0, session: thread, run: runThread) } ?? .local(root)
+        var link = CodexDelegationLink(parentID: parent.id, label: "PrivateRun", mode: mode, write: false, worktree: false,
+                                       status: .running, started: now.addingTimeInterval(-65), reference: reference)
         link.rootThread = runThread
         delegated.codexDelegation = link
         let remote = activity("00000000-0000-4000-8000-000000000005", .claude, host: ConnectionSource.sshPrefix + "PrivateMachine")
-        let activities = [parent, helper, delegated, remote, activity(ended, .claude, finished: true)]
+        var activities = [parent, helper, delegated, remote, activity(ended, .claude, host: source, finished: true)]
+        if mode != .task {
+            var review = activity(reviewer, .codex, host: source, finished: mode == .resume)
+            review.consumeLive(["method": "metadata", "threadId": reviewer, "parentThreadId": runThread, "source": "subAgentReview",
+                                "originator": ClaudeCodexDelegation.originator, "at": now.timeIntervalSince1970])
+            if mode == .resume {
+                // The previous review can still name the same root when the follow-up starts.
+                link = CodexDelegationLink(parentID: parent.id, label: nil, mode: .review, write: false, worktree: false,
+                                           status: .ok, started: now.addingTimeInterval(-75), directory: root.appendingPathComponent("previous"))
+                link.rootThread = runThread
+                link.ended = now.addingTimeInterval(-70)
+            }
+            review.codexDelegation = link
+            activities.append(review)
+        }
+        if let omitting { activities.removeAll { $0.threadID == omitting } }
         let presentation = ActivityTaskPresentation(activities: activities, requests: [], inbox: CompletionInbox(),
             options: .init(hideProjects: hidden, showsDelegationRows: true), at: now)
         return .init(presentation: presentation, activities: activities, links: [
@@ -334,7 +358,7 @@ final class EngineHistoryQueryTests: XCTestCase {
     func testOverviewMatchingBranchesEndingsAndStableTag() async throws {
         let runtime = try await engine()
         try transcript()
-        let ids = try await seed(runtime, agents: true, delegation: true)
+        let ids = try await seed(runtime, agents: true, delegation: .task)
         let shown = island(hidden: false)
         await runtime.showHistoryIsland(shown)
         let overview = try await ask(runtime, "historyOverview")
@@ -374,6 +398,71 @@ final class EngineHistoryQueryTests: XCTestCase {
         let bytes = try reply.encoded(now: later, matching: tag)
         let value = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? Object)
         XCTAssertTrue(value["unchanged"] as? Bool == true)
+    }
+
+    private func attach(_ source: String, to remote: RemoteHistoryFactory) async throws -> (host: String, transport: HistoryTransport) {
+        let connection = remote.connect(.init(id: source, name: "Sample", alias: "sample", home: ""), id: UUID())
+        let ticket = await connection.attach(.claude, root: "fixture", version: 1)
+        // WSL has no delegation ledger, but its threads use the same remote lookup.
+        let codex = await connection.attach(source == ssh ? .delegation : .codex, root: "fixture", version: 1)
+        XCTAssertNotNil(codex)
+        return (try XCTUnwrap(ticket?.host), source == ssh ? .ssh : .wsl)
+    }
+
+    func testReviewAndResumeUseTheRootPageAndTheVisibleRun() async throws {
+        let runtime = try await engine(), recorder = try await recorder(runtime)
+        let remote = RemoteHistoryFactory(recorder: recorder, providers: [.codex, .claude])
+        defer { remote.stop() }
+        let cases: [(ClaudeCodexDelegation.Mode, String?)] = [(.resume, nil), (.review, nil), (.review, ssh), (.review, wsl)]
+        for (mode, source) in cases {
+            var place: (host: String, transport: HistoryTransport)?
+            if let source {
+                try await ask(runtime, "historyClear")
+                place = try await attach(source, to: remote)
+            }
+            let ids = try await seed(runtime, delegation: mode, remote: place)
+            let rootID = try XCTUnwrap(ids[runThread])
+            let omissions: [String?] = mode == .review ? [nil, runThread, reviewer] : [nil]
+            for hidden in [false, true] {
+                _ = await runtime.receive(try frame("configure", id: "privacy", params: ["hideProjects": hidden]))
+                for omitted in omissions {
+                    let shown = island(hidden: hidden, mode: mode, source: source, omitting: omitted)
+                    await runtime.showHistoryIsland(shown)
+                    let session = mode == .review && omitted != reviewer ? reviewer : runThread
+                    let activity = AgentProvider.codex.activityID(sessionID: session, sourceHostID: source)
+                    let expected = hidden && source != nil ? EngineHistoryListing.digest(Data(activity.utf8)) : activity
+                    let overview = try await ask(runtime, "historyOverview")
+                    let cards = try XCTUnwrap(overview["cards"] as? [Object])
+                    let runs = cards.flatMap { $0["branches"] as? [Object] ?? [] }.first { $0["kind"] as? String == "codex" }
+                    let line = try XCTUnwrap((runs?["lines"] as? [Object])?.first)
+                    XCTAssertEqual(line["id"] as? String, expected)
+                    XCTAssertEqual((line["page"] as? Object)?["id"] as? String, rootID)
+                    XCTAssertEqual(((line["usage"] as? Object)?["tokens"] as? Object)?["output"] as? Int, 40)
+                    let task = try await ask(runtime, "historyTask", ["id": rootID, "day": now.historyMS, "offset": 0, "reuse": false])
+                    XCTAssertEqual(task["activity"] as? String, expected)
+                }
+            }
+        }
+    }
+
+    func testRemoteEndingUsesTheHostWithRecords() async throws {
+        let runtime = try await engine(), recorder = try await recorder(runtime)
+        let remote = RemoteHistoryFactory(recorder: recorder, providers: [.codex, .claude])
+        defer { remote.stop() }
+        for source in [ssh, wsl] {
+            let place = try await attach(source, to: remote)
+            _ = try await attach(source == ssh ? wsl : ssh, to: remote)
+            let ids = try await seed(runtime, delegation: .task, remote: place)
+            await runtime.showHistoryIsland(island(hidden: false, source: source))
+            let overview = try await ask(runtime, "historyOverview")
+            let endings = try XCTUnwrap(overview["endings"] as? [Object])
+            XCTAssertEqual(endings.count, 1)
+            let ending = try XCTUnwrap(endings.first)
+            XCTAssertEqual(ending["activity"] as? String, AgentProvider.claude.activityID(sessionID: ended, sourceHostID: source))
+            XCTAssertEqual((ending["page"] as? Object)?["id"] as? String, ids[ended])
+            XCTAssertEqual((ending["usage"] as? Object)?["requests"] as? Int, 1)
+            try await ask(runtime, "historyClear")
+        }
     }
 
     func testServicesWithSeveralQuotasNameEachOnTheWire() async throws {
@@ -424,7 +513,7 @@ final class EngineHistoryQueryTests: XCTestCase {
     func testPrivacyAcrossCommandsAndClear() async throws {
         let runtime = try await engine()
         try transcript()
-        let ids = try await seed(runtime, agents: true, delegation: true)
+        let ids = try await seed(runtime, agents: true, delegation: .task)
         let id = try XCTUnwrap(ids[thread])
         let recorder = try await recorder(runtime)
         let remote = RemoteHistoryFactory(recorder: recorder, providers: [.claude])

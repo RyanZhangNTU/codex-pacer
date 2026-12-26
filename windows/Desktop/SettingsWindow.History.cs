@@ -89,7 +89,7 @@ internal sealed partial class SettingsWindow : IHistoryHost
         if (historyPage == records && !sourceClosed) records.BringIntoView();
     }
 
-    Task IHistoryHost.OpenChat(string taskId)
+    internal static EngineTaskRow? HistoryChatRow(IHistoryHost host, string taskId)
     {
         static IEnumerable<EngineTaskRow> Rows(IEnumerable<EngineTaskRow> rows)
         {
@@ -100,7 +100,15 @@ internal sealed partial class SettingsWindow : IHistoryHost
                 foreach (var line in row.SubagentLines ?? []) yield return line.Row;
             }
         }
-        var row = Rows(Host.Snapshot?.Presentation?.Rows ?? []).FirstOrDefault(item => item.Id == taskId);
+        var snapshot = host.Snapshot;
+        if (host.HideProjects && snapshot?.ActivityLinks?.FirstOrDefault(l => l.Context == taskId) is { } link)
+            taskId = link.ActivityID;
+        return Rows(snapshot?.Presentation?.Rows ?? []).FirstOrDefault(item => item.Id == taskId);
+    }
+
+    Task IHistoryHost.OpenChat(string taskId)
+    {
+        var row = HistoryChatRow(Host, taskId);
         if (row != null && surfaceWindow is { } island && island.CanOpenFromWindow(row)) return island.OpenFromWindowAsync(row);
         ShowIssue("activity.no_link");
         return Task.CompletedTask;

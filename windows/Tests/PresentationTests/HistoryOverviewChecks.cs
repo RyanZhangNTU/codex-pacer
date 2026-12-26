@@ -291,8 +291,21 @@ internal static class HistoryOverviewChecks
         Check(row == Button("running.1.open") && Texts().Contains("quick sample") && Texts().Contains("watch sample") &&
             Texts().Contains("Later title"), "late title and last command update together");
         host.HideProjects = true;
+        var remote = HistoryTaskTable.GlyphRow(reply.Cards[3].Icon, "claude:remote-ssh-discovered:build-server:task");
+        var ended = HistoryTaskTable.GlyphRow(reply.Endings[0].Icon, "wsl:sample:ended");
+        host.Snapshot = host.Snapshot! with
+        {
+            Presentation = new([remote, ended], 2, 2, 1, new(1, null, new Dictionary<string, int>(), null, null, null, false)),
+            ActivityLinks = [new(remote.Id, remote.Provider, reply.Cards[3].Id), new(ended.Id, ended.Provider, reply.Endings[0].Activity!)]
+        };
         page.SourcesChanged(); await page.Work;
         Layout(640);
+        Check(Button("running.3.chat").Visibility == Visibility.Visible && Button("ended.0.chat").Visibility == Visibility.Visible,
+            "hidden remote tasks keep their chat buttons");
+        Click(Button("running.3.chat"));
+        Check(host.Chat is string runningId && SettingsWindow.HistoryChatRow(host, runningId) == remote, "hidden running chat resolves its link");
+        Click(Button("ended.0.chat"));
+        Check(host.Chat is string endedId && SettingsWindow.HistoryChatRow(host, endedId) == ended, "hidden ending resolves its activity link");
         string visible = string.Join("\n", Tree(page).Select(t => (t as TextBlock)?.Text + AutomationProperties.GetName(t)
             + AutomationProperties.GetHelpText(t) + AutomationProperties.GetAutomationId(t)));
         foreach (var secret in new[] { "Later title", "build-server", "research-scripts", "check sample", "quick sample",

@@ -52,8 +52,9 @@ struct EngineHistoryOverview: Sendable {
                     if ActivityTaskRowPresentation.isRunningDelegation(run) { active.insert(run.id) }
                 }
             }
+            // Adding a run's root again would replace the reviewer chosen above.
             let first = Set(candidates.map(\.id))
-            candidates += island.activities.filter { !first.contains($0.id) }.compactMap(HistoryLiveCandidate.init)
+            candidates += island.activities.filter { !$0.isCodexDelegation && !first.contains($0.id) }.compactMap(HistoryLiveCandidate.init)
         }
     }
 
