@@ -14,6 +14,10 @@ struct AntigravityTranscript {
     private(set) var stamp: PlatformFileMetadata?
     static let maximumBytes = 512 * 1024
 
+    init(records: [Record] = []) {
+        for record in records { self.records[record.index] = record }
+    }
+
     mutating func read(_ url: URL, files: any PlatformFileSystem) {
         guard let metadata = files.metadata(url), metadata.isRegularFile else { self = Self(); return }
         guard stamp != metadata else { return }
@@ -55,14 +59,31 @@ struct AntigravityModel: Equatable {
 
     init(name: String, effort: String?) { self.name = name; self.effort = effort }
 
-    init?(id: String?, displayName: String? = nil) {
-        guard let id, !id.isEmpty, id.count <= 128, !id.hasPrefix("MODEL_PLACEHOLDER_") else {
-            guard let displayName, !displayName.isEmpty else { return nil }
-            name = String(displayName.prefix(120)); effort = nil; return
+    static func splitDisplayEffort(_ displayName: String?) -> (name: String?, effort: String?) {
+        guard let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return (nil, nil)
         }
-        guard let split = Self.split(id) else { name = displayName ?? id; effort = nil; return }
-        effort = split.effort
+        if trimmed.hasSuffix(")"), let open = trimmed.range(of: " (", options: .backwards) {
+            let prefix = trimmed[..<open.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            let token = trimmed[open.upperBound..<trimmed.index(before: trimmed.endIndex)].lowercased()
+            if !prefix.isEmpty, AntigravityModelCatalog.efforts.contains(token) {
+                return (String(prefix.prefix(120)), token)
+            }
+        }
+        return (String(trimmed.prefix(120)), nil)
+    }
+
+    init?(id: String?, displayName: String? = nil) {
+        let display = Self.splitDisplayEffort(displayName)
+        guard let id, !id.isEmpty, id.count <= 128, !id.hasPrefix("MODEL_PLACEHOLDER_") else {
+            guard let known = display.name else { return nil }
+            name = known; effort = display.effort; return
+        }
+        guard let split = Self.split(id) else { name = display.name ?? id; effort = display.effort; return }
+        effort = split.effort ?? display.effort
         let shortened = ModelDisplay.name(split.base, provider: .antigravity)
+        // Antigravity's own name for a model comes first, except for the ones that Pacer names alike everywhere.
+        if let known = display.name, shortened == split.base || split.base.hasPrefix("gemini-") { name = known; return }
         name = shortened != split.base ? shortened
             : split.base.split(separator: "-").map { $0 == "gpt" ? "GPT" : $0.capitalized }.joined(separator: " ")
     }
@@ -72,7 +93,7 @@ struct AntigravityModel: Equatable {
     static func split(_ id: String) -> (base: String, effort: String?)? {
         var parts = id.split(separator: "-").map(String.init), effort: String?
         guard let family = parts.first, ["gemini", "claude", "gpt"].contains(family) else { return nil }
-        if let last = parts.last, ["low", "medium", "high", "xhigh"].contains(last) {
+        if let last = parts.last, AntigravityModelCatalog.efforts.contains(last) {
             effort = parts.removeLast()
             if parts.last == "tiered" { parts.removeLast() }
         }
