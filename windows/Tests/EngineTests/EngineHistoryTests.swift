@@ -378,8 +378,14 @@ final class EngineHistoryTests: XCTestCase {
         XCTAssertEqual(sources.homes[.antigravity], [home])
         XCTAssertEqual(sources.antigravityCLI, cli)
 
+        // An import holds the homes that it began with, so turning any module off stops it.
+        XCTAssertTrue(history.recorder.imports.begin())
+        try await send("configure", ["enabledProviders": ["antigravity"]])
+        XCTAssertFalse(history.recorder.imports.stopping)
         clock.advance(1)
         try await send("configure", ["enabledProviders": []])
+        XCTAssertTrue(history.recorder.imports.stopping)
+        history.recorder.imports.report(.failed)
         let off = await runtime.history
         XCTAssertNil(off?.source(.antigravity))
         XCTAssertTrue(off?.importSources().homes.isEmpty == true)

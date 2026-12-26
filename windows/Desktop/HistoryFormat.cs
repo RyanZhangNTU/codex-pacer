@@ -157,6 +157,8 @@ internal sealed class HistoryFormat
     {
         null => "—", > 0 and < 0.05 => "<" + Percent(0.1), _ => Number(value.Value, 1) + "%"
     };
+    internal string WholePercent(double? value) => value is > 0 and < 0.5 ? "<" + Percent(1) :
+        Percent(value is double percent ? Math.Round(percent, MidpointRounding.AwayFromZero) : null);
     internal string PercentCell(double? value) => value is 0 or >= 0.05 ? Fixed(value.Value, 1) + "%" : Percent(value);
     internal string Seconds(double? ms) => ms.HasValue ? Labels.Text("sec", Number(ms.Value / 1000, 2)) : "—";
     internal string SecondsCell(double? ms) => ms.HasValue ? Labels.Text("sec", Fixed(ms.Value / 1000, 1)) : "—";

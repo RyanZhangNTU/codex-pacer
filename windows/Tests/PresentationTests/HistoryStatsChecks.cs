@@ -268,9 +268,16 @@ internal static class HistoryStatsChecks
         Check(second.FocusedIndex == 32 && host.Says(gemini) && host.Says(third) &&
             AutomationProperties.GetName(second).Contains(third) && first.AccessibleValue.EndsWith("6%") &&
             second.AccessibleValue.EndsWith("9%"), "one named heat map per meter, sharing a slot");
-        var own = reply.Overview.Quota[2..];
-        host.Client = Reply(reply with { Overview = reply.Overview with { Quota = [own[0] with { Locals = [], Local = null }, own[1]] } });
+        var quotas = reply.Overview.Quota;
+        host.Client = Reply(reply with { Overview = reply.Overview with { Quota = [quotas[0], quotas[1] with { Total = .3 }, .. quotas[2..]] } });
         host.Find<RadioButton>(Id + "axis.date").IsChecked = true;
+        await page.Work;
+        host.Layout();
+        Check(Amounts(13).SequenceEqual(["62%", "<1%", "29%"]) && AutomationProperties.GetName(tile).Contains(" <1%"),
+            "a small share is not shown as none");
+        var own = quotas[2..];
+        host.Client = Reply(reply with { Overview = reply.Overview with { Quota = [own[0] with { Locals = [], Local = null }, own[1]] } });
+        page.Refresh();
         await page.Work;
         host.Layout();
         Check(Amounts(16).SequenceEqual(["12.3%", "28.5%"]) && host.Says(third + " · " + other) &&

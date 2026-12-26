@@ -113,6 +113,8 @@ internal static class HistoryChecks
         Check(new double?[] { 640, 64000, 3000000, 1200000000 }.Select(f.TokensCell).SequenceEqual(["640", "64.0K", "3.0M", "1.20B"])
             && f.Tokens(15_800_000) == "15.8M", "tokens");
         Check(new double?[] { null, 0, .01, 64, 99.34 }.Select(f.PercentCell).SequenceEqual(["—", "0.0%", "<0.1%", "64.0%", "99.3%"]), "percent");
+        Check(new double?[] { null, 0, .01, .4, .5, 95.6 }.Select(f.WholePercent)
+            .SequenceEqual(["—", "0%", "<1%", "<1%", "1%", "96%"]), "whole percent");
         Check(f.Number(2.5) == "2" && f.Number(-3.5) == "-4" && f.Fixed(-2.675, 2) == "-2.68" && f.Fixed(2.685, 2) == "2.68"
             && f.Number(1.25, 1) == "1.2" && f.Dollars(1234.5) == "$1,234" && f.Dollars(.0125) == "$0.012"
             && f.Money(-3.2) == "-¥3.20", "decimal rounding");

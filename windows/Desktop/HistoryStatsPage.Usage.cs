@@ -95,8 +95,7 @@ internal sealed partial class HistoryStatsPage
         if (!available) return;
         var summary = HistoryQuotaSeries.Summary(Overview.Quota);
         bool compact = summary.Length > 2;
-        string Percent(HistoryQuotaSeries q) => Format.Percent(compact && q.Total is double total
-            ? Math.Round(total, MidpointRounding.AwayFromZero) : q.Total);
+        string Percent(HistoryQuotaSeries q) => compact ? Format.WholePercent(q.Total) : Format.Percent(q.Total);
         var differences = Metrics.ToDictionary(key => key, key => Difference(key, summary));
         bool compares = differences.Values.Any(value => value != null);
         comparison.Text = compares ? Labels.Text("versus." + Overview.Period) : "";
