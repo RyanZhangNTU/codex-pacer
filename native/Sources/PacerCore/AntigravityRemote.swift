@@ -80,6 +80,7 @@ enum AntigravityRemoteFrame {
         /// Whether the program that writes this conversation holds its files; nil when
         /// the conversation looks settled or the host cannot tell.
         let live: Bool?
+        let transcript: [AntigravityTranscript.Record]?
     }
 
     struct Evidence: Equatable {
@@ -239,8 +240,21 @@ enum AntigravityRemoteFrame {
         if let value = record["evidence"] as? [String: Any], let trajectory {
             evidence = Self.evidence(value, trajectory: trajectory)
         }
+        var transcript: [AntigravityTranscript.Record]?
+        if let list = record["transcript"] as? [Any] {
+            var records: [AntigravityTranscript.Record] = []
+            for item in list.prefix(64) {
+                guard let entry = item as? [Any], entry.count == 4,
+                      let index = integer(entry[0]), index >= 0,
+                      let type = string(entry[1], limit: 64),
+                      let created = date(entry[2]) else { continue }
+                let model = type == "PLANNER_RESPONSE" ? string(entry[3], limit: 128) : nil
+                records.append(AntigravityTranscript.Record(index: index, type: type, created: created, model: model))
+            }
+            transcript = records
+        }
         return Record(identity: string(record["identity"], limit: 64), trajectory: trajectory, error: error, evidence: evidence,
-                      live: record["live"] as? Bool)
+                      live: record["live"] as? Bool, transcript: transcript)
     }
 
     private static func evidence(_ value: [String: Any], trajectory: AntigravityStore.Trajectory) -> Evidence? {
