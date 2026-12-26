@@ -29,9 +29,12 @@ struct WorkBuddyTranscript {
         var tail: String
         var ending: Ending?
         var ended: Date?
-        var question: Question?
+        fileprivate var openQuestions: [Question] = []
+        /// Open tool calls in emission order so a finished sibling cannot clear an earlier wait.
+        fileprivate var openCalls: [Question] = []
+        var question: Question? { openQuestions.last }
         /// The newest tool call still without a result.
-        var latestCall: Question?
+        var latestCall: Question? { openCalls.last }
         var model: Model?
         var effort: String?
         var calls: Set<String> = []
@@ -233,8 +236,8 @@ struct WorkBuddyTranscript {
         if cancelled {
             current.ending = .cancelled
             current.ended = time
-            current.question = nil
-            current.latestCall = nil
+            current.openQuestions.removeAll()
+            current.openCalls.removeAll()
             turn = current
             return true
         }
@@ -254,11 +257,14 @@ struct WorkBuddyTranscript {
         case "function_call":
             guard let call = Self.identifier(values["callId"]), current.calls.count < 64 else { return false }
             current.calls.insert(call)
-            current.latestCall = Question(call: call, time: time)
+            let entry = Question(call: call, time: time)
+            current.openCalls.removeAll { $0.call == call }
+            current.openCalls.append(entry)
             current.ending = nil
             current.ended = nil
             if values["name"]?.matchesStringLiteral("AskUserQuestion") == true {
-                current.question = Question(call: call, time: time)
+                current.openQuestions.removeAll { $0.call == call }
+                current.openQuestions.append(entry)
             }
             if let percent = Self.progressPercent(name: values["name"], arguments: values["arguments"]) {
                 current.pendingProgress[call] = .init(percent: percent, at: time)
@@ -266,8 +272,8 @@ struct WorkBuddyTranscript {
         case "function_call_result":
             guard let call = Self.identifier(values["callId"]), current.calls.remove(call) != nil else { return false }
             if let boundary = current.response?.boundary { current.response?.boundary = max(boundary, time) }
-            if current.question?.call == call { current.question = nil }
-            if current.latestCall?.call == call { current.latestCall = nil }
+            current.openQuestions.removeAll { $0.call == call }
+            current.openCalls.removeAll { $0.call == call }
             // WorkBuddy can stamp a response a few milliseconds before it
             // persists the matching call. The call ID and parent still agree.
             if let estimate = current.pendingProgress.removeValue(forKey: call), time >= estimate.at.addingTimeInterval(-1),
