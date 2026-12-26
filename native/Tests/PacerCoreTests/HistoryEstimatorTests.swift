@@ -194,6 +194,44 @@ final class HistoryEstimatorTests: XCTestCase {
         }
     }
 
+    func testClaudeFastLeavesTheLimitAndNewestModelMixAlone() throws {
+        for minutes in [300, 10080] {
+            let end = base + minutes * 60_000, ticks = minutes / 10
+            let perPoint = ticks / 10
+            var samples = [HistoryQuota](), standard = [HistoryRequest](), fast = [HistoryRequest]()
+            // Ten points over the window. Each Standard reply costs $0.20.
+            for i in 0..<ticks {
+                let at = base + i * 600_000
+                samples.append(.init(provider: .claude, scope: "a", window: "w", minutes: minutes,
+                                     reset: end, at: at, used: Double((i + 1) / perPoint)))
+                guard (i + 1).isMultiple(of: perPoint) else { continue }
+                standard.append(.init(id: "s\(i)", at: at - 700_000, model: "claude-opus-5-6",
+                    tokens: .init(input: 0, read: 0, write: 0, output: 10_000), speed: .standard, scope: "a"))
+                fast.append(.init(id: "f\(i)", at: at, model: "claude-fable-5-2",
+                    tokens: .init(input: 0, read: 100_000, write: 0, output: 100), speed: .fast, scope: "a"))
+                fast.append(.init(id: "u\(i)", at: at, model: "unknown",
+                    tokens: .init(input: 50_000, read: 0, write: 0, output: 0), speed: .fast, scope: "a"))
+                fast.append(.init(id: "p\(i)", at: at, tokens: .init(output: 100), speed: .fast, partial: true))
+            }
+            func report(_ requests: [HistoryRequest]) throws -> HistoryAllowance {
+                let estimate = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests,
+                    pricing: .bundled(), calendar: calendar, now: end))
+                return estimate.presentation(in: base..<(end - 600_000 + 1), bins: [])
+            }
+            let original = try report(standard), mixed = try report(standard + fast)
+            let before = try XCTUnwrap(original.cycles.last), after = try XCTUnwrap(mixed.cycles.last)
+            XCTAssertEqual(try XCTUnwrap(before.apiDollars), 20, accuracy: 1e-9)
+            XCTAssertEqual(after.apiDollars, before.apiDollars)
+            XCTAssertEqual(after.value, before.value)
+            XCTAssertEqual(after.support, before.support)
+            XCTAssertFalse(after.partial)
+            XCTAssertFalse(mixed.total.partial)
+            XCTAssertEqual(mixed.total.local, original.total.local)
+            XCTAssertEqual(original.models.count, 3)
+            XCTAssertEqual(mixed.models, original.models)
+        }
+    }
+
     func testWeeklyEstimateUsesSparseLocalSpansAmongEmptyRises() throws {
         for inputs in [[1000], [980, 1020], [970, 990, 1010, 1030]] {
             let report = try allowance([inputs], liveTicks: inputs.count == 1 ? 20 : 192)
