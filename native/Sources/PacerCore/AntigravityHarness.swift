@@ -891,7 +891,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
     private func reconcileHosts(session: UInt64?, generation current: UInt64) async -> (parts: [Part], statuses: [String: RuntimeStreamStatus])? {
         var parts: [Part] = [], statuses: [String: RuntimeStreamStatus] = [:]
         for id in hosts.keys.sorted() {
-            guard var host = hosts[id] else { continue }
+            guard let host = hosts[id] else { continue }
             var status = RuntimeStreamStatus()
             status.sourceName = host.target.name
             status.connected = host.answering
@@ -901,12 +901,13 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             for owner in [AntigravityStore.Owner.app, .cli] {
                 guard let initial = host.roots[owner] else { continue }
                 guard let (part, root) = await reconcile(host: host, root: initial, session: session, generation: current),
-                      current == generation else { return nil }
-                host.roots[owner] = root
+                      current == generation, !dirty, hosts[id]?.identity == host.identity else { return nil }
+                // A catalog read can suspend while the helper sends another frame,
+                // disconnects or is removed. Keep even a partial frame in its buffer.
+                hosts[id]?.roots[owner] = root
                 parts.append(part)
                 status.attachedThreads += part.activities.count
             }
-            hosts[id] = host
             statuses[id] = status
         }
         return (parts, statuses)
@@ -957,7 +958,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             if let session, let client,
                let id = latestPlanner.flatMap({ item.transcript.records[$0]?.model }) ?? item.metadata.call?.modelID {
                 item.metadata.catalog = await client.modelCatalog(for: id, session: session)
-                guard current == generation else { return nil }
+                guard current == generation, !dirty else { return nil }
             }
             item.summary = row
             next[row.id] = item

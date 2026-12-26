@@ -694,31 +694,99 @@ final class AntigravityRemoteTests: XCTestCase {
         #endif
     }
 
-    func testHostModelsFromTranscriptDisplayEffortAndLocalCatalog() async throws {
+    func testHelperPicksUpCompletedModelsAfterBusyFirstPass() throws {
+        let f = try CLIFixture()
+        try f.write([.input(1), .planner(2)], id: cliRoot, at: 8)
+        try f.write([.input(3), .planner(4)], id: cliChild, state: "IDLE", at: 10)
+        // Exercise the bundled reader without a live SSH process. One slot
+        // forces the completed conversation to wait for the second poll.
+        let process = Process(), output = Pipe()
+        let driver = """
+        import json, os, sys
+        helper = {'__name__': 'antigravity_activity'}
+        exec(sys.argv[1], helper)
+        helper['EVIDENCE_ROWS'] = 1
+        os.chdir(sys.argv[2])
+        root = helper['Root']('cli', '.')
+        class Writers:
+            def scan(self, names): return {}
+        def models():
+            root.poll(Writers())
+            return sorted(key for key, record in root.records.items()
+                          if record['evidence'] and record['evidence']['calls'])
+        print(json.dumps([models(), models(), models()]))
+        """
+        process.arguments = ["-I", "-c", driver, AntigravityRemoteProbe.script, f.cli.path]
+        let fixture = try PythonFixture.prepare(process)
+        defer { fixture.remove() }
+        process.standardOutput = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        let both = [cliRoot, cliChild]
+        XCTAssertEqual(try JSONDecoder().decode([[String]].self, from: data), [[cliRoot], both, both])
+        withExtendedLifetime(f) {}
+    }
+
+    private func monitorWithCatalog(_ launcher: ScriptedLauncher, updates: CLIUpdates,
+                                    beforeReply: @escaping @Sendable () async -> Void = {}) async throws -> any LocalHarnessMonitor {
         final class CatalogHost: AntigravityLocalHost, @unchecked Sendable {
+            let beforeReply: @Sendable () async -> Void
+            init(_ beforeReply: @escaping @Sendable () async -> Void) { self.beforeReply = beforeReply }
             func hubChangeTime(_ hub: URL) -> UInt64? { 1 }
             func processIdentity(pid: Int32) -> String? { pid == 42 ? "42:1" : nil }
             func serverIdentity(hub: URL, pid: Int32, httpPort: UInt16) -> String? { processIdentity(pid: pid) }
             func post(_ request: AntigravityLocalRequest) async throws -> (Int, Data) {
                 guard request.path.hasSuffix("/GetUserStatus") else { return (404, Data()) }
+                await beforeReply()
                 let payload: [String: Any] = ["userStatus": ["cascadeModelConfigData": ["groupedModels": [
                     "MODEL_PLACEHOLDER_99": ["displayName": "Catalog Placeholder", "supportedThinkingLevels": [["thinkingSuffix": "high"]]]
                 ]]]]
                 return (200, try JSONSerialization.data(withJSONObject: payload))
             }
         }
-        let f = try CLIFixture(), launcher = ScriptedLauncher(), updates = CLIUpdates()
         let localHome = try local()
         let daemon = localHome.appendingPathComponent("daemon", isDirectory: true)
         try FileManager.default.createDirectory(at: daemon, withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: ["httpPort": 34001, "pid": 42, "csrfToken": "synthetic-token"])
             .write(to: daemon.appendingPathComponent("hub_34001.json"), options: .atomic)
-        let io = LocalHarnessIO(files: f.files, events: CLIFixture.NoEvents(), antigravity: CatalogHost(),
+        let io = LocalHarnessIO(files: TestFileSystem(), events: CLIFixture.NoEvents(), antigravity: CatalogHost(beforeReply),
                                 antigravityCLIHome: nil, antigravityRemote: remote(launcher), now: { cliEpoch })
         var modules = LocalHarnessMonitors(platform: .macOS, io: io)
         let m = modules.monitor(for: try XCTUnwrap(modules.definition(for: .antigravity)))
         await m.start(home: localHome, policy: .collapsed) { await updates.receive($0) }
         await m.updateRemoteTargets([gpu])
+        return m
+    }
+
+    func testRemovingHostDuringCatalogLookupDoesNotRestoreItsTasks() async throws {
+        let launcher = ScriptedLauncher(), updates = CLIUpdates()
+        let entered = expectation(description: "Reading the local model catalog")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let monitor = try await monitorWithCatalog(launcher, updates: updates) {
+            entered.fulfill()
+            for await _ in gate { break }
+        }
+        let host = try XCTUnwrap(launcher.children.first)
+        await host.send(#"{"kind":"status","roots":{"app":false,"cli":true},"now":1800000000}"#)
+        let frame = running
+        let delivery = Task { await host.send(frame) }
+        await fulfillment(of: [entered], timeout: 5)
+        await monitor.updateRemoteTargets([])
+        XCTAssertEqual(host.closeCount, 1)
+        release.finish()
+        await delivery.value
+        await monitor.refresh()
+        let snapshot = await updates.last
+        XCTAssertTrue(snapshot.remoteStatuses.isEmpty)
+        XCTAssertTrue(snapshot.activities.isEmpty)
+        await monitor.stop()
+    }
+
+    func testHostModelsFromTranscriptDisplayEffortAndLocalCatalog() async throws {
+        let launcher = ScriptedLauncher(), updates = CLIUpdates()
+        let m = try await monitorWithCatalog(launcher, updates: updates)
         let host = try XCTUnwrap(launcher.children.first)
         await host.send(#"{"kind":"status","roots":{"app":true,"cli":false},"now":1800000000}"#)
 
@@ -753,6 +821,21 @@ final class AntigravityRemoteTests: XCTestCase {
         task = try XCTUnwrap(snapshot.activities.first { $0.threadID == appTask })
         XCTAssertEqual(task.modelName, "Gemini 4 Carbon")
         XCTAssertEqual(task.reasoningEffort, "medium")
+
+        func withTranscript(_ id: String) -> String {
+            callDisplayEffort.replacingOccurrences(of: #""transcript":null"#,
+                with: #""transcript":[[1,"PLANNER_RESPONSE",1800000002,"\#(id)"]]"#)
+        }
+        await host.send(withTranscript("gemini-4-carbon"))
+        snapshot = await updates.last
+        XCTAssertEqual(snapshot.activities.first?.reasoningEffort, "medium", "The matching call supplies missing effort")
+        await host.send(withTranscript("gemini-4-neon"))
+        snapshot = await updates.last
+        XCTAssertEqual(snapshot.activities.first?.modelName, "Gemini 4 Neon")
+        XCTAssertNil(snapshot.activities.first?.reasoningEffort, "Do not borrow another model's effort")
+        await host.send(withTranscript("gemini-4-carbon-high"))
+        snapshot = await updates.last
+        XCTAssertEqual(snapshot.activities.first?.reasoningEffort, "high", "An explicit transcript suffix wins")
 
         // 3. Placeholder ID resolved through the local Antigravity server's model catalog.
         let placeholderTask = #"""

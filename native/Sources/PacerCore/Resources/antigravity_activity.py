@@ -798,8 +798,9 @@ class Root(object):
                 pending = record['evidence'] is None and record.get('evidenceError') in (None, 'retry')
                 active = bool(value['open'] or lacks_ending or row['running'] or row['background'])
                 has_transcript_model = planner is not None and any(entry[0] == planner and entry[3] for entry in (record.get('transcript') or ()))
-                recent_unmodeled = self.passes == 1 and planner is not None and not has_transcript_model and row['updated'] >= now - 3600
-                # History is read once it changes, as PacerCore reads its own folders.
+                # Keep recent rows eligible until inspected, even when active tasks
+                # used up the first pass's budget. Successful evidence is cached.
+                recent_unmodeled = planner is not None and not has_transcript_model and row['updated'] >= now - 3600
                 if ((active or (changed and self.passes > 1) or recent_unmodeled) and pending) or needs_calls:
                     hot.append((active, row, record, planner))
             self.records[identifier] = record

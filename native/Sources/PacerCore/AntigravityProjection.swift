@@ -390,7 +390,16 @@ struct AntigravityProjection {
             }
             return AntigravityModel(id: id, displayName: display)
         }
-        let exactModel = resolve(plannerRecord?.model) ?? resolve(matchingCall?.modelID, display: matchingCall?.displayName)
+        func transcriptModel(_ record: AntigravityTranscript.Record?) -> AntigravityModel? {
+            guard let record, let id = record.model, let model = resolve(id) else { return nil }
+            // Only the same planner's matching model can supply missing effort.
+            guard model.effort == nil,
+                  let response = live.responses.last(where: { $0.step.index == record.index }),
+                  response.call.modelID == id,
+                  let effort = resolve(id, display: response.call.displayName)?.effort else { return model }
+            return AntigravityModel(name: model.name, effort: effort)
+        }
+        let exactModel = transcriptModel(plannerRecord) ?? resolve(matchingCall?.modelID, display: matchingCall?.displayName)
         let model: AntigravityModel?
         if let exactModel {
             model = exactModel
@@ -402,7 +411,7 @@ struct AntigravityProjection {
                 .filter { $0.step.index >= anchor.index }
                 .compactMap { resolve($0.call.modelID, display: $0.call.displayName) }
                 .first
-            model = resolve(fallbackTranscript?.model) ?? fallbackCall
+            model = transcriptModel(fallbackTranscript) ?? fallbackCall
         }
         let state: SessionActivity.ObservedTurnState
         var pending: PendingAttentionRequest?, background: String?, toolSince: Date?
