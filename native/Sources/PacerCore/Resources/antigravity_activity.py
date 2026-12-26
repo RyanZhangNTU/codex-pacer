@@ -25,6 +25,7 @@ METADATA_LIMIT = 256 * 1024
 PAYLOAD_LIMIT = 4 << 20
 RECORD_LIMIT = 32 << 20
 PAYLOAD_READS = 32
+TRANSCRIPT_LIMIT = 512 * 1024
 INT32 = 2 ** 31 - 1
 CONFIG = {'server': '', 'tool': '', 'target': ''}
 
@@ -438,29 +439,32 @@ def calls(db, planners, generators):
         data = blob(db, 'gen_metadata', 'data', rowid, RECORD_LIMIT)
         if data is None:
             continue
-        record = Wire(data)
-        indices = [value for value in record.unsigned_list(2, 128) if value <= INT32]
-        execution = record.string(4, 128)
-        model = record.message(1)
-        if model is None:
-            continue
-        usage = model.message(4)
+        try:
+            record = Wire(data)
+            indices = [value for value in record.unsigned_list(2, 128) if value <= INT32]
+            execution = record.string(4, 128)
+            model = record.message(1)
+            if model is None:
+                continue
+            usage = model.message(4)
 
-        def count(field):
-            value = usage.unsigned(field) if usage is not None else None
-            return value if value is not None and value <= INT32 else None
-        tokens = count(3)
-        if (usage is None or usage.unsigned(3) is None) and count(9) is not None and count(10) is not None:
-            tokens = count(9) + count(10)
-        first, streaming = model.duration(11), model.duration(12)
-        holder = model.message(9)
-        window = holder.message(10) if holder is not None else None
-        used = window.unsigned(1) if window is not None else None
-        capacity = window.unsigned(4) if window is not None else None
-        result.append({'indices': indices, 'execution': execution, 'model': model.string(19, 128), 'display': model.string(21, 120),
-                       'tokens': tokens, 'duration': first + streaming if first is not None and streaming is not None else None,
-                       'used': used if used is not None and used <= INT32 else None,
-                       'capacity': capacity if capacity is not None and capacity <= INT32 else None})
+            def count(field):
+                value = usage.unsigned(field) if usage is not None else None
+                return value if value is not None and value <= INT32 else None
+            tokens = count(3)
+            if (usage is None or usage.unsigned(3) is None) and count(9) is not None and count(10) is not None:
+                tokens = count(9) + count(10)
+            first, streaming = model.duration(11), model.duration(12)
+            holder = model.message(9)
+            window = holder.message(10) if holder is not None else None
+            used = window.unsigned(1) if window is not None else None
+            capacity = window.unsigned(4) if window is not None else None
+            result.append({'indices': indices, 'execution': execution, 'model': model.string(19, 128), 'display': model.string(21, 120),
+                           'tokens': tokens, 'duration': first + streaming if first is not None and streaming is not None else None,
+                           'used': used if used is not None and used <= INT32 else None,
+                           'capacity': capacity if capacity is not None and capacity <= INT32 else None})
+        except Malformed:
+            continue
     return result
 
 
@@ -507,10 +511,12 @@ def evidence(root, row, value, root_id):
         extra = set(index for index in (anchor, value['first']) if index is not None and index < offset)
         extra.discard(offset)
         clause = 'WHERE idx >= %d' % offset + (' OR idx IN (%s)' % ','.join(map(str, sorted(extra))) if extra else '')
+        columns = [col[1] for col in db.execute('PRAGMA table_info(steps)')]
+        metadata_column = ('CASE WHEN length(metadata) <= %d THEN metadata END' % METADATA_LIMIT) if 'metadata' in columns else 'NULL'
         rows = []
         for rowid, index, kind, status, metadata in db.execute(
-                'SELECT rowid, idx, step_type, status, CASE WHEN length(metadata) <= %d THEN metadata END FROM steps %s ORDER BY idx LIMIT 131'
-                % (METADATA_LIMIT, clause)):
+                'SELECT rowid, idx, step_type, status, %s FROM steps %s ORDER BY idx LIMIT 131'
+                % (metadata_column, clause)):
             index = number(index)
             if not 0 <= index < INT32:
                 raise Failure('incompatible')
@@ -592,7 +598,7 @@ class Root(object):
         self.summaries = os.path.join(home, 'conversation_summaries.db')
         self.files = [self.summaries + suffix for suffix in ('', '-wal', '-shm', '-journal')]
         self.summary_stamp, self.rows, self.status = None, [], None
-        self.records, self.sent, self.inspected = {}, {}, {}
+        self.records, self.sent, self.inspected, self.transcripts = {}, {}, {}, {}
         self.started, self.passes = time.time(), 0
         self.last_frame = None
 
@@ -601,6 +607,93 @@ class Root(object):
 
     def presence(self, identifier):
         return os.path.join(self.home, 'presence', identifier + '.lock')
+
+    def transcript_path(self, identifier):
+        return os.path.join(self.home, 'brain', identifier, '.system_generated', 'logs', 'transcript_full.jsonl')
+
+    def read_transcript(self, identifier):
+        """Bounded tail of transcript_full.jsonl: latest input and newest planners only."""
+        ancestors = (
+            os.path.join(self.home, 'brain'),
+            os.path.join(self.home, 'brain', identifier),
+            os.path.join(self.home, 'brain', identifier, '.system_generated'),
+            os.path.join(self.home, 'brain', identifier, '.system_generated', 'logs'),
+        )
+        for directory in ancestors:
+            info = lstat(directory)
+            if info is None or not stat.S_ISDIR(info.st_mode):
+                self.transcripts[identifier] = (None, None)
+                return None
+        path = self.transcript_path(identifier)
+        file_info = lstat(path)
+        if file_info is None or not stat.S_ISREG(file_info.st_mode):
+            self.transcripts[identifier] = (None, None)
+            return None
+        current = stamp(file_info)
+        cached = self.transcripts.get(identifier)
+        if cached is not None and cached[0] == current:
+            return cached[1]
+        offset = max(0, file_info.st_size - TRANSCRIPT_LIMIT)
+        length = file_info.st_size - offset
+        try:
+            with open(path, 'rb') as handle:
+                if offset > 0:
+                    handle.seek(offset)
+                data = handle.read(length)
+        except OSError:
+            return cached[1] if cached is not None else None
+        if len(data) != length or stamp(lstat(path)) != current:
+            return cached[1] if cached is not None else None
+        if offset > 0:
+            newline = data.find(b'\n')
+            if newline < 0:
+                self.transcripts[identifier] = (current, None)
+                return None
+            data = data[newline + 1:]
+        last_newline = data.rfind(b'\n')
+        if last_newline < 0:
+            self.transcripts[identifier] = (current, None)
+            return None
+        data = data[:last_newline]
+        records = {}
+        latest_input = None
+        for raw_line in data.split(b'\n'):
+            if not raw_line:
+                continue
+            try:
+                obj = json.loads(raw_line.decode('utf-8'))
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if not isinstance(obj, dict) or obj.get('status') != 'DONE':
+                continue
+            index = obj.get('step_index')
+            kind = obj.get('type')
+            if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index <= INT32:
+                continue
+            if not isinstance(kind, str) or len(kind.encode('utf-8')) > 64:
+                continue
+            created = date(obj.get('created_at'))
+            if created is None:
+                continue
+            model = None
+            if kind == 'PLANNER_RESPONSE':
+                raw_model = obj.get('model')
+                if isinstance(raw_model, str) and 0 < len(raw_model.encode('utf-8')) <= 128:
+                    model = raw_model
+            entry = [index, kind, created, model]
+            records[index] = entry
+            if kind == 'USER_INPUT' or (index == 0 and kind == 'SYSTEM_MESSAGE'):
+                latest_input = entry
+            if len(records) > 256:
+                for old in sorted(records)[:128]:
+                    records.pop(old, None)
+        planners = [records[idx] for idx in sorted(records) if records[idx][1] == 'PLANNER_RESPONSE'][-32:]
+        by_index = dict((item[0], item) for item in planners)
+        if latest_input is not None:
+            by_index[latest_input[0]] = latest_input
+        projected = [by_index[idx] for idx in sorted(by_index)] or None
+        self.transcripts[identifier] = (current, projected)
+        return projected
 
     def exists(self):
         info = lstat(self.home)
@@ -617,7 +710,7 @@ class Root(object):
             except Failure as failure:
                 # A write in progress keeps the last rows until the next pass reads again.
                 if failure.kind != 'retry' or self.status != 'ready':
-                    self.rows, self.status, self.records, self.sent, self.inspected = [], failure.kind, {}, {}, {}
+                    self.rows, self.status, self.records, self.sent, self.inspected, self.transcripts = [], failure.kind, {}, {}, {}, {}
                     self.summary_stamp = stamps
         now = time.time()
         rows = []
@@ -643,7 +736,7 @@ class Root(object):
         for row in order:
             row = by_kept.get(row['id']) or dict(row, updated=row['modified'] or 0.0, running=False)
             selected.append(row)
-        self.read_records(selected, writers)
+        self.read_records(selected, writers, now)
         frame_rows = []
         for row in selected:
             value = dict((key, row[key]) for key in ('id', 'title', 'count', 'updated', 'status', 'parent', 'depth', 'background', 'inputTime', 'inputIndex'))
@@ -659,6 +752,7 @@ class Root(object):
                 self.sent.pop(identifier, None)
                 self.records.pop(identifier, None)
                 self.inspected.pop(identifier, None)
+                self.transcripts.pop(identifier, None)
         # Rows are sent again whenever any changed; unchanged records only by reference.
         summary = json.dumps([self.status, [dict((key, value) for key, value in row.items() if key != 'record') for row in frame_rows]],
                              sort_keys=True, separators=(',', ':'))
@@ -668,7 +762,7 @@ class Root(object):
         # Times are this host's; PacerCore compares them with its clock, not the Mac's.
         return {'kind': 'root', 'owner': self.owner, 'status': self.status, 'now': time.time(), 'rows': frame_rows}
 
-    def read_records(self, rows, writers):
+    def read_records(self, rows, writers, now):
         by_id = dict((row['id'], row) for row in rows)
         hot = []
         for row in rows:
@@ -680,7 +774,8 @@ class Root(object):
             changed = record is None
             if changed:
                 record = {'identity': '%d:%d' % (files[0].st_dev, files[0].st_ino) if files[0] is not None else None,
-                          'trajectory': None, 'error': None, 'evidence': None, 'evidenceError': None, 'live': None, '_stamps': stamps}
+                          'trajectory': None, 'error': None, 'evidence': None, 'evidenceError': None, 'live': None,
+                          'transcript': None, '_stamps': stamps}
                 try:
                     record['trajectory'] = trajectory(self, row)
                 except Failure as failure:
@@ -690,6 +785,7 @@ class Root(object):
                 if record['error'] == 'retry' and previous is not None:
                     # Mid-write: keep the last record; its old stamps make the next pass read again.
                     record, changed = previous, False
+            record['transcript'] = self.read_transcript(identifier)
             value = record['trajectory']
             settled = SETTLED[self.owner]
             if value is not None and value['tail']:
@@ -700,13 +796,16 @@ class Root(object):
                 inspected = self.inspected.get(identifier)
                 needs_calls = row['updated'] > self.started and planner is not None and inspected is not None and inspected[1] != planner
                 pending = record['evidence'] is None and record.get('evidenceError') in (None, 'retry')
-                # History is read once it changes, as PacerCore reads its own folders.
-                if (value['open'] or lacks_ending or row['running'] or row['background'] or (changed and self.passes > 1)) and pending \
-                        or needs_calls:
-                    hot.append((row, record, planner))
+                active = bool(value['open'] or lacks_ending or row['running'] or row['background'])
+                has_transcript_model = planner is not None and any(entry[0] == planner and entry[3] for entry in (record.get('transcript') or ()))
+                # Keep recent rows eligible until inspected, even when active tasks
+                # used up the first pass's budget. Successful evidence is cached.
+                recent_unmodeled = planner is not None and not has_transcript_model and row['updated'] >= now - 3600
+                if ((active or (changed and self.passes > 1) or recent_unmodeled) and pending) or needs_calls:
+                    hot.append((active, row, record, planner))
             self.records[identifier] = record
-        hot.sort(key=lambda item: ((self.inspected.get(item[0]['id']) or (0, None))[0], -item[0]['updated']))
-        for row, record, planner in hot[:EVIDENCE_ROWS]:
+        hot.sort(key=lambda item: (not item[0], (self.inspected.get(item[1]['id']) or (0, None))[0], -item[1]['updated']))
+        for _, row, record, planner in hot[:EVIDENCE_ROWS]:
             root_id = row['id']
             item, depth = row, 0
             while item['parent'] and item['parent'] in by_id and depth < 64:
@@ -773,7 +872,7 @@ def main():
             present[root.owner] = root.exists()
             if not present[root.owner]:
                 if root.status != 'missing':
-                    root.status, root.rows, root.records, root.sent, root.summary_stamp = 'missing', [], {}, {}, None
+                    root.status, root.rows, root.records, root.sent, root.summary_stamp, root.transcripts = 'missing', [], {}, {}, None, {}
                     root.last_frame = None
                     emit({'kind': 'root', 'owner': root.owner, 'status': 'missing', 'rows': []})
                 continue

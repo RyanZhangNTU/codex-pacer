@@ -369,12 +369,12 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         }
         var parts: [Part] = []
         for root in [app, cli].compactMap({ $0 }) {
-            guard let part = await reconcile(root, session: root.owner == .app ? session : nil, generation: current, rechecking: rechecking),
+            guard let part = await reconcile(root, session: root.owner == .app ? session : nil, catalogSession: session, generation: current, rechecking: rechecking),
                   current == generation else { return nil }
             parts.append(part)
         }
         guard !dirty, disagreements.isEmpty || !rechecking.isEmpty else { return nil }
-        let remote = reconcileHosts()
+        guard let remote = await reconcileHosts(session: session, generation: current), current == generation else { return nil }
         let statuses = Set(parts.map(\.status))
         let ready = statuses.contains(.ready) || remote.parts.contains { $0.status == .ready }
         var value = HarnessActivity(status: ready ? .ready : statuses.contains(.incompatible) ? .incompatible
@@ -454,7 +454,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
 
     /// One folder's pass. Nil abandons the whole pass: a newer generation, or files
     /// that changed while they were read.
-    private func reconcile(_ initial: Root, session: UInt64?, generation current: UInt64, rechecking: Set<String>) async -> Part? {
+    private func reconcile(_ initial: Root, session: UInt64?, catalogSession: UInt64?, generation current: UInt64, rechecking: Set<String>) async -> Part? {
         var root = initial
         let store = root.store
         let summaryFiles = [store.summariesURL, sidecar(store.summariesURL),
@@ -559,8 +559,8 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             let latestPlanner = item.trajectory?.tail.last {
                 $0.type == 15 && AntigravityProjection.Status(database: $0.status, owner: store.owner) == .done
             }?.index ?? item.metadata.planner?.index
-            if let session, let client, let id = latestPlanner.flatMap({ item.transcript.records[$0]?.model }) ?? item.metadata.call?.modelID {
-                item.metadata.catalog = await client.modelCatalog(for: id, session: session)
+            if let catalogSession, let client, let id = latestPlanner.flatMap({ item.transcript.records[$0]?.model }) ?? item.metadata.call?.modelID {
+                item.metadata.catalog = await client.modelCatalog(for: id, session: catalogSession)
                 guard current == generation else { return nil }
             }
             next[row.id] = item
@@ -888,10 +888,10 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
     }
 
     /// Each host folder's tasks, and each host's status for the Connections page.
-    private func reconcileHosts() -> (parts: [Part], statuses: [String: RuntimeStreamStatus]) {
+    private func reconcileHosts(session: UInt64?, generation current: UInt64) async -> (parts: [Part], statuses: [String: RuntimeStreamStatus])? {
         var parts: [Part] = [], statuses: [String: RuntimeStreamStatus] = [:]
         for id in hosts.keys.sorted() {
-            guard var host = hosts[id] else { continue }
+            guard let host = hosts[id] else { continue }
             var status = RuntimeStreamStatus()
             status.sourceName = host.target.name
             status.connected = host.answering
@@ -900,18 +900,20 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             status.sourceAvailable = host.found
             for owner in [AntigravityStore.Owner.app, .cli] {
                 guard let initial = host.roots[owner] else { continue }
-                let (part, root) = reconcile(host: host, root: initial)
-                host.roots[owner] = root
+                guard let (part, root) = await reconcile(host: host, root: initial, session: session, generation: current),
+                      current == generation, !dirty, hosts[id]?.identity == host.identity else { return nil }
+                // A catalog read can suspend while the helper sends another frame,
+                // disconnects or is removed. Keep even a partial frame in its buffer.
+                hosts[id]?.roots[owner] = root
                 parts.append(part)
                 status.attachedThreads += part.activities.count
             }
-            hosts[id] = host
             statuses[id] = status
         }
         return (parts, statuses)
     }
 
-    private func reconcile(host: Host, root initial: HostRoot) -> (Part, HostRoot) {
+    private func reconcile(host: Host, root initial: HostRoot, session: UInt64?, generation current: UInt64) async -> (Part, HostRoot)? {
         var root = initial
         guard let status = root.status, status == .ready else {
             root.watermark = nil; root.cache = [:]
@@ -936,9 +938,10 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
                 if replaced { item.progressToolHistory = .init() }
                 if replaced || item.trajectory?.anchor?.index != trajectory?.anchor?.index ||
                     item.trajectory?.anchor?.type != trajectory?.anchor?.type {
-                    item.metadata = .init(); item.witnessed = nil; item.turn = nil
+                    item.metadata = .init(); item.transcript = .init(); item.witnessed = nil; item.turn = nil
                 }
                 item.trajectory = trajectory; item.identity = record?.identity; item.live = record?.live
+                item.transcript = AntigravityTranscript(records: record?.transcript ?? [])
                 item.metadata.fresh = false; item.metadata.runState = nil
                 if let trajectory, let evidence = record?.evidence {
                     let assembled = AntigravityStore.assemble(evidence.steps, trajectory: trajectory, owner: root.owner)
@@ -948,6 +951,14 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
                     value.child = evidence.child; value.conflictingFamily = evidence.conflictingFamily
                     Self.apply(value, to: &item.metadata, trajectory: trajectory, row: row)
                 }
+            }
+            let latestPlanner = item.trajectory?.tail.last {
+                $0.type == 15 && AntigravityProjection.Status(database: $0.status, owner: root.owner)?.settled == true
+            }?.index ?? item.metadata.planner?.index
+            if let session, let client,
+               let id = latestPlanner.flatMap({ item.transcript.records[$0]?.model }) ?? item.metadata.call?.modelID {
+                item.metadata.catalog = await client.modelCatalog(for: id, session: session)
+                guard current == generation, !dirty else { return nil }
             }
             item.summary = row
             next[row.id] = item

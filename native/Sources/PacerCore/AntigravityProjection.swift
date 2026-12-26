@@ -381,9 +381,38 @@ struct AntigravityProjection {
         }
         let matchingCall = settled?.index == plannerIndex ? live.call : nil
         func resolve(_ id: String?, display: String? = nil) -> AntigravityModel? {
-            id.flatMap(live.catalog.resolve) ?? AntigravityModel(id: id, displayName: display)
+            if let id, let catalogModel = live.catalog.resolve(id) {
+                if catalogModel.effort == nil, let displayEffort = AntigravityModel.splitDisplayEffort(display).effort,
+                   let withEffort = live.catalog.resolve("\(id)-\(displayEffort)") {
+                    return withEffort
+                }
+                return catalogModel
+            }
+            return AntigravityModel(id: id, displayName: display)
         }
-        let model = resolve(plannerRecord?.model) ?? resolve(matchingCall?.modelID, display: matchingCall?.displayName)
+        func transcriptModel(_ record: AntigravityTranscript.Record?) -> AntigravityModel? {
+            guard let record, let id = record.model, let model = resolve(id) else { return nil }
+            // Only the same planner's matching model can supply missing effort.
+            guard model.effort == nil,
+                  let response = live.responses.last(where: { $0.step.index == record.index }),
+                  response.call.modelID == id,
+                  let effort = resolve(id, display: response.call.displayName)?.effort else { return model }
+            return AntigravityModel(name: model.name, effort: effort)
+        }
+        let exactModel = transcriptModel(plannerRecord) ?? resolve(matchingCall?.modelID, display: matchingCall?.displayName)
+        let model: AntigravityModel?
+        if let exactModel {
+            model = exactModel
+        } else {
+            let fallbackTranscript = transcript.records.values
+                .filter { $0.type == "PLANNER_RESPONSE" && $0.index >= anchor.index && $0.created >= started.addingTimeInterval(-1) && $0.model != nil }
+                .max { $0.index < $1.index }
+            let fallbackCall = live.responses.reversed().lazy
+                .filter { $0.step.index >= anchor.index }
+                .compactMap { resolve($0.call.modelID, display: $0.call.displayName) }
+                .first
+            model = transcriptModel(fallbackTranscript) ?? fallbackCall
+        }
         let state: SessionActivity.ObservedTurnState
         var pending: PendingAttentionRequest?, background: String?, toolSince: Date?
         var at = updated
