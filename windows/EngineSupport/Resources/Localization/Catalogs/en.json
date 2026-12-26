@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "81cda37b8ba0b5d646cce9078c1ac6a76b517e780254cda6fb842617818365bd",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "ab35629da02144518c98e134682b158df0f7aa24dd9b622c58d6d72edc608aee",
     "windows/EngineSupport/Resources/Localization/en.json": "93ed15a018cac9e282b596f8f3bddd2bc6eaeaff9e3eb3bacf168d76e9b39ac9"
   },
   "strings": {
@@ -1398,13 +1398,6 @@
     "main.embedded": "Sessions from Other Apps",
     "main.group.preferences": "Preferences",
     "main.group.services": "Services",
-    "main.history.deepseek_empty": "Shows after two days with spend.",
-    "main.history.deepseek_week": "DeepSeek \u00b7 Last 7 Days",
-    "main.history.subtitle": "This cycle",
-    "main.history.workbuddy-ai_empty": "Shows after two days with credits used.",
-    "main.history.workbuddy-ai_week": "WorkBuddy AI \u00b7 Last 7 Days",
-    "main.history.workbuddy_empty": "Shows after two days with credits used.",
-    "main.history.workbuddy_week": "WorkBuddy \u00b7 Last 7 Days",
     "main.info": "More about %@",
     "main.info.app_buttons": "Puts buttons that open Codex and Claude at the top of the task list, even when nothing is running.",
     "main.info.claude_cloud": "Projects running on claude.ai remind you when they finish or need you. Needs the claude.ai connection above.",
@@ -1454,7 +1447,6 @@
     "main.overview.tasks_one": "%ld task",
     "main.pane.about": "Help & Updates",
     "main.pane.collaboration": "Collaboration",
-    "main.pane.history": "History",
     "main.pane.modules": "Module Library",
     "main.pane.notifications": "Alerts & Notifications",
     "main.pane.overview": "Overview",
@@ -1536,7 +1528,6 @@
     "main.search.deepseek": "balance budget spend price speed peak",
     "main.search.expandedPanel": "panel blocks tasks rows page quota rings windows deepseek spend week buttons context usage compact conversation",
     "main.search.general": "login startup dock icon language privacy project names",
-    "main.search.history": "trend chart usage spend week",
     "main.search.local_harness": "local tasks usage progress MCP",
     "main.search.modules": "modules services add remove install found library",
     "main.search.notifications": "alerts notifications reminders warnings system low quota balance pop-up sound ended tasks retention",

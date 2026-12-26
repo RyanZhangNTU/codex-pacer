@@ -1044,7 +1044,6 @@
 
 /* Main window */
 "main.pane.overview" = "概览";
-"main.pane.history" = "历史";
 "main.pane.stats" = "统计";
 "main.pane.remote" = "远程";
 "main.pane.notifications" = "提醒与通知";
@@ -1058,7 +1057,6 @@
 "main.search_empty" = "没有结果";
 "main.search_clear" = "清除搜索";
 "main.search.overview" = "首页 今天 摘要 任务 额度 圆环";
-"main.search.history" = "趋势 曲线 用量 花费 一周";
 "main.search.tasks" = "任务列表 搜索 导出 CSV 结果";
 "main.search.stats" = "用量 速度 项目 模型 趋势 图表 花费 缓存 周 月";
 "main.search.quota" = "额度 余额 积分 重置券 每周上限 周期";
@@ -1086,8 +1084,6 @@
 "main.overview.tasks_one" = "%ld 个任务";
 "main.overview.tasks" = "%ld 个任务";
 "main.overview.open" = "查看";
-"main.history.deepseek_week" = "DeepSeek · 近 7 天";
-"main.history.deepseek_empty" = "有两天以上的花费后显示。";
 "main.quota" = "额度";
 "main.quota.trend" = "查看趋势";
 "main.notify.alert_sound" = "提示音";
@@ -1181,7 +1177,6 @@
 "harness.session_credits" = "最近会话已用 %@ 积分";
 "harness.credit_unit" = "积分";
 "harness.credit_unit_single" = "积分";
-"main.history.subtitle" = "本周期";
 "main.quota.left_5h" = "5 小时剩 %@%%";
 "main.quota.left_7d" = "7 天剩 %@%%";
 "main.support.feedback" = "反馈与交流";
@@ -1555,13 +1550,9 @@
 "harness.notice.no_credits_detail" = "补充积分前，任务可能无法继续。";
 "main.notify.low_credits" = "积分偏低";
 "main.notify.low_credits_note" = "低于各服务设定的积分时";
-"main.history.workbuddy_week" = "WorkBuddy · 近 7 天";
-"main.history.workbuddy_empty" = "有两天以上的积分消耗后显示。";
 "welcome.module.workbuddy-ai_missing" = "未找到 WorkBuddy AI";
 "workbuddy-ai.progress_ring_help" = "WorkBuddy AI 会报告完成了多少，画在任务图标外圈。Pacer 会把进度工具加入 WorkBuddy AI 的连接器，需要在 WorkBuddy AI 里信任一次。";
 "main.search.workbuddy-ai" = "WorkBuddy AI 海外版 积分 账户 登录 套餐 进度圆环 连接器 文件夹";
-"main.history.workbuddy-ai_week" = "WorkBuddy AI · 近 7 天";
-"main.history.workbuddy-ai_empty" = "有两天以上的积分消耗后显示。";
 "harness.account.sign_out" = "退出登录";
 "harness.credits_amount" = "%@ 积分";
 "harness.daily_average" = "日均 %@ 积分";

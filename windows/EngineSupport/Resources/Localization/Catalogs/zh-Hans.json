@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "5b02faeda7939aaa3afdee90b8d92412d8e7d6462194873ebe2d36c0c8b31ef8",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "87944074a21fb3c7c8f34a0c43e21bcb4315e652e52301597b0c085ce0f929d2",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "0ea2fe115d70c0d8bbda3607b50d8d15dc909e6a4a8b7a361e24c010c586fb2d"
   },
   "strings": {
@@ -1398,13 +1398,6 @@
     "main.embedded": "\u5176\u4ed6\u5e94\u7528\u4e2d\u7684\u4f1a\u8bdd",
     "main.group.preferences": "\u504f\u597d",
     "main.group.services": "\u670d\u52a1",
-    "main.history.deepseek_empty": "\u6709\u4e24\u5929\u4ee5\u4e0a\u7684\u82b1\u8d39\u540e\u663e\u793a\u3002",
-    "main.history.deepseek_week": "DeepSeek \u00b7 \u8fd1 7 \u5929",
-    "main.history.subtitle": "\u672c\u5468\u671f",
-    "main.history.workbuddy-ai_empty": "\u6709\u4e24\u5929\u4ee5\u4e0a\u7684\u79ef\u5206\u6d88\u8017\u540e\u663e\u793a\u3002",
-    "main.history.workbuddy-ai_week": "WorkBuddy AI \u00b7 \u8fd1 7 \u5929",
-    "main.history.workbuddy_empty": "\u6709\u4e24\u5929\u4ee5\u4e0a\u7684\u79ef\u5206\u6d88\u8017\u540e\u663e\u793a\u3002",
-    "main.history.workbuddy_week": "WorkBuddy \u00b7 \u8fd1 7 \u5929",
     "main.info": "\u5173\u4e8e\u201c%@\u201d\u7684\u8bf4\u660e",
     "main.info.app_buttons": "\u5728\u4efb\u52a1\u5217\u8868\u9876\u90e8\u653e Codex\u3001Claude \u7684\u6253\u5f00\u6309\u94ae\uff0c\u6ca1\u6709\u4efb\u52a1\u65f6\u4e5f\u80fd\u7528\u3002",
     "main.info.claude_cloud": "\u5728 claude.ai \u4e0a\u8fd0\u884c\u7684\u9879\u76ee\uff0c\u7ed3\u675f\u6216\u7b49\u4f60\u5904\u7406\u65f6\u63d0\u9192\u3002\u9700\u8981\u4e0a\u65b9\u7684 claude.ai \u8fde\u63a5\u3002",
@@ -1454,7 +1447,6 @@
     "main.overview.tasks_one": "%ld \u4e2a\u4efb\u52a1",
     "main.pane.about": "\u5e2e\u52a9\u4e0e\u66f4\u65b0",
     "main.pane.collaboration": "\u534f\u4f5c",
-    "main.pane.history": "\u5386\u53f2",
     "main.pane.modules": "\u6a21\u5757\u5e93",
     "main.pane.notifications": "\u63d0\u9192\u4e0e\u901a\u77e5",
     "main.pane.overview": "\u6982\u89c8",
@@ -1536,7 +1528,6 @@
     "main.search.deepseek": "\u4f59\u989d \u9884\u7b97 \u82b1\u8d39 \u4ef7\u683c \u901f\u5ea6 \u9ad8\u5cf0",
     "main.search.expandedPanel": "\u9762\u677f \u533a\u5757 \u4efb\u52a1 \u884c \u7ffb\u9875 \u989d\u5ea6 \u5706\u73af \u5468\u671f \u82b1\u8d39 \u53bb\u5411 \u6700\u8fd1 \u6309\u94ae \u4e0a\u4e0b\u6587 \u7528\u91cf \u538b\u7f29 \u5bf9\u8bdd",
     "main.search.general": "\u767b\u5f55 \u5f00\u673a \u542f\u52a8 Dock \u7a0b\u5e8f\u575e \u56fe\u6807 \u8bed\u8a00 \u9690\u79c1 \u9879\u76ee\u540d\u79f0",
-    "main.search.history": "\u8d8b\u52bf \u66f2\u7ebf \u7528\u91cf \u82b1\u8d39 \u4e00\u5468",
     "main.search.local_harness": "\u672c\u5730\u4efb\u52a1 \u7528\u91cf \u8fdb\u5ea6 MCP",
     "main.search.modules": "\u6a21\u5757 \u670d\u52a1 \u6dfb\u52a0 \u79fb\u9664 \u5b89\u88c5 \u68c0\u6d4b \u6a21\u5757\u5e93",
     "main.search.notifications": "\u63d0\u9192 \u901a\u77e5 \u8b66\u544a \u7cfb\u7edf\u901a\u77e5 \u989d\u5ea6\u504f\u4f4e \u4f59\u989d \u5f39\u51fa \u63d0\u793a\u97f3 \u58f0\u97f3 \u7ed3\u675f\u4efb\u52a1 \u4fdd\u7559",

@@ -194,8 +194,8 @@ final class DemoWorkBuddyTests: XCTestCase {
         connection.configure(enabled: true)
         connection.configure(enabled: false)
         XCTAssertNil(connection.credits, "Turning the module off forgets the account's bill")
-        XCTAssertEqual(L10n.moduleText("main.history.future-module_week", fallback: "Future"), "Future", "A key this version lacks shows the module's name")
-        XCTAssertEqual(L10n.moduleText("main.history.workbuddy-ai_week", fallback: "x"), L10n.text("main.history.workbuddy-ai_week"))
+        XCTAssertEqual(L10n.moduleText("module.future-module.summary", fallback: "Future"), "Future", "A key this version lacks shows the module's name")
+        XCTAssertEqual(L10n.moduleText("module.workbuddy-ai.summary", fallback: "x"), L10n.text("module.workbuddy-ai.summary"))
         await model.shutdown()
     }
 
