@@ -80,7 +80,9 @@ struct WorkBuddyHistory: Codable, Sendable {
     private var started = 0
     /// When the model last got something to answer, and when it got what its current response answers.
     private var boundary, begin: Int?
-    private var ended = false, waiting = false
+    private var ended = false
+    /// The calls that wait for the user. Another one that finishes meanwhile doesn't end that.
+    private var waiting = Set<String>()
 
     mutating func consume(_ record: WorkBuddyRecord, thread: String, naming: (String) -> String = { $0 }) -> [HistoryObservation] {
         let at = record.time.historyMS, request = naming(record.request)
@@ -100,13 +102,12 @@ struct WorkBuddyHistory: Codable, Sendable {
         if record.fromUser { boundary = max(boundary ?? at, at); return [] }
         if record.cancelled {
             if !ended { add(.state(.interrupted)) }
-            ended = true; waiting = false; calls.removeAll()
+            ended = true; waiting.removeAll(); calls.removeAll()
             return rows
         }
-        if ended || waiting && record.kind == .result {
-            add(.state(.running))
-            ended = false; waiting = false
-        }
+        var goesOn = ended
+        if record.kind == .result, let call = record.call, waiting.remove(naming(call)) != nil, waiting.isEmpty { goesOn = true }
+        if goesOn { add(.state(.running)); ended = false }
         let usage = record.kind == .result ? nil : respond(record, at: at, naming: naming)
         switch record.kind {
         case .call:
@@ -114,7 +115,10 @@ struct WorkBuddyHistory: Codable, Sendable {
             if calls.count < 256 { calls[naming(call)] = at }
             let (name, background) = Self.tool(record)
             add(.tool(.init(id: call, name: name, start: at, mode: background ? .background : .foreground)))
-            if record.asksUser { add(.state(.waitingForUser)); waiting = true }
+            if record.asksUser {
+                if waiting.isEmpty { add(.state(.waitingForUser)) }
+                waiting.insert(naming(call))
+            }
         case .result:
             guard let call = record.call else { break }
             add(.tool(.init(id: call, start: calls.removeValue(forKey: naming(call)), end: at)))
@@ -123,21 +127,22 @@ struct WorkBuddyHistory: Codable, Sendable {
         }
         if let usage { add(.request(usage)) }
         // Its usage closes a response. One that ends in words asks for nothing more.
-        if record.failed { add(.state(.failed)); ended = true }
+        if record.failed { add(.state(.failed)); ended = true; waiting.removeAll() }
         else if usage != nil, record.fromModel, record.completed, calls.isEmpty, record.hasOutputText { add(.state(.completed)); ended = true }
         return rows
     }
 
     /// The task waits for the user's go-ahead, which only WorkBuddy's database says.
-    mutating func wait(thread: String, at: Date) -> HistoryObservation? {
-        guard let turn, !ended, !waiting, at.historyMS >= started else { return nil }
-        waiting = true
-        return row(.state(.waitingForUser), thread: thread, turn: turn, at: at.historyMS)
+    /// It does not say which call, so a parallel one can finish before the wait shows as this one's.
+    mutating func wait(for call: String, thread: String, at: Date) -> HistoryObservation? {
+        guard let turn, !ended, waiting.isEmpty, at.historyMS >= started else { return nil }
+        waiting = [call]
+        return row(.state(.waitingForUser), thread: thread, turn: turn, at: max(at.historyMS, boundary ?? 0))
     }
     /// WorkBuddy's database closes a turn whose transcript has no ending.
     mutating func end(_ state: HistoryState, thread: String, at: Date) -> HistoryObservation? {
         guard let turn, !ended, at.historyMS >= max(started, boundary ?? 0) - 1000 else { return nil }
-        ended = true; waiting = false
+        ended = true; waiting.removeAll()
         return row(.state(state), thread: thread, turn: turn, at: at.historyMS)
     }
 

@@ -188,6 +188,7 @@ package actor AntigravityLocalClient {
 
     func call(_ method: Method, generation expected: UInt64) async throws -> Data {
         guard isCurrent(expected), let current = binding, let host = io.antigravity else { throw Failure.revoked }
+        try Task.checkCancellation()
         let service: String, name: String, body: [String: Any], cap: Int
         switch method {
         case .userStatus, .quota:
@@ -230,7 +231,12 @@ package actor AntigravityLocalClient {
             }
             throw Failure.timedOut
         }
-        catch { if generation == expected { connectionLost(current) }; throw Failure.unavailable }
+        catch {
+            if generation != expected { throw Failure.revoked }
+            if Task.isCancelled { throw CancellationError() }
+            connectionLost(current)
+            throw Failure.unavailable
+        }
         guard isCurrent(expected) else { throw Failure.revoked }
         if response.0 == 401 || response.0 == 403 { connectionLost(current); throw Failure.revoked }
         guard response.0 == 200 else { throw Failure.unsupported }

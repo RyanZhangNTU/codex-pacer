@@ -29,9 +29,12 @@ struct WorkBuddyTranscript {
         var tail: String
         var ending: Ending?
         var ended: Date?
-        var question: Question?
+        fileprivate var openQuestions: [Question] = []
+        /// Open tool calls in emission order so a finished sibling cannot clear an earlier wait.
+        fileprivate var openCalls: [Question] = []
+        var question: Question? { openQuestions.last }
         /// The newest tool call still without a result.
-        var latestCall: Question?
+        var latestCall: Question? { openCalls.last }
         var model: Model?
         var effort: String?
         var calls: Set<String> = []
@@ -127,8 +130,8 @@ struct WorkBuddyTranscript {
             return row
         }
     }
-    mutating func recordWait(session: String, at: Date) {
-        if let row = history?.wait(thread: session, at: at) { rows.append(row) }
+    mutating func recordWait(_ wait: Question, session: String) {
+        if let row = history?.wait(for: wait.call, thread: session, at: wait.time) { rows.append(row) }
     }
     mutating func recordEnd(_ state: HistoryState, session: String, at: Date) {
         if let row = history?.end(state, thread: session, at: at) { rows.append(row) }
@@ -251,8 +254,8 @@ struct WorkBuddyTranscript {
         if record.cancelled {
             current.ending = .cancelled
             current.ended = time
-            current.question = nil
-            current.latestCall = nil
+            current.openQuestions.removeAll()
+            current.openCalls.removeAll()
             turn = current
             return true
         }
@@ -271,11 +274,14 @@ struct WorkBuddyTranscript {
         case .call:
             guard let call = record.call, current.calls.count < 64 else { return false }
             current.calls.insert(call)
-            current.latestCall = Question(call: call, time: time)
+            let entry = Question(call: call, time: time)
+            current.openCalls.removeAll { $0.call == call }
+            current.openCalls.append(entry)
             current.ending = nil
             current.ended = nil
             if record.asksUser {
-                current.question = Question(call: call, time: time)
+                current.openQuestions.removeAll { $0.call == call }
+                current.openQuestions.append(entry)
             }
             if let percent = Self.progressPercent(name: values["name"], arguments: values["arguments"]) {
                 current.pendingProgress[call] = .init(percent: percent, at: time)
@@ -283,8 +289,8 @@ struct WorkBuddyTranscript {
         case .result:
             guard let call = record.call, current.calls.remove(call) != nil else { return false }
             if let boundary = current.response?.boundary { current.response?.boundary = max(boundary, time) }
-            if current.question?.call == call { current.question = nil }
-            if current.latestCall?.call == call { current.latestCall = nil }
+            current.openQuestions.removeAll { $0.call == call }
+            current.openCalls.removeAll { $0.call == call }
             // WorkBuddy can stamp a response a few milliseconds before it
             // persists the matching call. The call ID and parent still agree.
             if let estimate = current.pendingProgress.removeValue(forKey: call), time >= estimate.at.addingTimeInterval(-1),

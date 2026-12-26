@@ -798,7 +798,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
             guard var transcript = transcripts[row.id] else { continue }
             if row.status == "pending", let awaiting = turns[row.id]?.awaiting, awaiting.kind == .approval,
                awaiting.call.time <= row.updated.addingTimeInterval(1) {
-                transcript.recordWait(session: row.id, at: awaiting.call.time)
+                transcript.recordWait(awaiting.call, session: row.id)
             } else if now.timeIntervalSince(row.updated) >= 5,
                       let state = ["completed": HistoryState.completed, "terminated": .interrupted, "failed": .failed][row.status] {
                 transcript.recordEnd(state, session: row.id, at: row.updated)
