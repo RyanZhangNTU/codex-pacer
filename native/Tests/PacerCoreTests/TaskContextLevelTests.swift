@@ -176,11 +176,17 @@ final class TaskContextLevelTests: XCTestCase {
             "compactMetadata": ["trigger": "auto", "preTokens": 480_000, "postTokens": 20_000]], 3)
         XCTAssertEqual(reconcile(3), 500_000, "Live auto-compaction clears pastWindow across reconcile merges")
 
+        let beforeChanges = app
         hook("metadata", 4, extra: ["compactWindow": ["env": 300_000]])
         XCTAssertEqual(reconcile(4), 300_000, "A changed compactWindow clears stale learnedWindow across reconcile merges")
 
         hook("metadata", 5, extra: ["compactWindow": [:]])
         XCTAssertEqual(reconcile(5), 400_000, "Returning to the default compactWindow must not revive pre-change learnedWindow")
+
+        // The hook spool can deliver both changes in one application refresh.
+        app = beforeChanges
+        XCTAssertEqual(reconcile(5), 400_000, "A round trip between refreshes must discard the old 500K estimate")
+        XCTAssertEqual(reconcile(6), 400_000)
     }
 
     func testTaskContextStateMergePreservesWindowInvariantsInBothDirections() throws {
@@ -224,6 +230,18 @@ final class TaskContextLevelTests: XCTestCase {
         XCTAssertEqual(changeForward.claudeCapacity(model: opus), 300_000)
         XCTAssertEqual(changeBackward.claudeCapacity(model: opus), 300_000)
         XCTAssertEqual(changeForward, changeBackward)
+
+        var restored = afterChange
+        restored.setCompactWindow(ClaudeCompactWindow(), at: at(15))
+        restored.setCompactWindow(ClaudeCompactWindow(), at: at(16))
+        var oldFirst = beforeChange, newFirst = restored
+        oldFirst.merge(restored)
+        newFirst.merge(beforeChange)
+        XCTAssertEqual(oldFirst.claudeCapacity(model: opus), 400_000, "Clear both the learned capacity and the exceeded flag")
+        XCTAssertEqual(newFirst, oldFirst)
+        newFirst.measureClaude(used: 20_000, model: opus, afterCompaction: true, preTokens: 270_000, autoCompact: true, at: at(17))
+        newFirst.merge(restored)
+        XCTAssertEqual(newFirst.claudeCapacity(model: opus), 300_000, "A later measurement can teach the window again")
 
         // 2b. Even when pastWindow was never set, changing compactWindow must not revive a stale learnedWindow.
         var learnedOnly = TaskContextState()

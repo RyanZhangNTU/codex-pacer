@@ -131,6 +131,8 @@ struct TaskContextState: Equatable, Sendable {
     /// Where a live auto-compaction showed Claude compacts, when that differs from the settings.
     private var learnedWindow: Int?
     private var learnedModel: String?
+    /// With no learned window, this timestamps an explicit reset. A setting
+    /// can change and change back between two application refreshes.
     private var learnedAt: Date?
     /// The conversation grew past the expected window without compacting there.
     private var pastWindow = false
@@ -143,7 +145,11 @@ struct TaskContextState: Equatable, Sendable {
 
     mutating func setCompactWindow(_ window: ClaudeCompactWindow, at date: Date) {
         guard date >= (windowAt ?? .distantPast) else { return }
-        if window != compactWindow { learnedWindow = nil; learnedModel = nil; learnedAt = nil; pastWindow = false }
+        if window != compactWindow {
+            // An initial hook may join a transcript for the same setting later.
+            if windowAt != nil || claudeReading { learnedAt = date }
+            learnedWindow = nil; learnedModel = nil; pastWindow = false
+        }
         compactWindow = window; windowAt = date
     }
 
@@ -246,31 +252,22 @@ struct TaskContextState: Equatable, Sendable {
         if let at = other.settingAt, at > (settingAt ?? .distantPast) {
             extendedSetting = other.extendedSetting; settingAt = at
         }
-        let selfWindowAt = windowAt ?? .distantPast
-        let otherWindowAt = other.windowAt ?? .distantPast
-        if otherWindowAt > selfWindowAt {
-            let changed = other.compactWindow != compactWindow
-            compactWindow = other.compactWindow; windowAt = other.windowAt
-            if changed {
-                learnedWindow = other.learnedWindow; learnedModel = other.learnedModel; learnedAt = other.learnedAt
-                pastWindow = other.pastWindow
-            } else {
-                mergeWindowObservations(from: other, tookOtherSample: tookOtherSample,
-                                        hadClaudeReading: hadClaudeReading, sameSampleTime: otherSampleAt == selfSampleAt)
-            }
-        } else if other.compactWindow == compactWindow {
-            mergeWindowObservations(from: other, tookOtherSample: tookOtherSample,
-                                    hadClaudeReading: hadClaudeReading, sameSampleTime: otherSampleAt == selfSampleAt)
-        }
-    }
+        let sameWindow = compactWindow == other.compactWindow
+        let newerWindow = (other.windowAt ?? .distantPast) > (windowAt ?? .distantPast)
+        guard sameWindow || newerWindow else { return }
+        if newerWindow { compactWindow = other.compactWindow; windowAt = other.windowAt }
 
-    private mutating func mergeWindowObservations(from other: Self, tookOtherSample: Bool,
-                                                  hadClaudeReading: Bool, sameSampleTime: Bool) {
-        if let at = other.learnedAt, at > (learnedAt ?? .distantPast) {
-            learnedWindow = other.learnedWindow; learnedModel = other.learnedModel; learnedAt = at
-        }
-        if other.claudeReading, tookOtherSample || (sameSampleTime && !hadClaudeReading) {
+        // A reset counts even without a new token measurement. Repeated hooks
+        // with an unchanged descriptor do not advance this clock.
+        let ownEvidence = max(selfSampleAt, learnedAt ?? .distantPast)
+        let otherEvidence = max(otherSampleAt, other.learnedAt ?? .distantPast)
+        let newerEstimate = (other.learnedAt ?? .distantPast) > (learnedAt ?? .distantPast)
+        if !sameWindow || otherEvidence > ownEvidence ||
+            (otherEvidence == ownEvidence && (newerEstimate || (other.claudeReading && !hadClaudeReading))) {
             pastWindow = other.pastWindow
+        }
+        if !sameWindow || newerEstimate {
+            learnedWindow = other.learnedWindow; learnedModel = other.learnedModel; learnedAt = other.learnedAt
         }
     }
 }
