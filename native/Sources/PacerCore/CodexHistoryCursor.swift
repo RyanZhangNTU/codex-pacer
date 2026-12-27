@@ -47,6 +47,8 @@ struct CodexHistoryCursor {
     private var lastBoundary: Int?
     private var waiting = false
     private var permissionAt: Int?
+    private var appAccessStart: Date?
+    var waitingForApp: Bool { appAccessStart != nil }
     private var background = false
     private var seenOutput = false
     /// Whether the current turn has called a tool.
@@ -121,6 +123,24 @@ struct CodexHistoryCursor {
             }
         }
     }
+
+    /// A Computer Use wait begins on a timer. Only the end of the open call
+    /// or its turn clears it, even if another tool writes to the same rollout.
+    mutating func appAccess(_ request: PendingAttentionRequest?, activity: SessionActivity, since: Int,
+                            now: Date, into batch: inout HistoryBatch) {
+        guard activity.phase == .running else { appAccessStart = nil; return }
+        if let request {
+            let start = max(request.detectedAt, Date(timeIntervalSince1970: Double(since) / 1000))
+            appAccessStart = start
+            batch.add(activity, at: start, .state(.waitingForUser))
+        } else if let start = appAccessStart {
+            appAccessStart = nil
+            // Use the rollout time for a reply, the read time for a hook-only close.
+            let end = activity.lastObserved.flatMap { $0 >= start ? $0 : nil }
+            batch.state(activity, at: end ?? now)
+        }
+    }
+
     mutating func consume(_ value: [String: Any], activity a: SessionActivity, since: Int, into batch: inout HistoryBatch,
                           importKey: HistoryKey? = nil, parsedDate: Date? = nil) {
         guard a.ownsHistorySegment, let current = a.turnID, let p = value["payload"] as? [String: Any],
@@ -140,6 +160,7 @@ struct CodexHistoryCursor {
         let kind = p["type"] as? String, ms = date.historyMS
         if current != turn {
             turn = current; first = nil; pending = nil; firstOutput = nil; recent.removeAll()
+            appAccessStart = nil
             waiting = false; permissionAt = nil; background = false; seenOutput = false; called = false; trigger = .unknown; lastBoundary = nil
             partial = !covered; opened = false
         }

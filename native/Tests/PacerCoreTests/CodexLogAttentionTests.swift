@@ -131,6 +131,28 @@ final class CodexLogAttentionTests: XCTestCase {
         XCTAssertTrue(removed.requests.isEmpty)
     }
 
+    func testComputerUseRecognizesOnlyDirectReplCallsAndKeepsNoCode() throws {
+        var activity = SessionActivity(id: thread), state = CodexLogAttention()
+        func feed(_ value: [String: Any]) {
+            activity.consume(value); state.consume(value, activity: activity, now: epoch.addingTimeInterval(100))
+        }
+        feed(start())
+        let arguments = #"{"code":"PRIVATE","timeout_ms":1000}"#
+        feed(record(["type": "custom_tool_call", "name": "exec", "call_id": "outer",
+                     "input": "mcp__cua_repl__js"], second: 1))
+        feed(record(["type": "function_call", "name": "mcp__node_repl__js", "namespace": "mcp__other",
+                     "call_id": "other", "arguments": arguments], second: 2))
+        XCTAssertNil(state.nextAppAccess(for: activity))
+        feed(record(["type": "function_call", "name": "mcp__cua_repl__js", "call_id": "synthetic-call",
+                     "arguments": arguments], second: 3))
+        let request = try XCTUnwrap(state.nextAppAccess(for: activity))
+        XCTAssertEqual(request.detectedAt, epoch.addingTimeInterval(18))
+        XCTAssertFalse(String(reflecting: state).contains("PRIVATE"))
+        XCTAssertFalse(String(reflecting: state).contains("synthetic-call"))
+        feed(start("next", second: 20))
+        XCTAssertNil(state.nextAppAccess(for: activity))
+    }
+
     func testOtherToolTrafficIsSkippedBeforeAnyCallIsHashed() {
         var activity = SessionActivity(id: thread), state = CodexLogAttention()
         func feed(_ value: [String: Any]) {

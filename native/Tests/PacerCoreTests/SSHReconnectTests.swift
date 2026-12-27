@@ -195,6 +195,42 @@ extension SSHReconnectTests {
     private static let baseline = Date(timeIntervalSince1970: 1_800_000_000)
     private static let tid = "019a0000-0000-7000-8000-000000000011"
     private static let root = String(repeating: "a", count: 64)
+
+    func testLiveWaitAfterActiveThreadReadBeforeFirstIdentifiedItem() throws {
+        for flag in ["waitingOnApproval", "waitingOnUserInput"] {
+            var state = RuntimeEventState(sourceID: "ssh", sourceName: nil)
+            state.consume(["kind": "status", "connected": true])
+            func send(_ method: String, _ second: Double, _ fields: Frame = [:]) {
+                let event: Frame = ["method": method, "threadId": Self.tid, "at": Self.baseline.timeIntervalSince1970 + second]
+                state.consume(["kind": "runtime", "event": event.merging(fields) { _, v in v }])
+            }
+            let wait: Frame = ["status": "active", "flags": [flag]]
+            send("thread/status/changed", 0, wait)
+            XCTAssertTrue(state.activities.isEmpty, "A flag alone cannot establish live activity")
+            send("thread/observed", 1, ["status": "active", "flags": [String]()])
+            var policy = AttentionPolicy()
+            _ = policy.activityNotices(state.activities, at: Self.baseline.addingTimeInterval(1))
+            send("thread/status/changed", 2, wait)
+            let waiting = try XCTUnwrap(state.activities.first)
+            XCTAssertNil(waiting.turnID)
+            XCTAssertEqual(waiting.phase, .waitingForInput)
+            XCTAssertEqual(waiting.waitingForApproval, flag == "waitingOnApproval")
+            XCTAssertEqual(policy.activityNotices([waiting], at: Self.baseline.addingTimeInterval(2)).count, 1)
+            send("item/started", 3, ["turnId": "turn", "itemId": "call", "itemType": "mcpToolCall"])
+            let identified = try XCTUnwrap(state.activities.first)
+            XCTAssertEqual(identified.turnID, "turn")
+            XCTAssertEqual(identified.phase, .waitingForInput)
+            XCTAssertEqual(identified.waitingForApproval, waiting.waitingForApproval)
+            XCTAssertTrue(policy.activityNotices([identified], at: Self.baseline.addingTimeInterval(3)).isEmpty)
+            send("thread/status/changed", 4, ["status": "active", "flags": [String]()])
+            XCTAssertEqual(state.activities.first?.phase, .running)
+            XCTAssertEqual(state.activities.first?.waitingForApproval, false)
+            send("thread/status/changed", 5, wait)
+            state.consume(["kind": "status", "connected": false])
+            XCTAssertTrue(state.activities.isEmpty)
+        }
+    }
+
     private func capability(_ runner: Bool = false, root: String = root, version: Int = 1, skew: Int = 0) -> Frame {
         ["kind": runner ? "delegationHistory" : "history", "root": root, "version": version, "at": Self.baseline.historyMS + skew]
     }
