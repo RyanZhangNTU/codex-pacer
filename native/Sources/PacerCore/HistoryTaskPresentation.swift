@@ -173,7 +173,9 @@ package struct HistoryLiveTask: Codable, Sendable {
     package enum State: String, Codable, Sendable { case working, background }
     package static let window = 15 * 60_000
     package let state: State
-    /// The user's latest message, or the start of the latest turn.
+    /// The user's latest message, or the start of the latest turn. A message
+    /// sent while the task waited for background work goes on with its request,
+    /// as on the panel.
     package let turnStart: Int
     /// The newest record of any kind, to tell how long the task has been quiet.
     package let lastEvent: Int
@@ -448,9 +450,11 @@ extension HistoryAnalytics {
         let focusItems = focus.flatMap { groups[$0] } ?? mainItems
 
         var lanes = shown.lanes, messages: [HistoryMessage] = []
+        // The log and the live reader time the same prompt some milliseconds apart.
         let users = mainItems.filter {
-            !$0.child && !$0.segment.continuation && current.contains($0.segment.start) &&
-                $0.segment.marks.first?.state == .running && $0.segment.marks.first?.at == $0.segment.start
+            guard !$0.child, !$0.segment.continuation, current.contains($0.segment.start),
+                  let first = $0.segment.marks.first, first.state == .running else { return false }
+            return abs(first.at - $0.segment.start) < 1_000
         }
         if focus == nil {
             for (i, user) in users.enumerated() {
