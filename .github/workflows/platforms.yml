@@ -49,6 +49,7 @@ jobs:
       - name: Platform contract and shared localization
         run: |
           python3 scripts/windows/test_contract.py
+          python3 scripts/windows/test_async_calls.py
           python3 scripts/windows/check-contract.py
           python3 scripts/windows/build-localization.py --check
       - name: DeepSeek web identity contract
@@ -182,6 +183,17 @@ jobs:
           }
       - name: Build Windows desktop
         run: ./scripts/windows/build-desktop.ps1 -Configuration Release -SkipEngine -SaveEngineProducts output/windows/engine-products-x64 *>&1 | Tee-Object "$env:RUNNER_TEMP/pacer-desktop-build.log"
+      - name: Check x64 release Swift async calls
+        run: |
+          $taskEngine = 'windows/Desktop/bin/Release/net10.0-windows/Engine'
+          $taskFailed = @()
+          foreach ($taskFile in 'PacerEngine.exe', 'PacerWindowsBridge.dll', 'PacerInstallerHooks.exe') {
+            $taskBinary = Join-Path $taskEngine $taskFile
+            if ($taskFile -ne 'PacerEngine.exe' -and !(Test-Path -LiteralPath $taskBinary)) { continue }
+            python -S scripts/windows/check-async-calls.py $taskBinary
+            if ($LASTEXITCODE -ne 0) { $taskFailed += $taskFile }
+          }
+          if ($taskFailed) { throw "Swift async call check failed for $($taskFailed -join ', ')." }
       - name: Upload the built desktop
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
