@@ -48,6 +48,24 @@ private final class CheckpointGate: HistoryStorage, @unchecked Sendable {
     }
 }
 
+private final class MissingTranscripts: HistoryOriginalFiles, @unchecked Sendable {
+    private let lock = NSLock()
+    private let cancelFirst: Bool
+    private var searches = 0
+    var count: Int { lock.withLock { searches } }
+
+    init(cancelFirst: Bool = false) { self.cancelFirst = cancelFirst }
+    func entries(in directory: URL) -> [URL] {
+        let first = lock.withLock { searches += 1; return searches == 1 }
+        if first && cancelFirst { withUnsafeCurrentTask { $0?.cancel() } }
+        return []
+    }
+    func metadata(_ url: URL, followingSymbolicLinks: Bool) -> PlatformFileMetadata? { nil }
+    func read(_ url: URL, offset: UInt64, maximumBytes: Int) throws -> Data { throw CocoaError(.fileReadNoSuchFile) }
+    func original(_ file: URL, under home: URL, identity: String, offset: UInt64, limit: Int) throws -> Data { throw CocoaError(.fileReadNoSuchFile) }
+    func replace(_ url: URL, with data: Data) -> Bool { false }
+}
+
 private extension EngineRuntime {
     func showHistoryIsland(_ island: EngineHistoryIsland) { historyQueries.island = island }
     var observingHistory: Bool { historyQueries.observer != nil }
@@ -420,6 +438,57 @@ final class EngineHistoryQueryTests: XCTestCase {
         let bytes = try reply.encoded(now: later, matching: tag)
         let value = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? Object)
         XCTAssertTrue(value["unchanged"] as? Bool == true)
+    }
+
+    func testOverviewCancelledLookupAndCachedAnswer() async throws {
+        let runtime = try await engine()
+        try transcript()
+        let ids = try await seed(runtime, agents: true)
+        let id = try XCTUnwrap(ids[thread]), agent = try XCTUnwrap(ids[child])
+        let current = await runtime.history
+        let history = try XCTUnwrap(current), shown = island(hidden: false, omitting: child)
+        var state = EngineHistoryOverview()
+        try await state.read(history, island: shown, hidden: true, now: now)
+        let files = MissingTranscripts(cancelFirst: true)
+        let lookup = HistoryDetailLookup(recorder: history.recorder, homes: [.claude: claude], files: files)
+        let cancelled = Task { [state, now] in
+            var result = state
+            do { try await result.nameTasks(lookup, alreadyNamed: [], now: now); XCTFail("The lookup must cancel") }
+            catch is CancellationError { }
+            return result
+        }
+        state = try await cancelled.value
+        XCTAssertEqual(files.count, 1)
+        XCTAssertNil(state.details[id])
+        try await state.read(history, island: shown, hidden: false, now: now)
+        XCTAssertTrue(state.details[id]?.commands.values.contains("echo PrivateCommand") == true)
+        XCTAssertEqual(state.details[id]?.agents[agent]?.title, "PrivateAgent")
+        try await state.nameTasks(lookup, alreadyNamed: [], now: now.addingTimeInterval(10))
+        XCTAssertEqual(files.count, 1)
+
+        let day = HistoryStore.day(now.historyMS)
+        history.recorder.queue.sync {
+            history.recorder.store.edit(day) { records in
+                for key in records.segments.keys { records.segments[key]?.tools.removeAll() }
+            }
+        }
+        try await state.read(history, island: shown, hidden: false, now: now.addingTimeInterval(11))
+        XCTAssertTrue(state.details[id]?.commands.isEmpty == true)
+        XCTAssertEqual(state.details[id]?.agents[agent]?.title, "PrivateAgent")
+    }
+
+    func testOverviewRetriesMissingCommandsEveryTenSecondsAtMostThreeTimes() async throws {
+        let runtime = try await engine()
+        try await seed(runtime)
+        let current = await runtime.history
+        let history = try XCTUnwrap(current), files = MissingTranscripts()
+        let lookup = HistoryDetailLookup(recorder: history.recorder, homes: [.claude: claude], files: files)
+        var state = EngineHistoryOverview()
+        try await state.read(history, island: island(hidden: false), hidden: true, now: now)
+        for (seconds, attempts) in [(0.0, 1), (9.999, 1), (10.0, 2), (19.999, 2), (20.0, 3), (30.0, 3)] {
+            try await state.nameTasks(lookup, alreadyNamed: [], now: now.addingTimeInterval(seconds))
+            XCTAssertEqual(files.count, attempts)
+        }
     }
 
     private func attach(_ source: String, to remote: RemoteHistoryFactory) async throws -> (host: String, transport: HistoryTransport) {

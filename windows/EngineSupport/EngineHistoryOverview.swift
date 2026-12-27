@@ -142,30 +142,51 @@ struct EngineHistoryOverview: Sendable {
         asked[id] = ((asked[id]?.count ?? 0) + 1, now)
     }
 
-    private mutating func nameTasks(_ lookup: HistoryDetailLookup, alreadyNamed: Set<String>, now: Date) async throws {
-        for (id, page) in live.pages {
-            try Task.checkCancellation()
-            guard let records = live.originals[id], !records.isEmpty else { continue }
-            var detail = details[id] ?? .init()
-            let open = page.live?.open ?? []
-            let recent = Set(open.map(\.id) + (page.live?.lanes ?? []).map(\.id))
-            detail.commands = detail.commands.filter { recent.contains($0.key) }
-            let last = page.live?.lastCommand.map { [$0.id] } ?? []
-            let calls = Set(open.filter(\.isCommand).map(\.id) + last).filter {
-                detail.commands[$0] == nil && canAsk($0, now: now)
-            }
-            let agents = Set(page.agents.filter {
-                !$0.main && $0.result == .running && detail.agents[$0.id] == nil && canAsk($0.id, now: now)
-                    && ids[$0.id].map(alreadyNamed.contains) != true
-            }.map(\.id))
-            if !calls.isEmpty || !agents.isEmpty {
-                let found = await lookup.running(id, segments: records, calls: calls, agents: agents, hideProjectNames: false)
-                try Task.checkCancellation()
-                for item in calls.union(agents) { note(item, now: now) }
-                detail.commands.merge(found.commands.filter { recent.contains($0.key) }) { _, new in new }
-                detail.agents.merge(found.agents) { _, new in new }
-            }
+    private struct NameRequest {
+        let records: [HistorySegment]
+        let detail: HistoryLiveDetail
+        let recent, calls, agents: Set<String>
+    }
+
+    @inline(never)
+    private mutating func prepareNames(_ id: String, alreadyNamed: Set<String>, now: Date) -> NameRequest? {
+        guard let records = live.originals[id], !records.isEmpty, let page = live.pages[id] else { return nil }
+        var detail = details[id] ?? .init()
+        let open = page.live?.open ?? []
+        let recent = Set(open.map(\.id) + (page.live?.lanes ?? []).map(\.id))
+        detail.commands = detail.commands.filter { recent.contains($0.key) }
+        let last = page.live?.lastCommand.map { [$0.id] } ?? []
+        let calls = Set(open.filter(\.isCommand).map(\.id) + last).filter {
+            detail.commands[$0] == nil && canAsk($0, now: now)
+        }
+        let agents = Set(page.agents.filter {
+            !$0.main && $0.result == .running && detail.agents[$0.id] == nil && canAsk($0.id, now: now)
+                && ids[$0.id].map(alreadyNamed.contains) != true
+        }.map(\.id))
+        guard !calls.isEmpty || !agents.isEmpty else {
             details[id] = detail
+            return nil
+        }
+        return NameRequest(records: records, detail: detail, recent: recent, calls: calls, agents: agents)
+    }
+
+    @inline(never)
+    private mutating func storeNames(_ found: HistoryLiveDetail, for id: String, request: NameRequest, now: Date) {
+        for item in request.calls.union(request.agents) { note(item, now: now) }
+        var detail = request.detail
+        detail.commands.merge(found.commands.filter { request.recent.contains($0.key) }) { _, new in new }
+        detail.agents.merge(found.agents) { _, new in new }
+        details[id] = detail
+    }
+
+    // Swift 6.4.2 misplaces stack arguments of async calls on Windows x64 when the caller needs a frame pointer.
+    mutating func nameTasks(_ lookup: HistoryDetailLookup, alreadyNamed: Set<String>, now: Date) async throws {
+        for id in live.pages.keys {
+            try Task.checkCancellation()
+            guard let request = prepareNames(id, alreadyNamed: alreadyNamed, now: now) else { continue }
+            let found = await lookup.running(id, segments: request.records, calls: request.calls, agents: request.agents, hideProjectNames: false)
+            try Task.checkCancellation()
+            storeNames(found, for: id, request: request, now: now)
         }
     }
 }
