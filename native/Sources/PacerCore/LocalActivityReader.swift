@@ -413,8 +413,8 @@ public actor LocalActivityReader {
         for (file, cursor) in cursors {
             let activity = closedBySessionEnd(projected(cursor))
             var appAccess: PendingAttentionRequest?
-            if let request = cursor.attention.nextAppAccess(for: activity),
-               hooks.threads[request.threadID]?.openTurn == activity.turnID {
+            if let thread = activity.threadID, hooks.threads[thread]?.openTurn == activity.turnID,
+               let request = cursors[file]?.attention.nextAppAccess(for: activity, now: now) {
                 if request.detectedAt > now { nextRunningExpiry = min(nextRunningExpiry ?? request.detectedAt, request.detectedAt) }
                 else { appAccess = request; requests.append(request) }
             }

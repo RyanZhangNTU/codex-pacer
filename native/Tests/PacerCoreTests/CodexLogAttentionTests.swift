@@ -137,7 +137,7 @@ final class CodexLogAttentionTests: XCTestCase {
             activity.consume(value); state.consume(value, activity: activity, now: epoch.addingTimeInterval(100))
         }
         feed(start())
-        let arguments = #"{"code":"PRIVATE","timeout_ms":1000}"#
+        let arguments = #"{"code":"await cua.getApp\u0028\"PRIVATE\")","timeout_ms":60000}"#
         feed(record(["type": "custom_tool_call", "name": "exec", "call_id": "outer",
                      "input": "mcp__cua_repl__js"], second: 1))
         feed(record(["type": "function_call", "name": "mcp__node_repl__js", "namespace": "mcp__other",
@@ -147,10 +147,63 @@ final class CodexLogAttentionTests: XCTestCase {
                      "arguments": arguments], second: 3))
         let request = try XCTUnwrap(state.nextAppAccess(for: activity))
         XCTAssertEqual(request.detectedAt, epoch.addingTimeInterval(18))
+        feed(record(["guardian": ["parent_turn_id": "turn-a"]], outer: "event_msg", second: 2))
+        XCTAssertEqual(state.nextAppAccess(for: activity), request, "A review timestamped before the call cannot apply")
         XCTAssertFalse(String(reflecting: state).contains("PRIVATE"))
         XCTAssertFalse(String(reflecting: state).contains("synthetic-call"))
         feed(start("next", second: 20))
         XCTAssertNil(state.nextAppAccess(for: activity))
+    }
+
+    func testAnAppOpenedInThisConversationIsNotAskedForAgain() {
+        var activity = SessionActivity(id: thread), state = CodexLogAttention(), second = 0.0
+        func feed(_ value: [String: Any]) {
+            activity.consume(value); state.consume(value, activity: activity, now: epoch.addingTimeInterval(1000))
+        }
+        /// The wait of one call, counted from its start, and then its end.
+        func wait(_ code: String, status: String = "completed", isError: Bool = false) throws -> TimeInterval {
+            second += 10
+            let arguments = String(decoding: try JSONSerialization.data(withJSONObject: ["code": code, "timeout_ms": 60000] as [String: Any]), as: UTF8.self)
+            feed(record(["type": "function_call", "name": "mcp__cua_repl__js", "call_id": "call-\(second)", "arguments": arguments], second: second))
+            let due = try XCTUnwrap(state.nextAppAccess(for: activity)?.detectedAt).timeIntervalSince(epoch) - second
+            feed(record(["type": "item_completed", "thread_id": thread, "turn_id": activity.turnID ?? "",
+                         "item": ["type": "McpToolCall", "id": "call-\(second)", "status": status, "result": ["isError": isError]] as [String: Any]],
+                        outer: "event_msg", second: second + 1))
+            feed(record(["type": "function_call_output", "call_id": "call-\(second)", "output": "PRIVATE"], second: second + 1))
+            XCTAssertNil(state.nextAppAccess(for: activity))
+            return due
+        }
+        feed(start())
+        XCTAssertEqual(try wait(#"await cua.getApp("Private Notes")"#, status: "failed"), 15)
+        XCTAssertEqual(try wait(#"await cua.getApp("Private Notes")"#, isError: true), 15, "A refused app is asked for again")
+        XCTAssertEqual(try wait(#"const a = await cua.getApp("Private Notes")"#), 15)
+        XCTAssertEqual(try wait(#"await sky.get_app_state({ disableDiff: true, app: 'private notes' }); await a.click(3)"#), 65)
+        XCTAssertEqual(try wait(#"await cua.getApp("Private Notes"); await cua.getApp("Other")"#), 15)
+        XCTAssertEqual(try wait("await cua.getApp(`Other`)"), 65)
+        XCTAssertEqual(try wait("await cua.getApp({ windowId: 42 })"), 15)
+        XCTAssertEqual(try wait("await cua.getApp({windowId:42})"), 65)
+        for unknown in [#"await cua.getApp(name)"#, #"await cua.getApp("Other"); await cua.getApp(name)"#, "await cua.getApp(`${name}`)"] {
+            XCTAssertEqual(try wait(unknown), 15); XCTAssertEqual(try wait(unknown), 15)
+        }
+        second += 10; feed(start("next", second: second))
+        XCTAssertEqual(try wait(#"await cua.getApp("Private Notes")"#), 65, "The permission outlives the turn")
+        XCTAssertFalse(String(reflecting: state).lowercased().contains("private notes"))
+    }
+
+    func testOtherReplCallsKeepTheirExecutionTimeoutAfterReview() {
+        let oversized = #"{"code":"getApp()"}"# + String(repeating: " ", count: 128 * 1024)
+        for (arguments, delay) in [(#"{"code":"await cua.getTab()","timeout_ms":1000}"#, 15.0),
+                                   (#"{"code":"await cua.getState()","title":"getApp()"}"#, 35),
+                                   (#"{"code":"await forgetApp()","timeout_ms":60000}"#, 65),
+                                   (oversized, 35)] {
+            var activity = SessionActivity(id: thread), state = CodexLogAttention()
+            for row in [start(), record(["type": "function_call", "name": "mcp__node_repl__js",
+                                         "call_id": "call", "arguments": arguments], second: 1),
+                        record(["guardian": ["parent_turn_id": "turn-a"]], outer: "event_msg", second: 3)] {
+                activity.consume(row); state.consume(row, activity: activity, now: epoch.addingTimeInterval(4))
+            }
+            XCTAssertEqual(state.nextAppAccess(for: activity)?.detectedAt, epoch.addingTimeInterval(1 + delay))
+        }
     }
 
     func testOtherToolTrafficIsSkippedBeforeAnyCallIsHashed() {

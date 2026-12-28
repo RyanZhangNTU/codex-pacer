@@ -433,52 +433,57 @@ final class CodexHookReaderTests: XCTestCase {
     }
 
     private func computerUse(_ call: String, at date: Date, namespace: String = "mcp__cua_repl",
-                             arguments: String = #"{"code":"fixture"}"#) throws -> Data {
+                             arguments: String = #"{"code":"await cua.getApp(\"Fixture\")"}"#) throws -> Data {
         try record("response_item", ["type": "function_call", "name": "js", "namespace": namespace,
                                      "call_id": call, "arguments": arguments], at: date)
+    }
+
+    private func review(at date: Date, turn: String = "t1") throws -> Data {
+        try record("event_msg", ["type": "raw_response_completed", "guardian": ["parent_turn_id": turn]], at: date)
     }
 
     func testComputerUseWakesOnceAndWaitsForItsOwnOutputWithEitherReviewer() async throws {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         func at(_ seconds: Double) -> Date { start.addingTimeInterval(seconds) }
-        for reviewer in ["auto_review", "user"] {
+        for (reviewer, dueAt) in [("auto_review", at(10)), ("user", at(7)), ("guardian_subagent", at(17))] {
             let home = temporaryHome("pacer-app-access-"), file = try rollout(home, thread, start: start)
             let reader = LocalActivityReader()
             let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { start })
             let source = recorder.bind(.codex, home: home)
             try CodexHookFixture.announce([file], home: home, turn: "t1", at: start)
             try append(file, record("turn_context", ["turn_id": "t1", "approvals_reviewer": reviewer], at: at(1))
-                + computerUse("app-call", at: at(2))
-                + record("event_msg", ["type": "raw_response_completed", "guardian": ["parent_turn_id": "t1"]], at: at(5)))
-            let before = await reader.read(home: home, now: at(6), history: source)
+                + computerUse("app-call", at: at(2)))
+            if reviewer == "auto_review" { try append(file, review(at: at(5))) }
+            let before = await reader.read(home: home, now: dueAt.addingTimeInterval(-1), history: source)
             XCTAssertTrue(before.requests.isEmpty)
             let deadline = await reader.nextRunningExpiry
-            XCTAssertEqual(deadline, at(37))
-            let due = await reader.read(home: home, now: at(37), metricsOnly: true, history: source)
+            XCTAssertEqual(deadline, dueAt)
+            let due = await reader.read(home: home, now: dueAt, metricsOnly: true, history: source)
             let request = try XCTUnwrap(due.requests.first)
             XCTAssertEqual(due.requests.count, 1)
             XCTAssertEqual(request.kind, .approval)
             XCTAssertEqual(request.threadID, thread)
-            XCTAssertEqual(request.detectedAt, at(37))
+            XCTAssertEqual(request.detectedAt, dueAt)
             XCTAssertFalse(request.isBackfill)
             XCTAssertFalse(request.id.contains("app-call"))
             let next = await reader.nextRunningExpiry
-            XCTAssertGreaterThan(try XCTUnwrap(next), at(37))
+            XCTAssertGreaterThan(try XCTUnwrap(next), at(60))
             var state = ActivityApplicationState(), sound = TaskAlertSoundPolicy()
             state.replaceHarness(.codex, with: .init(activities: due.activities, requests: due.requests))
-            let update = state.reconcile(at: at(37), retention: 60, visibility: .init())
-            let tasks = state.presentation(at: at(37))
+            let update = state.reconcile(at: dueAt, retention: 60, visibility: .init())
+            let tasks = state.presentation(at: dueAt)
             XCTAssertEqual(tasks.header(symbol: { $0.rawValue }).attention, .approval)
             XCTAssertEqual(tasks.rows.first?.attention, .approval)
             XCTAssertEqual(update.notices.map(\.kind), [.waitingForInput])
             let arrivals = state.alertItems(for: update.notices, tasks: tasks)
             XCTAssertEqual(IslandAlertPresentation(arrivals: arrivals)?.latest.kind, .waiting)
-            XCTAssertNotNil(sound.consume(arrivals, enabled: true, uptime: 37))
-            try append(file, record("response_item", ["type": "function_call_output", "call_id": "other"], at: at(38)))
-            let still = await reader.read(home: home, now: at(39), metricsOnly: true, history: source)
+            XCTAssertNotNil(sound.consume(arrivals, enabled: true, uptime: dueAt.timeIntervalSince(start)))
+            if reviewer == "guardian_subagent" { try append(file, review(at: at(18))) }
+            try append(file, record("response_item", ["type": "function_call_output", "call_id": "other"], at: at(19)))
+            let still = await reader.read(home: home, now: at(20), metricsOnly: true, history: source)
             XCTAssertEqual(still.requests, [request])
             state.replaceHarness(.codex, with: .init(activities: still.activities, requests: still.requests))
-            XCTAssertTrue(state.reconcile(at: at(39), retention: 60, visibility: .init()).notices.isEmpty)
+            XCTAssertTrue(state.reconcile(at: at(20), retention: 60, visibility: .init()).notices.isEmpty)
             try append(file, record("response_item", ["type": "function_call_output", "call_id": "app-call"], at: at(50)))
             let after = await reader.read(home: home, now: at(54), metricsOnly: true, history: source)
             XCTAssertTrue(after.requests.isEmpty)
@@ -486,9 +491,43 @@ final class CodexHookReaderTests: XCTestCase {
             await recorder.flush()
             let days = await recorder.records(in: .init(start: start, duration: 60))
             let segment = try XCTUnwrap(HistoryDay.joinedSegments(days).first)
-            XCTAssertEqual(segment.marks.filter { $0.state == .waitingForUser }, [.init(at: at(37).historyMS, state: .waitingForUser)])
+            XCTAssertEqual(segment.marks.filter { $0.state == .waitingForUser }, [.init(at: dueAt.historyMS, state: .waitingForUser)])
             XCTAssertEqual(segment.marks.last, .init(at: at(50).historyMS, state: .running))
         }
+    }
+
+    func testLaterReviewsMoveOnlyTheOpenCallsStillAwaitingReview() async throws {
+        let home = temporaryHome("pacer-app-review-"), start = Date(timeIntervalSince1970: 1_800_000_000)
+        func at(_ seconds: Double) -> Date { start.addingTimeInterval(seconds) }
+        let file = try rollout(home, thread, start: start), reader = LocalActivityReader()
+        try CodexHookFixture.announce([file], home: home, turn: "t1", at: start)
+        try append(file, record("turn_context", ["turn_id": "t1", "approvals_reviewer": "guardian_subagent"], at: start)
+            + review(at: at(1)) + computerUse("first", at: at(2)) + review(at: at(3), turn: "other"))
+        let initial = await reader.read(home: home, now: at(9))
+        XCTAssertTrue(initial.requests.isEmpty)
+        let provisional = await reader.nextRunningExpiry
+        XCTAssertEqual(provisional, at(17))
+
+        try append(file, review(at: at(13)) + computerUse("second", at: at(14), namespace: "mcp__node_repl",
+            arguments: #"{"code":"await sky.get_app_state({app: \"Fixture\"})","timeout_ms":60000}"#))
+        let reviewed = await reader.read(home: home, now: at(17), metricsOnly: true)
+        XCTAssertTrue(reviewed.requests.isEmpty)
+        let revised = await reader.nextRunningExpiry
+        XCTAssertEqual(revised, at(18))
+        let first = await reader.read(home: home, now: at(18), metricsOnly: true)
+        XCTAssertEqual(first.requests.map(\.detectedAt), [at(18)])
+
+        try append(file, review(at: at(19)))
+        let still = await reader.read(home: home, now: at(19), metricsOnly: true)
+        XCTAssertEqual(still.requests, first.requests)
+        try append(file, record("response_item", ["type": "function_call_output", "call_id": "first"], at: at(20)))
+        let answered = await reader.read(home: home, now: at(20), metricsOnly: true)
+        XCTAssertTrue(answered.requests.isEmpty)
+        let remaining = await reader.nextRunningExpiry
+        XCTAssertEqual(remaining, at(24))
+        let second = await reader.read(home: home, now: at(24), metricsOnly: true)
+        XCTAssertEqual(second.requests.map(\.detectedAt), [at(24)])
+        XCTAssertNotEqual(first.requests.first?.id, second.requests.first?.id)
     }
 
     func testQuickComputerUseAndOrdinarySlowToolsNeverAskForAccess() async throws {
@@ -499,8 +538,9 @@ final class CodexHookReaderTests: XCTestCase {
             + computerUse("quick", at: start)
             + computerUse("ordinary", at: start, namespace: "mcp__other")
             + record("response_item", ["type": "function_call", "namespace": "mcp__cua_repl",
-                                       "name": "js_reset", "call_id": "reset"], at: start))
-        _ = await reader.read(home: home, now: start)
+                                       "name": "js_reset", "call_id": "reset"], at: start)
+            + review(at: start.addingTimeInterval(1)))
+        _ = await reader.read(home: home, now: start.addingTimeInterval(1))
         try CodexHookFixture.announce([file], home: home, event: "PermissionRequest", turn: "t1",
                                       approval: "mcp", at: start.addingTimeInterval(1))
         try append(file, record("response_item", ["type": "function_call_output", "call_id": "quick"],
@@ -551,6 +591,7 @@ final class CodexHookReaderTests: XCTestCase {
         let now = start.addingTimeInterval(1800)
         let result = await LocalActivityReader().read(home: home, now: now)
         XCTAssertEqual(result.requests.map(\.kind), [.approval])
+        XCTAssertEqual(result.requests.first?.detectedAt, start.addingTimeInterval(17))
         XCTAssertTrue(try XCTUnwrap(result.requests.first).isBackfill)
         XCTAssertNil(result.activities.first?.codexApprovalReviewer)
         try CodexHookFixture.announce([file], home: home, turn: "t2", at: now)
