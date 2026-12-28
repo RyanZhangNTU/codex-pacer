@@ -18,10 +18,11 @@ struct CodexLogAttention: Sendable {
     }
     private struct AppCall: Sendable {
         var access: AppAccess
-        /// Hashes of the apps it looks up; empty when one is not written out.
+        /// Hashes of the apps it looks up, `unnamedApp` for one held in a variable.
         var apps: Set<String> = []
     }
     private static let appAccessWait: TimeInterval = 5
+    private static let unnamedApp = ""
     private static let appLookup = try! NSRegularExpression(pattern:
         #"\b(?:getApp|get_app_state)\s*\((?:\s*(?:\{[^{}]*?\b(?:app|windowId)\s*:\s*)?(?:(["'`])([^"'`$\n]{1,160})\1|([0-9]{1,18})))?"#)
     private var turn: String?
@@ -30,6 +31,8 @@ struct CodexLogAttention: Sendable {
     /// Codex grants an app for the conversation or for good, never for one call.
     private var openedApps: Set<String> = []
     private(set) var keyedRecords = 0
+
+    var hasAppCalls: Bool { !appCalls.isEmpty }
 
     mutating func reset() { turn = nil; calls.removeAll(); appCalls.removeAll() }
 
@@ -59,11 +62,11 @@ struct CodexLogAttention: Sendable {
            let fields = try? document.fields(["code", "timeout_ms"]) {
             if let code = fields["code"]?.string(limit: limit) {
                 let lookups = Self.appLookup.matches(in: code, range: NSRange(code.startIndex..., in: code))
-                let names = lookups.compactMap { match in
-                    (Range(match.range(at: 2), in: code) ?? Range(match.range(at: 3), in: code)).map { Self.hash(code[$0].lowercased()) }
-                }
-                if names.count == lookups.count { apps = Set(names) }
-                if !lookups.isEmpty, apps.isEmpty || !apps.isSubset(of: openedApps) {
+                apps = Set(lookups.map { match in
+                    (Range(match.range(at: 2), in: code) ?? Range(match.range(at: 3), in: code)).map { Self.hash(code[$0].lowercased()) } ?? Self.unnamedApp
+                })
+                // An app held in a variable is most likely one opened before.
+                if !apps.isSubset(of: openedApps.isEmpty ? [] : openedApps.union([Self.unnamedApp])) {
                     return AppCall(access: .lookup(started: at), apps: apps)
                 }
             }

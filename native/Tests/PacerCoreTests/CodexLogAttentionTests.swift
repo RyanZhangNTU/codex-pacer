@@ -174,6 +174,7 @@ final class CodexLogAttentionTests: XCTestCase {
             return due
         }
         feed(start())
+        XCTAssertEqual(try wait("await cua.getApp({ windowId: w.id })", status: "failed"), 15, "The first app of a conversation")
         XCTAssertEqual(try wait(#"await cua.getApp("Private Notes")"#, status: "failed"), 15)
         XCTAssertEqual(try wait(#"await cua.getApp("Private Notes")"#, isError: true), 15, "A refused app is asked for again")
         XCTAssertEqual(try wait(#"const a = await cua.getApp("Private Notes")"#), 15)
@@ -182,9 +183,10 @@ final class CodexLogAttentionTests: XCTestCase {
         XCTAssertEqual(try wait("await cua.getApp(`Other`)"), 65)
         XCTAssertEqual(try wait("await cua.getApp({ windowId: 42 })"), 15)
         XCTAssertEqual(try wait("await cua.getApp({windowId:42})"), 65)
-        for unknown in [#"await cua.getApp(name)"#, #"await cua.getApp("Other"); await cua.getApp(name)"#, "await cua.getApp(`${name}`)"] {
-            XCTAssertEqual(try wait(unknown), 15); XCTAssertEqual(try wait(unknown), 15)
+        for unnamed in ["await cua.getApp(name)", "await cua.getApp({ windowId: w.id })", "await cua.getApp(`${name}`)"] {
+            XCTAssertEqual(try wait(unnamed), 65, "An unnamed app is most likely one opened before")
         }
+        XCTAssertEqual(try wait(#"await cua.getApp(name); await cua.getApp("Third")"#), 15)
         second += 10; feed(start("next", second: second))
         XCTAssertEqual(try wait(#"await cua.getApp("Private Notes")"#), 65, "The permission outlives the turn")
         XCTAssertFalse(String(reflecting: state).lowercased().contains("private notes"))
