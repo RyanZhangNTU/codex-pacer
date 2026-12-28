@@ -5,10 +5,11 @@ import Foundation
 /// `LocalActivityReader` follows them; the same rows as Core's test fixture.
 /// Rows carry only identifiers and paths.
 enum CodexHookFixture {
-    static func announce(_ rollouts: [URL], home: URL, event: String = "UserPromptSubmit", turn: String? = nil, at date: Date = Date()) throws {
+    static func announce(_ rollouts: [URL], home: URL, event: String = "UserPromptSubmit", turn: String? = nil,
+                         approval: String? = nil, at date: Date = Date()) throws {
         try append(rollouts.map { url in
             ["v": 1, "hook": 1, "at": date.timeIntervalSince1970, "event": event, "thread": thread(of: url),
-             "turn": turn ?? NSNull(), "transcript": url.path]
+             "turn": turn ?? NSNull(), "transcript": url.path, "approval": approval ?? NSNull()]
         }, home: home)
     }
 

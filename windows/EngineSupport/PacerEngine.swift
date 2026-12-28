@@ -583,6 +583,8 @@ actor EngineRuntime {
         get { ownedWork.task(.init(.presentation)) }
         set { setOwnedTask(newValue, key: .init(.presentation)) }
     }
+    /// The uptime at which the sleeping clock ticks next; nil while it ticks.
+    private var presentationWake: TimeInterval?
     private var refreshTask: Task<Void, Never>? { ownedWork.task(.init(.activity)) }
     private var refreshRequested = false
     private var discoveryRequested = false
@@ -601,6 +603,8 @@ actor EngineRuntime {
     /// When a running local Codex turn's evidence runs out and it needs one more
     /// read although nothing grew (`LocalActivityReader.nextRunningExpiry`).
     private var codexRunningExpiry: Date?
+    /// Only the log tells that an app access request was answered.
+    private var codexShowsAppAccess = false
     // Give a burst of writes time to land before reading lifecycle evidence.
     private static let codexFileEventCoalescing: TimeInterval = 0.1
     private lazy var logWatcher = ActivityLogWatcher { [weak self] discover in
@@ -2702,7 +2706,7 @@ actor EngineRuntime {
         case .codex:
             clearCodexMetricsBatch()
             #if os(Windows)
-            watchedCodexLogURLs = []; codexRunningExpiry = nil
+            watchedCodexLogURLs = []; codexRunningExpiry = nil; codexShowsAppAccess = false
             logWatcher.stop()
             #endif
             desktopBinding = UUID(); stopDurable(); durableAccountScope = nil
@@ -2750,16 +2754,40 @@ actor EngineRuntime {
         presentationClock?.cancel()
         presentationClock = Task { [weak self] in
             while !Task.isCancelled {
-                guard let interval = await self?.presentationInterval() else { return }
-                do { try await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000)) }
+                guard let delay = await self?.beginPresentationPause() else { return }
+                do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
                 catch { return }
                 await self?.tickPresentation()
             }
         }
     }
     private func presentationInterval() -> TimeInterval { expanded ? ActivityRefreshPolicy.expanded.interval : ActivityRefreshPolicy.collapsed.interval }
+    /// How long the clock may sleep. A Codex turn that needs a read at a set time wakes
+    /// it for that, and an app access reminder keeps it at the expanded pace.
+    func presentationDelay() -> TimeInterval {
+        var delay = presentationInterval()
+        #if os(Windows)
+        if codexShowsAppAccess { delay = min(delay, ActivityRefreshPolicy.expanded.interval) }
+        if let wait = codexRunningExpiry?.timeIntervalSince(now()), wait > 0 { delay = min(delay, max(wait, 0.05)) }
+        #endif
+        return delay
+    }
+    private func beginPresentationPause() -> TimeInterval {
+        let delay = presentationDelay()
+        presentationWake = ProcessInfo.processInfo.systemUptime + delay
+        return delay
+    }
+    #if os(Windows)
+    /// A read between two ticks can ask for an earlier one.
+    private func advancePresentationClock() {
+        guard !demo, presentationClock != nil, let wake = presentationWake,
+              wake - ProcessInfo.processInfo.systemUptime > presentationDelay() + 0.1 else { return }
+        restartPresentationClock()
+    }
+    #endif
     private func tickPresentation() async {
         guard active, !Task.isCancelled else { return }
+        presentationWake = nil
         await performLifecycle(lifecycle.tick(lifecycleTick))
         guard projectionReady else { return }
         #if os(Windows)
@@ -3567,6 +3595,8 @@ actor EngineRuntime {
         guard active, generation == revision, !Task.isCancelled else { return }
         #if os(Windows)
         codexRunningExpiry = expiry
+        codexShowsAppAccess = result.requests.contains(where: \.isCodexAppAccess)
+        advancePresentationClock()
         // A hook row can name a new rollout in any read, not only discovery.
         if result.watchURLs != watchedCodexLogURLs {
             watchedCodexLogURLs = result.watchURLs
@@ -4115,7 +4145,7 @@ actor EngineRuntime {
         clearCodexMetricsBatch()
         forceBalanceRequested = false
         #if os(Windows)
-        watchedCodexLogURLs = []; codexRunningExpiry = nil
+        watchedCodexLogURLs = []; codexRunningExpiry = nil; codexShowsAppAccess = false
         logWatcher.stop()
         antigravitySettingsWatch?.stop(); antigravitySettingsWatch = nil
         #endif
