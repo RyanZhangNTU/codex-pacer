@@ -165,7 +165,7 @@ struct CodexLogAttention: Sendable {
         guard let (deadline, key) = deadlines.min(by: <) else { return nil }
         // Once shown, a late review must not clear and replay the same reminder.
         if let now, deadline <= now { appCalls[key]?.access = .deadline(deadline) }
-        return PendingAttentionRequest(id: "codex-app-access:" + key, threadID: thread, sourceHostID: nil,
+        return PendingAttentionRequest(id: PendingAttentionRequest.codexAppAccessPrefix + key, threadID: thread, sourceHostID: nil,
                                        sourceName: nil, kind: .approval, detectedAt: deadline)
     }
 

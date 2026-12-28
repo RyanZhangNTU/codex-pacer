@@ -35,6 +35,9 @@ public struct PendingAttentionRequest: Equatable, Sendable, Identifiable {
     var noticeOccurrence: Date? {
         claudeCloud != nil || id.hasPrefix(LocalActivityReader.approvalPrefix) ? detectedAt : nil
     }
+    static let codexAppAccessPrefix = "codex-app-access:"
+    /// Only the end of the call in the rollout clears it; no hook reports the answer.
+    package var isCodexAppAccess: Bool { id.hasPrefix(Self.codexAppAccessPrefix) }
     /// A source can restore a still-actionable request without making a new sound.
     var isBackfill: Bool
     /// Lets a waiting cloud Project task open before its row has been listed.

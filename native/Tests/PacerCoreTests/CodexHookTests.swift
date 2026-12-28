@@ -462,6 +462,7 @@ final class CodexHookReaderTests: XCTestCase {
             let request = try XCTUnwrap(due.requests.first)
             XCTAssertEqual(due.requests.count, 1)
             XCTAssertEqual(request.kind, .approval)
+            XCTAssertTrue(request.isCodexAppAccess)
             XCTAssertEqual(request.threadID, thread)
             XCTAssertEqual(request.detectedAt, dueAt)
             XCTAssertFalse(request.isBackfill)

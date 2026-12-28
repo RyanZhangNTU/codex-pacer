@@ -2229,6 +2229,7 @@ final class IslandModel: ObservableObject {
     private var rateExpiryWork: DispatchWorkItem?
     private var rateExpiryAt: Date?
     private var codexRunningExpiry: Date?
+    private var codexShowsAppAccess = false
     private var localActivityDirty = false
     private var localActivityNeedsDiscovery = false
     private(set) var watchedLogURLs: [URL] = []
@@ -2268,6 +2269,10 @@ final class IslandModel: ObservableObject {
     var displayMode: IslandDisplayMode { .load(from: defaults) }
     var islandPosition: IslandPosition { .load(from: defaults) }
     var activityRefreshPolicy: ActivityRefreshPolicy { visiblyExpanded ? .expanded : .collapsed }
+    /// An app access reminder goes away only through the log, so read it sooner meanwhile.
+    var codexLogInterval: TimeInterval {
+        (codexShowsAppAccess ? ActivityRefreshPolicy.expanded : activityRefreshPolicy).interval
+    }
     /// Why an open panel cannot be seen. It then refreshes at the collapsed cadence.
     enum VisibilityBlocker: Hashable { case displaySleep, screenLock, inactiveSession, occluded }
     private(set) var visibilityBlockers: Set<VisibilityBlocker> = []
@@ -2290,7 +2295,7 @@ final class IslandModel: ObservableObject {
         durablePanelInView.set(visiblyExpanded)
         if visiblyExpanded { for provider in localQuotaCoordinators.keys { refreshLocalQuota(provider, force: false) } }
         if !demo, !sleeping, !stopped {
-            logWatcher.update(watchedLogURLs, interval: activityRefreshPolicy.interval, flushPending: visiblyExpanded)
+            logWatcher.update(watchedLogURLs, interval: codexLogInterval, flushPending: visiblyExpanded)
             let generation = sourceGeneration
             launchOwnedWork(.init(.presentation, identifier: "activity-policy")) { [weak self] ticket in
                 guard let self else { return }
@@ -3286,7 +3291,7 @@ final class IslandModel: ObservableObject {
             // the watches follow what the reader follows, not the kind of read asked for.
             if !onlyMetrics || Set(result.watchURLs) != Set(self.watchedLogURLs) {
                 self.watchedLogURLs = result.watchURLs
-                self.logWatcher.update(result.watchURLs, interval: self.activityRefreshPolicy.interval)
+                self.logWatcher.update(result.watchURLs, interval: self.codexLogInterval)
             }
             self.codexRunningExpiry = expiry
             self.receiveLocalUpdate(result.activities, requests: result.requests, excludedIDs: result.excludedIDs)
@@ -3296,6 +3301,11 @@ final class IslandModel: ObservableObject {
 
     func receiveLocalUpdate(_ values: [SessionActivity], requests: [PendingAttentionRequest], excludedIDs: Set<String> = []) {
         now = Date(); excludedCodexActivityIDs = excludedIDs
+        let showsAppAccess = requests.contains(where: \.isCodexAppAccess)
+        if showsAppAccess != codexShowsAppAccess {
+            codexShowsAppAccess = showsAppAccess
+            logWatcher.update(watchedLogURLs, interval: codexLogInterval)
+        }
         activityState.replaceHarness(.codex, with: .init(activities: values, requests: requests))
         refilterEmbeddedSessions()
     }
@@ -3765,7 +3775,7 @@ final class IslandModel: ObservableObject {
     }
 
     private func invalidateWork(invalidateSource: Bool = true) {
-        codexRunningExpiry = nil
+        codexRunningExpiry = nil; codexShowsAppAccess = false
         rateExpiryWork?.cancel(); rateExpiryWork = nil; rateExpiryAt = nil
         if invalidateSource { lifecycle.invalidateSources([.codex]) }
         codexQuotaCoordinator?.invalidateSource(); refreshTask?.cancel()
@@ -3883,7 +3893,7 @@ final class IslandModel: ObservableObject {
             case .resetSource(let provider):
                 retireHistory(provider, .off)
                 activityAdapters[provider]?.reset()
-            case .updateActivityPolicy: logWatcher.update(watchedLogURLs, interval: activityRefreshPolicy.interval)
+            case .updateActivityPolicy: logWatcher.update(watchedLogURLs, interval: codexLogInterval)
             case .cloud: syncClaudeCloudMonitor()
             case .balanceBinding: applyDeepSeekBalanceSource()
             case .refilter: refilterEmbeddedSessions()
