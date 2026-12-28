@@ -11,14 +11,14 @@ using System.Windows.Shapes;
 
 namespace CodexPacer.Windows;
 
-/// The main window's sidebar, as on the Mac: search, then Overview and History,
+/// The main window's sidebar, as on the Mac: search, then Overview, Tasks, Stats and Quota,
 /// the services and the preferences, with Help & Updates and Support & Feedback
 /// in the footer. Selection is a neutral fill; color only marks a service.
 internal sealed partial class SettingsWindow
 {
     /// Every page in the Mac's order; search lists matches in this order.
-    internal static readonly string[] Panes = ["overview", "history", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "appearance", "position", "layout", "notifications", "general", "about", "support"];
-    private static readonly string[][] PaneGroups = [["overview", "history"], ["codex", "claude", "deepseek", "modules", "collaboration", "remote"], ["appearance", "position", "layout", "notifications", "general"]];
+    internal static readonly string[] Panes = ["overview", "tasks", "stats", "quota", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "appearance", "position", "layout", "notifications", "general", "about", "support"];
+    private static readonly string[][] PaneGroups = [["overview", "tasks", "stats", "quota"], ["codex", "claude", "deepseek", "modules", "collaboration", "remote"], ["appearance", "position", "layout", "notifications", "general"]];
     private TextBlock? modulesMoreCount;
     private readonly Dictionary<string, TextBlock> moduleOff = new();
     private readonly Dictionary<string, Ellipse> attentionDots = new();
@@ -44,7 +44,7 @@ internal sealed partial class SettingsWindow
     };
     /// Nothing waits for a later step any more; kept so a page can be held back again.
     private static bool PendingPane(string pane) => false;
-    private static bool EnginePane(string pane) => pane is "overview" or "history" or "codex" or "claude" or "deepseek" or "modules" or "notifications" or "remote" or "collaboration";
+    private static bool EnginePane(string pane) => pane is "codex" or "claude" or "deepseek" or "modules" or "notifications" or "remote" or "collaboration";
     private bool PaneAvailable(string pane) => !PendingPane(pane) && ResolvePane(pane) == pane;
     private bool ProviderPane(string pane) => DesktopPreferences.IsLegacyProvider(pane) || HarnessPane(pane);
     private bool HarnessPane(string pane) => Array.Exists(harnessPages, page => page.Provider == pane);
@@ -77,7 +77,9 @@ internal sealed partial class SettingsWindow
         "codex" => "Codex",
         "claude" => "Claude",
         "deepseek" => "DeepSeek",
-        "overview" or "history" or "remote" or "notifications" or "about" or "support" or "modules" or "collaboration" => ui.Text("main.pane." + pane),
+        "tasks" => ui.Text("history.tasks"),
+        "quota" => ui.Text("history.quota"),
+        "overview" or "stats" or "remote" or "notifications" or "about" or "support" or "modules" or "collaboration" => ui.Text("main.pane." + pane),
         "position" => ui.Text("main.pane.position_expand"),
         "layout" => ui.Text("layout.arrangement"),
         "collapsedBar" => ui.Text("settings.pane.collapsed"),
@@ -91,7 +93,9 @@ internal sealed partial class SettingsWindow
     private string PaneSymbol(string pane) => pane switch
     {
         "overview" => "square.grid.2x2",
-        "history" => "chart.xyaxis.line",
+        "tasks" => "checklist",
+        "stats" => "chart.xyaxis.line",
+        "quota" => "gauge.with.dots.needle.50percent",
         "codex" or "claude" or "deepseek" => GuideArt.ProviderSymbol(pane),
         "remote" => "server.rack",
         "modules" => "square.on.square",
@@ -232,7 +236,8 @@ internal sealed partial class SettingsWindow
                 "main.notify.budget", "credits.reminder.low", "credits.reminder.expiry_title", "main.notify.low_credits",
                 "warning.fiveHour", "warning.quotaDelay", "warning.ssh"],
             "general" => ["main.search.general", "settings.open_at_login", "settings.login_item_approval", "language.label",
-                "language.restart_hint", "settings.hide_projects"],
+                "language.restart_hint", "settings.hide_projects", "history.record",
+                ui.Has("windows.history.importTitle") ? "windows.history.importTitle" : "history.importTitle", "history.keep", "history.remove"],
             "layout" => [],
             _ => [HarnessPane(pane) && !ui.Has("main.search." + pane) ? "main.search.local_harness" : "main.search." + pane]
         };
@@ -284,7 +289,7 @@ internal sealed partial class SettingsWindow
     private void ChooseFromSearch(string pane)
     {
         search?.Clear();
-        if (pane == activePane) navigation[pane].Focus();
+        if (pane == activePane) { BackFromTask(); navigation[pane].Focus(); }
         else _ = NavigateAsync(pane);
     }
 
@@ -318,6 +323,7 @@ internal sealed partial class SettingsWindow
         string? tip = PendingPane(pane) ? "windows.main.pane_later" : EnginePane(pane) && engine == null ? "windows.settings.pane_pending" : null;
         if (tip != null) { button.ToolTip = ui.Text(tip); ToolTipService.SetShowOnDisabled(button, true); }
         button.Checked += async (_, _) => { if (!synchronizing && button.IsChecked == true) await NavigateAsync(pane); };
+        button.Click += (_, _) => { if (activePane == pane) BackFromTask(); };
         navigation[pane] = button; return button;
     }
 
@@ -346,6 +352,19 @@ internal sealed partial class SettingsWindow
         {
             // Service tiles keep their tinted gradient, so color in the sidebar only says which service a row is.
             icon = ProviderIcon.Tile(pane, 22, PaneSymbol(pane));
+        }
+        else if (pane is "tasks" or "quota")
+        {
+            var glyph = new Path
+            {
+                Width = 15, Height = 15, Stretch = Stretch.Uniform, StrokeThickness = 1.15,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
+                Data = Geometry.Parse(PaneSymbol(pane) == "checklist"
+                    ? "M2,5 L4,7 7,3 M10,5 H22 M2,12 L4,14 7,10 M10,12 H22 M2,19 L4,21 7,17 M10,19 H22"
+                    : "M4,19 A10,10 0 1 1 20,19 M12,15 V6 M6,12 h0.6 M7.5,8.5 h0.6 M16,8.5 h0.6 M17.5,12 h0.6 M10.5,15 A1.5,1.5 0 1 0 13.5,15 A1.5,1.5 0 1 0 10.5,15")
+            };
+            glyph.SetResourceReference(Shape.StrokeProperty, "SettingsSecondary");
+            icon = new Border { Width = 22, Height = 22, Child = glyph };
         }
         else
         {

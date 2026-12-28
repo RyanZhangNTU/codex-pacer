@@ -11,6 +11,8 @@ final class HistoryChartTests: XCTestCase {
         XCTAssertEqual(HistoryScale.ticks(to: 87), [0, 25, 50, 75, 100])
         XCTAssertEqual(HistoryScale.ticks(to: 100), [0, 25, 50, 75, 100])
         XCTAssertEqual(HistoryScale.ticks(to: 1), [0, 0.25, 0.5, 0.75, 1])
+        XCTAssertEqual(HistoryScale.decimals([0, 0.25, 0.5, 0.75, 1]), 2)
+        XCTAssertEqual(HistoryScale.decimals([0, 0.025, 0.05, 0.075, 0.1]), 3, "Never two ticks that read as uneven steps")
         XCTAssertEqual(HistoryScale.ticks(to: 3, hours: true), [0, 1, 2, 3])
         XCTAssertEqual(HistoryScale.ticks(to: 20, hours: true), [0, 6, 12, 18, 24])
         XCTAssertEqual(HistoryScale.ticks(to: 0), [0, 1])
@@ -84,7 +86,7 @@ final class HistoryChartTests: XCTestCase {
 
     func testSubagentsAtWorkComeFirstThenTheCostliest() {
         func conversation(_ id: String, main: Bool = false, _ result: HistoryResult = .completed, dollars: Double? = nil) -> HistoryAgent {
-            HistoryAgent(id: id, main: main, model: nil, start: 0, last: 1, spans: [], runningMS: 1, requests: 1, tools: 0, tokens: 1,
+            HistoryAgent(id: id, main: main, model: nil, speedMode: .standard, start: 0, last: 1, spans: [], runningMS: 1, requests: 1, tools: 0, tokens: 1,
                          rate: nil, result: result, usage: dollars.map { var usage = HistoryUsage(); usage.api.output = $0; return usage })
         }
         let agents = [conversation("cheap", dollars: 1), conversation("new", .running), conversation("unknown"),
@@ -111,7 +113,7 @@ final class HistoryChartTests: XCTestCase {
 
     private func lane(_ kind: HistoryLane.Kind) -> HistoryLane { .init(kind: kind, id: kind.rawValue, start: 0, end: 10) }
     private func agent(_ id: String, _ start: Int, _ last: Int, main: Bool = false) -> HistoryAgent {
-        .init(id: id, main: main, model: nil, start: start, last: last, spans: [], runningMS: last - start,
+        .init(id: id, main: main, model: nil, speedMode: .standard, start: start, last: last, spans: [], runningMS: last - start,
               requests: 1, tools: 0, tokens: 1, rate: nil, result: .completed)
     }
 
@@ -155,5 +157,44 @@ final class HistoryChartTests: XCTestCase {
         XCTAssertLessThan(older.brightnessComponent, newest.brightnessComponent - 0.1)
         XCTAssertGreaterThan(abs(sonnet.hueComponent - newest.hueComponent), 0.1)
         XCTAssertEqual(older.alphaComponent, 1, "Solid, so grid lines never show through")
+    }
+
+    /// Antigravity and WorkBuddy offer several vendors' models, which are no
+    /// versions of one another.
+    func testModelsOfSeveralVendorsGetHuesOfTheirOwn() throws {
+        let saved = PacerAccent.current
+        defer { PacerAccent.current = saved }
+        func inks(_ colors: [Color], _ name: NSAppearance.Name) -> [NSColor] {
+            colors.compactMap { color in
+                var shown: NSColor?
+                NSAppearance(named: name)?.performAsCurrentDrawingAppearance { shown = NSColor(color).usingColorSpace(.sRGB) }
+                return shown
+            }
+        }
+        func far(_ a: NSColor, _ b: NSColor) -> Bool {
+            abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)
+                + abs(a.alphaComponent - b.alphaComponent) > 0.1
+        }
+        let models = ["gemini-4-neon", "claude-opus-5-5", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash"]
+        for accent in [PacerAccent.multicolor, .blue] {
+            PacerAccent.current = accent
+            for provider in [AgentProvider.antigravity, .workbuddy] {
+                let count = accent == .multicolor ? 5 : 4
+                let order = models.prefix(count).map { HistoryModelChoice(provider: provider, model: $0) }, colors = HistoryModelColors(order)
+                for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                    let shown = inks(order.map { colors.color(provider, $0.model) }, appearance)
+                    XCTAssertEqual(shown.count, count)
+                    for i in shown.indices { for j in shown.indices.dropFirst(i + 1) { XCTAssertTrue(far(shown[i], shown[j]), "\(accent) \(provider) \(i) \(j)") } }
+                }
+                // A model used later leaves the earlier ones as they are.
+                let more = HistoryModelColors(order + [.init(provider: provider, model: "new")])
+                XCTAssertEqual(inks([more.color(provider, models[0])], .aqua), inks([colors.color(provider, models[0])], .aqua))
+            }
+            let quotas = ["gemini", "3p"].map { HistoryPalette.quota(.init(.antigravity, group: $0)) }
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let shown = inks(quotas, appearance)
+                XCTAssertTrue(far(shown[0], shown[1]))
+            }
+        }
     }
 }

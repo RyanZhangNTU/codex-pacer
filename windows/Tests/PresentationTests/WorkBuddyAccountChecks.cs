@@ -212,7 +212,10 @@ internal static class WorkBuddyAccountChecks
             Check(Math.Abs(Right(monthValue) - Right(baseDate)) < 1, $"The credit lines must end at the breakdown's right edge ({Right(monthValue):0.#} vs {Right(baseDate):0.#})");
 
             await settings.NavigateAsync("overview");
-            await PresentationWait.UntilAsync(() => Find<QuotaDial>(settings, "settings.overview.workbuddy.account.remaining")?.AccessibleName.Contains(monthly, StringComparison.Ordinal) == true,
+            await PresentationWait.UntilAsync(() => Find<Button>(settings, "settings.history.overview.quota.workbuddy.credits") is { } credits &&
+                AutomationProperties.GetHelpText(credits).Contains(monthly, StringComparison.Ordinal)
+                && engine.LatestSnapshot?.AccountCredits?.FirstOrDefault(item => item.Provider == "workbuddy")?.Presentation?.Dial.Center is string center
+                && AutomationProperties.GetName(credits).Contains(center, StringComparison.Ordinal),
                 "Overview must show the same account value");
             island.Reveal(); await island.SynchronizeExpansionAsync(); await island.WaitForPresentationAsync();
             Check(Require<QuotaDial>(island, readout).AccessibleName.Contains(monthly, StringComparison.Ordinal) &&

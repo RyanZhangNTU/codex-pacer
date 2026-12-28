@@ -121,6 +121,9 @@ enum SessionLogProbe {
         created=goal.get('createdAt');updated=goal.get('updatedAt')
         if type(created) not in (int,float) or type(updated) not in (int,float) or not 0<=created<=updated<=10000000000:return None
         return {'status':goal['status'],'createdAt':created,'updatedAt':updated}
+    def service_tier(settings):
+        tier=settings.get('service_tier') if isinstance(settings,dict) else None
+        if history_enabled and tier in ('default','priority','fast','ultrafast'):return tier
     def sanitize(o):
         outer, p = o.get('type'), o.get('payload', {})
         if not isinstance(p, dict): return None
@@ -198,7 +201,10 @@ enum SessionLogProbe {
                 attribution=p.get('turn_attribution');root=progress_id(p.get('root_turn_id'))
                 if not root and isinstance(attribution,dict):root=progress_id(attribution.get('root_turn_id'))
                 if root:q['root_turn_id']=root
-            if kind == 'thread_settings_applied' and 'thread_id' not in p:return None
+            if kind == 'thread_settings_applied':
+                if 'thread_id' not in p:return None
+                tier=service_tier(p.get('thread_settings'))
+                if tier:q['thread_settings']={'service_tier':tier}
             if kind == 'task_complete':
                 error=p.get('error')
                 if isinstance(error,dict) and isinstance(error.get('message'),str):q['hasTerminalError']=True
@@ -285,6 +291,10 @@ enum SessionLogProbe {
                 q['thread_source']='auto_review'
         else:
             if history_enabled:
+                tier=service_tier(p.get('thread_settings'))
+                if tier:q['thread_settings']={'service_tier':tier}
+                for k in ('_service_tier','_next_service_tier'):
+                    if k in p:q[k]=p[k]
                 if tool_name(p.get('name')):q['name']=p['name']
                 if p.get('item')=={'type':'ContextCompaction'}:q['item']=p['item']
             # All nested numeric objects below have already passed sanitize().
@@ -369,11 +379,26 @@ enum SessionLogProbe {
         # Images and long tool output put a running turn's start tens of MiB back.
         offset, floor, fragment = size, max(0,size-64*1024*1024), b''
         fallback=None;latest_turn=None;first_times={}
+        seed=None;later=None;context_tier=None
+        def with_tiers(turn,tier):
+            if turn and tier:turn['payload']['_service_tier']=tier
+            following=tier if later is None else later
+            if turn and following:turn['payload']['_next_service_tier']=following
+            return turn
         while offset > floor:
             start = max(floor,offset-128*1024); f.seek(start)
             data = f.read(offset-start) + fragment; lines = data.split(b'\n')
-            for line in reversed(lines[1:]):
-                if len(line) <= 1024*1024 and (b'turn_context' in line or b'task_started' in line or b'item_completed' in line):
+            for line in reversed(lines[1:] if start else lines):
+                if len(line)>1024*1024:continue
+                if history_enabled and b'thread_settings_applied' in line:
+                    v=parse(line)
+                    if v and v['payload'].get('type')=='thread_settings_applied' and v['payload'].get('thread_id')==thread_id:
+                        tier=v['payload'].get('thread_settings',{}).get('service_tier','')
+                        if seed:return with_tiers(seed,tier)
+                        if fallback and context_tier is None:context_tier=tier
+                        if later is None:later=tier
+                        continue
+                if not seed and (b'turn_context' in line or b'task_started' in line or b'item_completed' in line):
                     v = parse(line)
                     if not v or not v['payload'].get('turn_id'):continue
                     p=v['payload'];turn=p['turn_id']
@@ -391,9 +416,11 @@ enum SessionLogProbe {
                             if began is not None:
                                 elapsed=first_times[turn]-began
                                 if 0<=elapsed<=3600000:p['first_output_latency_ms']=elapsed
-                        return v
+                        if not history_enabled:return v
+                        # Keep the prelude to two records, even when the tier changed during the turn.
+                        seed=v
             fragment = lines[0] if len(lines[0]) <= 1024*1024 else b''; offset=start
-        return fallback
+        return with_tiers(seed or fallback,None if seed else context_tier)
     """#
     static let library = projection + "\n" + #"""
     import sqlite3

@@ -134,7 +134,7 @@ private struct HistoryAgentLine: View {
                         if let status { Text(status.text).foregroundStyle(status.color) }
                         if let tag { Text(tag) }
                         Spacer(minLength: 0).layoutPriority(-1)
-                        if let model { TaskModel(name: model, provider: provider) }
+                        if let model { TaskModel(name: model, speedMode: agent.speedMode, provider: provider) }
                     }.font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
@@ -146,7 +146,7 @@ private struct HistoryAgentLine: View {
         }
         .buttonStyle(.plain).onHover { hovered = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityLabel(([title, tag, model, status?.text].compactMap { $0 } + columns.map { $0.name + " " + number($0) }).joined(separator: ", "))
+        .accessibilityLabel(([title, tag, model, agent.speedMode.name, status?.text].compactMap { $0 } + columns.map { $0.name + " " + number($0) }).joined(separator: ", "))
     }
 
     private func number(_ column: TaskColumn) -> String {

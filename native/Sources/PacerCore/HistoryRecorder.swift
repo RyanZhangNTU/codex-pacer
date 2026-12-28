@@ -170,10 +170,12 @@ package final class HistoryRecorder: @unchecked Sendable {
             queue.async {
                 self.stopImport()
                 self.remote.clear()
-                self.lastSample.removeAll(); self.accounts.removeAll(); self.seen.removeAll(); self.reading.removeAll()
+                self.lastSample.removeAll(); self.seen.removeAll(); self.reading.removeAll()
                 self.rollupCache.removeAll()
+                let now = self.clock().historyMS
+                // The accounts stay verified: an import that follows at once links its quota to them.
+                for provider in self.accounts.keys { self.accounts[provider]?.since = now }
                 next.resume(with: Result {
-                    let now = self.clock().historyMS
                     try self.store.clear(now: now)
                     for provider in self.bindings.keys {
                         self.store.bind(provider, at: now)
@@ -370,6 +372,7 @@ package final class HistoryRecorder: @unchecked Sendable {
             for bucket in reading.buckets.prefix(64) {
                 let plan = bucket.plan.map { key.digest("plan", $0) }
                 if bucket.id == provider.rawValue { account.plan = plan }
+                let group = provider.quotaGroups?.ids.contains(bucket.id) == true ? bucket.id : nil
                 for w in bucket.windows.prefix(8) {
                     guard let minutes = w.durationMinutes, (1...44640).contains(minutes),
                           let used = w.usedPercent, (0...100).contains(used) else { continue }
@@ -377,7 +380,8 @@ package final class HistoryRecorder: @unchecked Sendable {
                     if let reset, reset <= at || reset - at > 31 * HistoryShard.span { continue }
                     account.windows[w.id] = w
                     self.sample(.init(provider: provider, scope: scope, window: key.digest("window", w.id),
-                        minutes: minutes, reset: reset, at: at, used: used, serviceWide: bucket.id == provider.rawValue, gap: switched, redeemed: redeemed, plan: plan))
+                        minutes: minutes, reset: reset, at: at, used: used, group: group, serviceWide: group != nil || bucket.id == provider.rawValue,
+                        gap: switched, redeemed: redeemed, plan: plan))
                 }
             }
             self.accounts[provider] = account
@@ -452,6 +456,7 @@ package final class HistoryRecorder: @unchecked Sendable {
             }
         }
         if position.pauses.contains(where: { !$0.asleep }) { countReadings(provider, across: part, now: now) }
+        rollupCache.noteBackfill()
         store.maintain(now: now)
     }
     /// The meter's rise from its last reading before a loss to the first one

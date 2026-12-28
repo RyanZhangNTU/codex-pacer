@@ -124,7 +124,7 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertEqual(rollup.peak, 1)
         XCTAssertEqual(Set(rollup.tasks.map(\.id)), ["a", "b"])
         XCTAssertTrue(rollup.complete)
-        let speeds = try XCTUnwrap(rollup.speeds[HistoryModelKey(provider: .claude, model: "claude-opus-5-5")])
+        let speeds = try XCTUnwrap(rollup.speeds[HistoryModelKey(provider: .claude, model: "claude-opus-5-5", speedMode: .standard)])
         XCTAssertEqual(speeds.map(\.hour), [9, 10].map(UInt8.init))
     }
 
@@ -394,7 +394,7 @@ final class HistoryOverviewTests: XCTestCase {
     /// uses the same estimate, so a task has one share wherever it is shown.
     func testATaskHasOneShareOnEveryPage() async throws {
         let recorder = try await recorder([]), today = monday + 3 * day
-        func points(_ now: Date) async throws -> [AgentProvider: HistoryQuotaPoint] {
+        func points(_ now: Date) async throws -> [HistoryQuotaMeter: HistoryQuotaPoint] {
             try await recorder.today(now: now, calendar: calendar).points
         }
         let unknown = try await points(now)
@@ -444,7 +444,7 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertEqual(known, [.claude: .init(scope: scope, dollars: 1)])
         let meter = try await recorder.today(now: now, calendar: calendar).quota
         XCTAssertEqual(meter, [.claude: 3])
-        func running(_ points: [AgentProvider: HistoryQuotaPoint]) async throws -> Double? {
+        func running(_ points: [HistoryQuotaMeter: HistoryQuotaPoint]) async throws -> Double? {
             try await recorder.liveTasks(["open"], points: points, now: now, calendar: calendar).pages["open"]?.live?.turn.estimatedPoints
         }
         let share = try await running(known), without = try await running([:])
@@ -459,6 +459,79 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertEqual(soon, known)
         XCTAssertEqual(try XCTUnwrap(later[.claude]?.dollars), 1.6, accuracy: 0.001)
         for share in try await shares(now + 3_700) { XCTAssertEqual(share, 0.5, accuracy: 0.001) }
+    }
+
+    /// A task can take from both of Antigravity's quotas. Each share counts
+    /// against its own weekly limit and they are never added up.
+    func testATaskCanTakeFromTwoQuotas() async throws {
+        let recorder = try await recorder([]), today = monday + 3 * day
+        recorder.bind(.antigravity, home: URL(fileURLWithPath: "/sample")).quota(
+            .init(buckets: [], capturedAt: now, accountScope: "demo", resetCredits: nil))
+        let scope = recorder.queue.sync { recorder.verifiedAccount(.antigravity)!.scope }
+        let gemini = HistoryQuotaMeter(.antigravity, group: "gemini"), other = HistoryQuotaMeter(.antigravity, group: "3p")
+        XCTAssertEqual(gemini.name, "Antigravity · Gemini")
+        XCTAssertNotEqual(gemini.phrase, gemini.name, "Within a sentence the quota stands in brackets")
+        XCTAssertEqual(HistoryQuotaMeter(.codex, group: nil).phrase, AgentProvider.codex.displayName)
+        // Neon input costs $3 per million tokens and Opus $4. A point of the
+        // first quota is worth $0.6 and one of the second $1.
+        func use(_ id: String, _ start: Int, _ counts: [(meter: HistoryQuotaMeter, points: Int)], reset: Int) {
+            var s = segment(id, start, minutes: 15 * 20, provider: .antigravity, model: "gemini-4-neon")
+            for (meter, points) in counts {
+                for i in 0...points {
+                    let at = start + 15 * i * minute, model = meter == gemini ? "gemini-4-neon" : "claude-opus-5-5"
+                    recorder.queue.sync {
+                        recorder.store.edit(HistoryStore.day(at)) {
+                            $0.quota.append(.init(provider: .antigravity, scope: scope, window: "w" + meter.group!, minutes: 10080, reset: reset,
+                                                  at: at, used: Double(i), group: meter.group, rollout: true))
+                        }
+                    }
+                    guard i > 0 else { continue }
+                    let key = id + meter.group! + String(i)
+                    s.requests[key] = .init(id: key, at: at, model: model,
+                                            tokens: .init(input: meter == gemini ? 200_000 : 250_000, read: 0, write: 0, output: 0), scope: scope)
+                }
+            }
+            recorder.queue.sync { recorder.store.edit(HistoryStore.day(start)) { $0.segments[id] = s } }
+        }
+        use("then", monday - 14 * day, [(gemini, 20), (other, 20)], reset: monday - 7 * day)
+        use("task", today + 6 * hour, [(gemini, 3), (other, 5)], reset: monday + 7 * day)
+
+        let page = try await recorder.today(now: now, calendar: calendar)
+        XCTAssertEqual(Set(page.points.keys), [gemini, other])
+        XCTAssertEqual(try XCTUnwrap(page.points[gemini]?.dollars), 0.6, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(page.points[other]?.dollars), 1, accuracy: 0.001)
+        XCTAssertEqual(page.quota, [gemini: 3, other: 5])
+        let list = try await recorder.taskIndex(.init(), now: now, calendar: calendar)
+        for usage in [page.ended.first?.usage, list.rows.first { $0.id == "task" }?.usage] {
+            let parts = Dictionary(uniqueKeysWithValues: try XCTUnwrap(usage).share.parts.map { ($0.group, $0.points) })
+            XCTAssertEqual(parts.count, 2)
+            XCTAssertEqual(try XCTUnwrap(parts["gemini"]), 3, accuracy: 0.001)
+            XCTAssertEqual(try XCTUnwrap(parts["3p"]), 5, accuracy: 0.001)
+            // Where one number fits, it is the larger share.
+            XCTAssertEqual(try XCTUnwrap(usage?.estimatedPoints), 5, accuracy: 0.001)
+        }
+        let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: calendar)
+        XCTAssertEqual(week.quota.map(\.meter), [gemini, other])
+        XCTAssertEqual(try week.quota.map { try XCTUnwrap($0.locals.compactMap { $0 }.last) }, [3, 5])
+        // Alone, the service shows both. Beside another, the one used most.
+        XCTAssertEqual(HistoryQuotaSeries.summary(week.quota).map(\.meter), [gemini, other])
+        let codex = HistoryQuotaSeries(provider: .codex, total: nil, previous: nil, local: nil, values: [], locals: [], heat: [], partial: true)
+        XCTAssertEqual(HistoryQuotaSeries.summary(week.quota + [codex]).map(\.meter), [.codex, other])
+    }
+
+    func testSharesOfTwoQuotasStayApart() throws {
+        var total = HistoryShare()
+        total.add(.init(points: 2, tokens: 100, group: "gemini"))
+        total.add(.init(points: 1, tokens: 50, group: "3p"))
+        var more = HistoryShare(points: 4, tokens: 100, group: "3p")
+        more.add(.init(points: 1, tokens: 10, group: "gemini"))
+        total.add(more)
+        XCTAssertEqual(total.parts, [.init(points: 3, tokens: 110, group: "gemini"), .init(points: 5, tokens: 150, group: "3p")])
+        XCTAssertEqual(total.shown, 5)
+        // Too many unpriced tokens hide only their own quota's share.
+        total.add(.init(tokens: 50, unpriced: 50, group: "3p"))
+        XCTAssertEqual(total.shown, 3)
+        XCTAssertEqual(try JSONDecoder().decode(HistoryShare.self, from: JSONEncoder().encode(total)), total)
     }
 
     func testTheCacheCardFollowsItsFilters() async throws {
@@ -528,6 +601,106 @@ final class HistoryOverviewTests: XCTestCase {
             if id == "earlier" { XCTAssertNil(task) }
             else { XCTAssertEqual(task ?? -1, folder ?? -1, accuracy: 1e-6, id) }
         }
+    }
+
+    func testClaudeFastKeepsItsUsageButAddsNoShareToTasksProjectsOrDays() throws {
+        let start = monday + 9 * hour
+        let samples = (0...4).map { i in
+            HistoryQuota(provider: .claude, scope: "a", window: "w", minutes: 10080, reset: monday + 7 * day,
+                         at: start + i * 15 * minute, used: Double(i), rollout: true)
+        }
+        func work(_ id: String, _ offset: Int, _ speeds: [HistorySpeed]) -> HistorySegment {
+            var s = segment(id, start + offset * minute, minutes: 10, project: id)
+            for (i, speed) in speeds.enumerated() {
+                var r = request(id + String(i), s.start + i * minute)
+                r.speed = speed; r.scope = "a"
+                if i == 2 { r.model = "unknown" }
+                s.requests[r.id] = r
+            }
+            return s
+        }
+        let records = [HistoryDay(segments: [
+            "standard": work("standard", 20, [.standard]),
+            "mixed": work("mixed", 35, [.fast, .standard, .fast]),
+            "fast": work("fast", 50, [.fast])
+        ], quota: samples)]
+        let page = try HistoryAnalytics(days: records, query: .init(.day, anchor: start.historyDate), now: now,
+                                        calendar: calendar, pricing: .bundled()).dayPage()
+        let week = try HistoryOverview.make(days: records, query: .init(.week, anchor: now), now: now,
+                                            calendar: calendar, pricing: .bundled())
+        let standard = try XCTUnwrap(page.tasks.first { $0.id == "standard" }?.usage)
+        XCTAssertEqual(try XCTUnwrap(standard.estimatedPoints), 1, accuracy: 1e-9)
+        for usage in [page.tasks.first { $0.id == "mixed" }?.usage, week.projects.first { $0.project == "mixed" }?.usage] {
+            XCTAssertEqual(usage?.share, standard.share)
+            XCTAssertEqual(usage?.api.unpriced, standard.tokens.total)
+        }
+        for usage in [page.tasks.first { $0.id == "fast" }?.usage, week.projects.first { $0.project == "fast" }?.usage] {
+            let fast = try XCTUnwrap(usage)
+            XCTAssertNil(fast.estimatedPoints)
+            XCTAssertEqual(fast.tokens, standard.tokens)
+            XCTAssertEqual(fast.api.total, 2 * standard.api.total, accuracy: 1e-9)
+            XCTAssertEqual(fast.api.saved, 2 * standard.api.saved, accuracy: 1e-9)
+        }
+        XCTAssertEqual(week.models.filter { $0.speedMode == .fast }.map(\.usage.requests).reduce(0, +), 3)
+        for usage in [page.summary.usage, week.usage] {
+            XCTAssertEqual(usage?.requests, 5)
+            XCTAssertEqual(usage?.tokens.total, 5 * standard.tokens.total)
+            XCTAssertEqual(try XCTUnwrap(usage?.estimatedPoints), 2, accuracy: 1e-9)
+        }
+    }
+
+    func testFastRepliesHaveTheirOwnSpeedInStatsAndTasks() async throws {
+        let model = "gpt-6.1-sol", last = monday - 7 * day + 9 * hour, start = monday + 9 * hour
+        // Fast writes 100 tokens a second and Standard 40, last week only in Fast.
+        func work(_ id: String, _ start: Int, _ replies: [HistorySpeed]) -> HistorySegment {
+            var s = segment(id, start, minutes: 30, provider: .codex, model: model)
+            for (i, speed) in replies.enumerated() {
+                var r = request(id + "\(i)", start + (i + 1) * minute, model: model, output: speed == .fast ? 300 : 120)
+                r.speed = speed
+                s.requests[r.id] = r
+            }
+            return s
+        }
+        let fast = Array(repeating: HistorySpeed.fast, count: 12)
+        let segments = [work("past", last, fast), work("fast", start, fast),
+                        work("standard", start + hour, Array(repeating: .standard, count: 10) + Array(repeating: .unspecified, count: 5)),
+                        work("both", start + 2 * hour, [.standard, .standard, .standard, .fast])]
+        let recorder = try await recorder(segments)
+        let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: calendar)
+        XCTAssertEqual(week.models.map(\.speedMode), [.standard, .fast], "One row for each speed, the busier one first")
+        XCTAssertEqual(week.models.compactMap { $0.speed?.median }, [40, 100])
+        XCTAssertEqual(week.models.compactMap { $0.speed?.samples }, [18, 13])
+        XCTAssertEqual(week.models.map(\.usage.requests), [18, 13])
+        XCTAssertEqual(week.models.map { $0.previous?.median }, [nil, 100], "Fast compares with Fast only")
+        XCTAssertEqual(week.models.reduce(0) { $0 + $1.usage.tokens.total }, week.usage?.tokens.total)
+        XCTAssertEqual(week.modelOrder.count, 1, "Both speeds share the model's color")
+        XCTAssertFalse(week.insights.contains { $0.kind == .slower }, "A week in Standard is no slower model")
+        let summary = try HistoryAnalytics(days: [HistoryDay(segments: Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0) }))],
+                                           query: .init(.week, anchor: now), now: now, calendar: calendar, pricing: .bundled()).periodPage()
+        XCTAssertEqual(summary.speed.map(\.speedMode), [.standard, .fast])
+        XCTAssertEqual(summary.speed.map(\.overall.median), [40, 100])
+        XCTAssertFalse(summary.insights.contains { $0.kind == .slower })
+
+        // A task goes by its latest reply, and so does its speed.
+        var query = HistoryTaskQuery()
+        query.range = .sevenDays; query.model = model
+        let all = try await recorder.taskIndex(query, now: now, calendar: calendar).rows
+        XCTAssertEqual(all.map(\.id), ["both", "standard", "fast"])
+        XCTAssertEqual(all.map(\.speedMode), [.fast, .standard, .fast])
+        XCTAssertEqual(all.map(\.rate.median), [100, 40, 100])
+        XCTAssertEqual(all.first?.rate.samples, 1)
+        query.speedMode = .fast
+        let filtered = try await recorder.taskIndex(query, now: now, calendar: calendar).rows
+        XCTAssertEqual(filtered.map(\.id), ["both", "fast"])
+    }
+
+    func testASlowerFastModeIsNamed() {
+        var list = HistoryInsightList(period: .week)
+        list.speed(.codex, model: "gpt-6.1-sol", mode: .fast, name: "GPT-6.1 Sol", rate: 60, earlier: 100)
+        list.speed(.codex, model: "gpt-6.1-sol", mode: .standard, name: "GPT-6.1 Sol", rate: 30, earlier: 40)
+        XCTAssertEqual(list.result.count, 2)
+        XCTAssertTrue(list.result[0].text.contains("GPT-6.1 Sol " + L10n.text("collab.fast")))
+        XCTAssertFalse(list.result[1].text.contains(L10n.text("collab.fast")))
     }
 
     func testTaskIndexSortsFiltersAndPagesEveryTask() async throws {

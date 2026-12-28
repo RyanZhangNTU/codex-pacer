@@ -36,6 +36,8 @@ final class HistoryCaptureTests: XCTestCase {
             data.append(10)
         }
         try append(0, "session_meta", ["id": thread, "cwd": "/SENTINEL-path/demo", "title": "SENTINEL-title", "originator": "Codex Desktop"])
+        try append(0, "event_msg", ["type": "thread_settings_applied", "thread_id": thread,
+                                   "thread_settings": ["service_tier": "priority", "instructions": "SENTINEL"]])
         try append(1, "event_msg", ["type": "task_started", "turn_id": "turn"])
         try append(2, "turn_context", ["model": "gpt-6.3-astra", "turn_id": "turn"])
         try append(3, "response_item", ["type": "message", "role": "user", "content": "SENTINEL-prompt"])
@@ -65,6 +67,7 @@ final class HistoryCaptureTests: XCTestCase {
         let s = try XCTUnwrap(days.first?.segments.values.first)
         XCTAssertEqual(s.project, "demo"); XCTAssertEqual(s.requests.count, 1)
         let r = try XCTUnwrap(s.requests.values.first)
+        XCTAssertEqual(r.speed, .fast)
         XCTAssertEqual(r.model, "gpt-6.3-astra"); XCTAssertEqual(r.tokens.input, 59400)
         XCTAssertEqual(r.tokens.total, 280200); XCTAssertEqual(r.tokens.output, 200)
         XCTAssertFalse(r.partial); XCTAssertEqual(r.firstOutput, .reported)
@@ -176,6 +179,7 @@ final class HistoryCaptureTests: XCTestCase {
             _ = await reader.read(home: root, now: start.addingTimeInterval(sec), phaseAwareRate: true, history: source)
         }
         try append(0, "session_meta", ["id": thread, "cwd": "/tmp/demo", "originator": "Codex Desktop"])
+        try append(0, "event_msg", ["type": "thread_settings_applied", "thread_id": thread, "thread_settings": ["service_tier": "fast"]])
         try append(1, "event_msg", ["type": "task_started", "turn_id": "turn"])
         try append(2, "turn_context", ["model": "gpt-6.3-astra", "turn_id": "turn"])
         try reply(5, "short"); try counter(8, "short")
@@ -183,6 +187,7 @@ final class HistoryCaptureTests: XCTestCase {
         try data.write(to: file)
         try CodexHookFixture.announce([file], home: root, turn: "turn", at: start)
         try await read(11)
+        try append(12, "event_msg", ["type": "thread_settings_applied", "thread_id": thread, "thread_settings": ["service_tier": "default"]])
         try counter(130, "long"); try reply(132, "next")
         try await read(133)
         try counter(180, "next")
@@ -190,8 +195,70 @@ final class HistoryCaptureTests: XCTestCase {
         await recorder.flush()
         let requests = await recorder.records(in: interval).flatMap { $0.segments.values }.flatMap { $0.requests.values }
         XCTAssertEqual(requests.map { ($0.at - start.historyMS) / 1000 }.sorted(), [5, 10, 132])
+        XCTAssertEqual(requests.map(\.speed), [.fast, .fast, .fast])
         XCTAssertEqual(requests.compactMap(\.tokens.total), [110, 110, 110])
     }
+    func testCodexSpeedIsCapturedAtTurnStartEvenOnAttachAndAfterASkip() async throws {
+        let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("rollout-2027-01-15T08-00-00-\(thread).jsonl")
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [start] in start })
+        let source = recorder.bind(.codex, home: root), reader = LocalActivityReader()
+        let format = ISO8601DateFormatter()
+        var data = Data()
+        func append(_ sec: Double, _ type: String, _ payload: [String: Any]) throws {
+            data += try JSONSerialization.data(withJSONObject: ["type": type, "payload": payload,
+                "timestamp": format.string(from: start.addingTimeInterval(sec))])
+            data.append(10)
+        }
+        func settings(_ sec: Double, _ tier: Any, owner: String? = nil) throws {
+            try append(sec, "event_msg", ["type": "thread_settings_applied", "thread_id": owner ?? thread,
+                                          "thread_settings": ["service_tier": tier]])
+        }
+        func begin(_ sec: Double, _ turn: String) throws {
+            try append(sec, "event_msg", ["type": "task_started", "turn_id": turn, "thread_id": thread])
+            try append(sec, "turn_context", ["turn_id": turn, "model": "gpt-6.2-astra"])
+        }
+        func reply(_ sec: Double, _ turn: String) throws {
+            try append(sec, "token_usage_record", ["turn_id": turn, "thread_id": thread, "response_id": "r\(sec)",
+                       "usage": ["input_tokens": 80, "cached_input_tokens": 20, "output_tokens": 10]])
+        }
+        func read(_ sec: Double) async throws {
+            try data.write(to: file)
+            _ = await reader.read(home: root, now: start.addingTimeInterval(sec), history: source)
+        }
+        try append(-120, "session_meta", ["id": thread, "originator": "Codex Desktop"])
+        try settings(-110, "fast")
+        try settings(-109, "default", owner: "019a0000-0000-7000-8000-000000000088")
+        try begin(-100, "long")
+        try settings(-80, "default")
+        data += Data(repeating: 32, count: 600_000) + Data([10])
+        try reply(1, "long")
+        try data.write(to: file)
+        try CodexHookFixture.announce([file], home: root, turn: "long", at: start)
+        try await read(2)
+        try reply(3, "long")
+        try begin(4, "ordinary")
+        try settings(5, "priority")
+        try append(6, "turn_context", ["turn_id": "ordinary"])
+        try reply(7, "ordinary")
+        try begin(8, "quick")
+        try reply(9, "quick")
+        try await read(10)
+        // The new turn starts in the skipped bytes, just outside the tail.
+        try settings(11, "ultrafast")
+        try begin(12, "after")
+        data += Data(repeating: 32, count: (8 << 20) + 100) + Data([10])
+        try reply(13, "after")
+        try settings(14, NSNull())
+        try begin(15, "unknown")
+        try reply(16, "unknown")
+        try await read(17)
+        let days = await recorder.records(in: interval)
+        let requests = HistoryDay.joinedSegments(days).flatMap { $0.requests.values }.sorted { $0.at < $1.at }
+        XCTAssertEqual(requests.map(\.speed), [.fast, .fast, .standard, .fast, .ultrafast, .unspecified])
+    }
+
     func testCodexAppendOverEightMiBMarksAGapWithoutRepairingOrReplayingHistory() async throws {
         let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -205,6 +272,7 @@ final class HistoryCaptureTests: XCTestCase {
         try (line(-120, "session_meta", ["id": thread, "originator": "Codex Desktop"]) +
              line(-100, "event_msg", ["type": "task_started", "turn_id": "old"]) +
              line(-10, "event_msg", ["type": "task_complete", "turn_id": "old"]) +
+             line(0, "event_msg", ["type": "thread_settings_applied", "thread_id": thread, "thread_settings": ["service_tier": "fast"]]) +
              line(1, "event_msg", ["type": "task_started", "turn_id": "live"])).write(to: file)
         try CodexHookFixture.announce([file], home: root, turn: "live", at: start)
         _ = await reader.read(home: root, now: start.addingTimeInterval(2), history: source)
@@ -214,18 +282,23 @@ final class HistoryCaptureTests: XCTestCase {
         try handle.write(contentsOf: Data(repeating: 32, count: 8 << 20) + Data([10]))
         try handle.write(contentsOf: line(4, "turn_context", ["turn_id": "live"]))
         try handle.write(contentsOf: line(4, "response_item", ["type": "function_call", "name": "Read", "call_id": "kept"]))
+        try handle.write(contentsOf: line(4, "token_usage_record", ["turn_id": "live", "thread_id": thread,
+            "response_id": "late", "usage": ["output_tokens": 10]]))
         try handle.close()
         _ = await reader.read(home: root, now: start.addingTimeInterval(5), metricsOnly: true, history: source)
         let days = await recorder.records(in: interval)
         XCTAssertEqual(days.first?.segments.count, 1)
         let segment = try XCTUnwrap(days.first?.segments.values.first)
         XCTAssertTrue(segment.incomplete)
+        XCTAssertEqual(segment.requests.values.first?.speed, .fast)
         XCTAssertEqual(segment.tools.values.compactMap(\.name), ["Read"])
         XCTAssertEqual(days.first?.gaps[.codex]?.last, start.historyMS + 5000)
         // Only the skipped bytes are lost: the turn is still followed and still running.
         XCTAssertEqual(segment.marks.map(\.state), [.running, .gap, .running])
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let page = try HistoryAnalytics(days: days, query: .init(.day, anchor: start), now: start.addingTimeInterval(6),
-                                        pricing: .bundled()).dayPage()
+                                        calendar: calendar, pricing: .bundled()).dayPage()
         XCTAssertEqual(page.tasks.first?.result, .running)
     }
 
@@ -734,6 +807,7 @@ extension HistoryCaptureTests {
         try batch([block("SENTINEL-one", 2, tool: true), block("SENTINEL-one", 2, tool: true),
                    row("toolStart", 2, ["itemId": "SENTINEL-tool", "historyTool": "Bash", "isBackground": true])], final: false)
         try batch([])
+        XCTAssertEqual([local, remote].map { $0.activities.first?.speedMode }, [.fast, .fast], "A row goes by its latest reply")
         let settled = HistoryDay.joinedSegments(await recorder.records(in: interval))
         XCTAssertEqual(settled.count, 2)
         XCTAssertTrue(settled.allSatisfy { $0.requests.values.first?.duration == 2000 })
@@ -742,6 +816,7 @@ extension HistoryCaptureTests {
                    block("SENTINEL-two", 6, tool: false), row("stopVerified", 7)])
         try batch([row("request", 2, ["origin": "telemetry", "requestId": "SENTINEL-one", "outputTokens": 81,
             "startedAt": start.timeIntervalSince1970 + 0.2, "durationMs": 1800, "ttftMs": 200])])
+        XCTAssertEqual([local, remote].map { $0.activities.first?.speedMode }, [.standard, .standard])
         XCTAssertTrue(mirror.history?.rows.isEmpty == true)
         XCTAssertEqual(remote.activities.first?.title, "SENTINEL-title")
         XCTAssertEqual(remote.activities.first?.project, "demo")

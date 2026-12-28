@@ -37,7 +37,7 @@ package struct HistoryLiveCandidate: Sendable, Hashable {
     }
     /// Nil for a subagent, or a task whose thread is not known yet.
     package init?(_ activity: SessionActivity) {
-        guard activity.parentThreadID == nil, let thread = activity.threadID else { return nil }
+        guard activity.parentThreadID == nil, let thread = activity.historyThread ?? activity.threadID else { return nil }
         self.init(provider: activity.provider, thread: thread, id: activity.id, remote: activity.sourceHostID != nil)
     }
 }
@@ -92,11 +92,13 @@ package final class HistoryHostTitles: @unchecked Sendable {
 package struct HistoryDetailLookup: Sendable {
     let recorder: HistoryRecorder
     let homes: [AgentProvider: URL]
+    let antigravityCLI: URL?
     let files: any HistoryOriginalFiles
     let hostTitles: HistoryHostTitles?
     private let transcripts = HistoryTranscripts()
-    package init(recorder: HistoryRecorder, homes: [AgentProvider: URL], files: any HistoryOriginalFiles, hostTitles: HistoryHostTitles? = nil) {
-        self.recorder = recorder; self.homes = homes; self.files = files; self.hostTitles = hostTitles
+    package init(recorder: HistoryRecorder, homes: [AgentProvider: URL], antigravityCLI: URL? = nil, files: any HistoryOriginalFiles,
+                 hostTitles: HistoryHostTitles? = nil) {
+        self.recorder = recorder; self.homes = homes; self.antigravityCLI = antigravityCLI; self.files = files; self.hostTitles = hostTitles
     }
     package func titles(for visible: [HistorySegment], hideProjectNames: Bool) async -> [String: String] {
         guard !hideProjectNames, !Task.isCancelled else { return [:] }
@@ -128,6 +130,8 @@ package struct HistoryDetailLookup: Sendable {
         // main conversation's rollout is gone.
         if first.provider == .codex, !agents.isEmpty, let home = homes[.codex], let key = await recorder.lookupKey() {
             detail.agents = codexAgents(Array(agents.values), home: home, key: key)
+        } else if first.provider == .antigravity, !agents.isEmpty, let home = homes[.antigravity], let key = await recorder.lookupKey() {
+            detail.agents = antigravityAgents(Set(agents.keys), home: home, key: key)
         }
         return detail
     }
@@ -160,13 +164,15 @@ package struct HistoryDetailLookup: Sendable {
         var live = HistoryLiveDetail()
         if provider == .codex, !agents.isEmpty {
             live.agents = codexAgents(segments.filter { $0.isLocal && agents.contains($0.session) }, home: home, key: key)
+        } else if provider == .antigravity, !agents.isEmpty {
+            live.agents = antigravityAgents(agents, home: home, key: key)
         }
         guard !task.isEmpty, !calls.isEmpty || provider == .claude && !agents.isEmpty,
               let source = transcript(id, provider: provider, home: home, key: key) else { return live }
         if provider == .claude, !agents.isEmpty { live.agents = claudeAgents(of: source.url, home: home, key: key, wanted: agents) }
         guard !calls.isEmpty else { return live }
         // A call that runs now is near the end; a job can have started long before.
-        for limit in provider == .deepseek ? [8 << 20] : [512 << 10, 8 << 20] {
+        for limit in [.deepseek, .antigravity].contains(provider) ? [8 << 20] : [512 << 10, 8 << 20] {
             guard !Task.isCancelled, let meta = files.metadata(source.url), meta.isRegularFile,
                   read(source, meta: meta, provider: provider, home: home, limit: limit, task: task, key: key, commands: true, into: &live) != nil
             else { break }
@@ -222,25 +228,72 @@ package struct HistoryDetailLookup: Sendable {
                 ids[row.thread].map { ($0, Conversation(thread: row.thread, title: Self.titleLine(row.title), url: rollout(row.rollout, home: home))) }
             }, uniquingKeysWith: { first, _ in first })
         }
-        // Claude Code names a transcript after its conversation and DeepSeek a
-        // folder, so every name is checked and no file is opened for it. One
+        guard provider != .antigravity else {
+            var found: [String: Conversation] = [:]
+            for store in antigravityStores(home) {
+                let mine = conversations(of: store, digest: digest).filter { wanted.contains($0.key) }
+                let titles = (try? store.historyTitles(mine.values.map(\.id))) ?? [:]
+                for (id, item) in mine { found[id] = Conversation(thread: item.thread, title: Self.titleLine(titles[item.id]), url: store.conversationURL(item.id)) }
+            }
+            return found
+        }
+        // Claude Code and WorkBuddy name a transcript after its conversation and DeepSeek
+        // a folder, so every name is checked and no file is opened for it. One
         // that went on in another folder counts where it was written last.
-        guard provider == .claude || provider == .deepseek,
-              let folders = try? files.entries(in: home.appendingPathComponent(provider == .claude ? "projects" : "sessions")) else { return [:] }
+        guard let folders = try? files.entries(in: home.appendingPathComponent(provider == .deepseek ? "sessions" : "projects")) else { return [:] }
         var found: [String: (Conversation, Date)] = [:]
         for folder in folders {
             guard !Task.isCancelled else { return [:] }
             guard files.metadata(folder)?.isDirectory == true, let entries = try? files.entries(in: folder) else { continue }
             for entry in entries {
                 let thread = provider == .deepseek ? DeepSeekSessionLog.sessionID(entry.lastPathComponent)
-                    : entry.pathExtension == "jsonl" ? provider.validatedSessionID(entry.deletingPathExtension().lastPathComponent) : nil
+                    : entry.pathExtension != "jsonl" ? nil : provider == .claude ? provider.validatedSessionID(entry.deletingPathExtension().lastPathComponent)
+                    : UUID(uuidString: entry.deletingPathExtension().lastPathComponent).map { _ in entry.deletingPathExtension().lastPathComponent }
                 guard let thread, case let id = digest(thread), wanted.contains(id) else { continue }
                 let url = provider == .deepseek ? entry.appendingPathComponent(DeepSeekSessionReader.logName) : entry
                 guard let meta = files.metadata(url), meta.isRegularFile, found[id].map({ $0.1 < meta.modified }) ?? true else { continue }
                 found[id] = (Conversation(thread: thread, title: nil, url: url), meta.modified)
             }
         }
-        return found.mapValues(\.0)
+        guard provider != .claude, provider != .deepseek, !found.isEmpty else { return found.mapValues(\.0) }
+        let titles = WorkBuddyTitles.read(home: home, files: files, sessions: found.values.map(\.0.thread))
+        return found.mapValues { .init(thread: $0.0.thread, title: Self.titleLine(titles[$0.0.thread]), url: $0.0.url) }
+    }
+
+    private func antigravityStores(_ home: URL) -> [AntigravityStore] {
+        let cli = antigravityCLI.map { AntigravityStore(home: $0, files: files, owner: .cli) }
+        let app = AntigravityStore(home: home, files: files)
+        return cli.map { $0.home.standardizedFileURL == app.home.standardizedFileURL ? [$0] : [app, $0] } ?? [app]
+    }
+    /// A folder's conversations by their History ids.
+    private func conversations(of store: AntigravityStore, digest: (String) -> String) -> [String: (id: String, thread: String)] {
+        let entries = (try? files.entries(in: store.conversationsDirectory)) ?? []
+        return Dictionary(entries.compactMap { entry in
+            guard entry.pathExtension == "db", let id = AntigravityStore.uuid(entry.deletingPathExtension().lastPathComponent) else { return nil }
+            let thread = store.owner == .cli ? AntigravitySession.cli(id) : id
+            return (digest(thread), (id, thread))
+        }, uniquingKeysWith: { first, _ in first })
+    }
+    private func antigravityAgents(_ wanted: Set<String>, home: URL, key: HistoryKey) -> [String: HistoryAgentName] {
+        var names: [String: HistoryAgentName] = [:]
+        for store in antigravityStores(home) where names.count < wanted.count {
+            for (id, item) in conversations(of: store, digest: key.session(.antigravity, home: home)) where wanted.contains(id) {
+                guard !Task.isCancelled else { return names }
+                if let display = try? store.historyAgent(item.id) { names[id] = HistoryAgentName(display, provider: .antigravity) }
+            }
+        }
+        return names
+    }
+    /// Antigravity's calls go by their run and step.
+    private func antigravityCommands(_ source: Transcript, session: String, key: HistoryKey, into live: inout HistoryLiveDetail) -> Int? {
+        let cli = AntigravitySession.cliConversation(source.thread)
+        let store = AntigravityStore(home: source.url.deletingLastPathComponent().deletingLastPathComponent(), files: files, owner: cli == nil ? .app : .cli)
+        guard let found = try? store.historyCommands(cli ?? source.thread, limit: 4096) else { return nil }
+        for item in found {
+            live.commands[key.digest("tool", key.digest("segment", session, item.execution), String(item.step))] =
+                item.command.components(separatedBy: .controlCharacters).joined(separator: " ")
+        }
+        return 0
     }
 
     /// Where a Codex rollout is now: archiving a conversation moves its file,
@@ -282,6 +335,10 @@ package struct HistoryDetailLookup: Sendable {
     /// from their start.
     private func read(_ source: Transcript, meta: PlatformFileMetadata, provider: AgentProvider, home: URL, limit: Int,
                       task: [HistorySegment], key: HistoryKey, commands: Bool, into live: inout HistoryLiveDetail) -> Int? {
+        if provider == .antigravity {
+            guard commands, let session = task.first?.session else { return 0 }
+            return antigravityCommands(source, session: session, key: key, into: &live)
+        }
         let bytes: Data, cut: Bool
         if provider == .codex, source.url.pathExtension == "zst" {
             guard let end = compressedEnd(of: source.url, meta: meta, home: home, limit: limit) else { return nil }
@@ -407,7 +464,8 @@ package struct HistoryDetailLookup: Sendable {
     private func project(_ line: Data, provider: AgentProvider, thread: String, task: [HistorySegment],
                          key: HistoryKey, commands: Bool, into live: inout HistoryLiveDetail) {
         guard let doc = try? JSONFieldView.document(line, maximumBytes: 1 << 20),
-              let row = try? doc.fields(["type", "sessionId", "customTitle", "sessionTitle", "message", "payload", "data", "isSidechain"]) else { return }
+              let row = try? doc.fields(["type", "sessionId", "customTitle", "sessionTitle", "message", "payload", "data", "isSidechain",
+                                          "name", "callId", "arguments"]) else { return }
         func add(_ call: String?, _ command: String?) {
             guard let call, live.commands.count < 512, let command, !command.isEmpty else { return }
             let text = command.components(separatedBy: .controlCharacters).joined(separator: " ")
@@ -438,6 +496,11 @@ package struct HistoryDetailLookup: Sendable {
                       let fields = try? JSONFieldView.document(Data(arguments.utf8)).fields(["cmd", "command"]) {
                 add(p["call_id"]?.string(), (fields["cmd"] ?? fields["command"])?.string(limit: 512))
             }
+        } else if provider == .workbuddy || provider == .workbuddyAI {
+            guard commands, row["sessionId"]?.string() == thread, row["type"]?.string() == "function_call", row["name"]?.string() == "Bash",
+                  let raw = row["arguments"] else { return }
+            let arguments = raw.isObject ? raw : raw.string(limit: 64 << 10).flatMap { try? JSONFieldView.document(Data($0.utf8), maximumBytes: 64 << 10) }
+            add(row["callId"]?.string(), (try? arguments?.fields(["command"]))?["command"]?.string(limit: 512))
         } else if provider == .deepseek {
             guard let data = try? row["data"]?.fields(["title", "name", "callId", "arguments"]) else { return }
             if row["type"]?.string() == "session/title", let title = Self.titleLine(data["title"]?.string(limit: 240)) { live.title = title }

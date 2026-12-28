@@ -56,6 +56,7 @@ public partial class TaskRow : Button
         FontFamily = PacerFonts.Interface;
         var state = new TaskRowState(value, options, this.ui);
         DataContext = state;
+        SetModel(value);
         Height = showsDelegations ? RowHeight(value, options) : RowHeight(options);
         BuildSubagents(value, options); BuildDots(state);
         BuildDelegations(value, options);
@@ -77,6 +78,8 @@ public partial class TaskRow : Button
         Unloaded += (_, _) => { hovered = false; hoverRevision++; hover?.Dispose(); hover = null; HoverProgress = 0; };
         Loaded += (_, _) => { ApplyAppearance(); if (!progressShown) { progressShown = true; ShowProgress(); } };
     }
+    private void SetModel(EngineTaskRow row) => SpeedMark.SetModel(ModelText, row.Model, row.SpeedMode, ui, spoken: true);
+
     private bool progressShown, settled;
     /// The ring and the state share one 28-pt icon, as on the Mac.
     private void ShowProgress()
@@ -121,6 +124,7 @@ public partial class TaskRow : Button
         if (previous.Value == value && previous.OneLine == (options?.OneLine == true)) return;
         var state = new TaskRowState(value, options, ui);
         DataContext = state;
+        if (previous.Value.Model != value.Model || previous.Value.SpeedMode != value.SpeedMode) SetModel(value);
         Height = showsDelegations ? RowHeight(value, options) : RowHeight(options);
         BuildSubagents(value, options); BuildDots(state);
         BuildDelegations(value, options);
@@ -232,7 +236,13 @@ public partial class TaskRow : Button
             if (rate != null) { Add(rate + " t/s", active && fresh ? PacerPalette.Primary : PacerPalette.Secondary, strong: true); any = true; }
             if (status != null) { if (any) Add(" · ", PacerPalette.Secondary); Add(status, statusInk ?? PacerPalette.Secondary); any = true; }
             if (showTime && time != null) { if (any) Add(" · ", PacerPalette.Secondary); Add(time, PacerPalette.Secondary); any = true; }
-            if (showModel && model != null) { if (any) Add(" · ", PacerPalette.Secondary); Add(model, active ? PacerPalette.Provider(row.Provider) : PacerPalette.Secondary); }
+            if (showModel && model != null)
+            {
+                if (any) Add(" · ", PacerPalette.Secondary);
+                var ink = active ? PacerPalette.Provider(row.Provider) : PacerPalette.Secondary;
+                SpeedMark.Append(text, row.SpeedMode, ui, spoken: true, ink: ink);
+                Add(model, ink);
+            }
             return text;
         }
         // Only the variants that read differently: without a model, the full readings are already the shorter ones.
@@ -489,6 +499,14 @@ public partial class TaskRow : Button
         new FormattedText(value, PacerFonts.Culture(this), FlowDirection.LeftToRight,
             new Typeface(FontFamily, FontStyles.Normal, weight, FontStretches.Normal), size, Brushes.White,
             VisualTreeHelper.GetDpi(this).PixelsPerDip).WidthIncludingTrailingWhitespace;
+    private double ModelWidth(TaskRowState state)
+    {
+        var row = state.Value;
+        return (state.ModelVisible == Visibility.Visible ? SpeedMark.Advance(row.SpeedMode, 11) + Measure(row.Model, 11, FontWeights.Medium) : 0)
+            + (state.EffortVisible == Visibility.Visible ? Measure(row.Effort, 11, FontWeights.Medium) + 4 : 0)
+            + (state.CostVisible == Visibility.Visible ? Measure(row.Cost, 11, FontWeights.Medium) + (row.PeakCost ? 16 : 7) : 0);
+    }
+
     /// Whether the task's first line dropped its time, and its second line its model and effort.
     internal bool DropsTime { get; private set; }
     internal bool DropsModel { get; private set; }
@@ -515,9 +533,7 @@ public partial class TaskRow : Button
             }
             if (!state.OneLine && state.ModelVisible == Visibility.Visible)
             {
-                double model = (state.CostVisible == Visibility.Visible ? Text(row.Cost, 11, FontWeights.Medium) + 7 + (row.PeakCost ? 9 : 0) : 0)
-                    + Text(row.Model, 11, FontWeights.Medium) + (state.EffortVisible == Visibility.Visible ? 4 + Text(row.Effort, 11, FontWeights.Medium) : 0);
-                dropModel = width - 16 - model < Math.Min(TaskLinePanel.TitleMinimum, Text(row.Status, 11, FontWeights.Medium)) - 0.5;
+                dropModel = width - 16 - ModelWidth(state) < Math.Min(TaskLinePanel.TitleMinimum, Text(row.Status, 11, FontWeights.Medium)) - 0.5;
             }
         }
         DropsTime = dropTime; DropsModel = dropModel;
@@ -542,29 +558,30 @@ public partial class TaskRow : Button
         double Dots(int limit) => DotsWidth(row, limit, value => Text(value, 10, FontWeights.Medium));
         double title = Math.Min(200, Text(row.Title, 13, FontWeights.SemiBold)) + (trailing > 0 ? 16 + trailing : 0)
             + (state.OneLineDotsVisible == Visibility.Visible ? 8 + 12 + 3 + Dots(CompactDotLimit) : 0);
-        if (state.OneLine) return 22 + 10 + 18 + title;
-        double model = (state.ModelVisible == Visibility.Visible ? Text(row.Model, 11, FontWeights.Medium) : 0)
-            + (state.EffortVisible == Visibility.Visible ? Text(row.Effort, 11, FontWeights.Medium) + 4 : 0)
-            + (state.CostVisible == Visibility.Visible ? Text(row.Cost, 11, FontWeights.Medium) + (row.PeakCost ? 16 : 7) : 0);
+        // A child line widens the panel by its tags, each up to 120 points, its title from 48 to 220, and its full
+        // readings, as the Mac's ChildTaskLine.
+        double Tag(string? value) => value == null ? 0 : Math.Min(TagWidthLimit, Text(value, 10, FontWeights.SemiBold) + 2 * TagPadding);
+        double Child(string? typeTag, string? nameTag, string title, string readings, HistorySpeed mode) => 22 + 12 + 20 + 8
+            + Tag(typeTag) + Tag(nameTag) + (typeTag != null && nameTag != null ? TaskLinePanel.TagGap : 0)
+            + (typeTag != null || nameTag != null ? TaskLinePanel.TagGap : 0) + Math.Clamp(Text(title, 12, FontWeights.SemiBold), TaskLinePanel.TitleMinimum, 220)
+            + (readings.Length > 0 ? TaskLinePanel.Gap + Text(readings, 11, FontWeights.Medium) : 0) + SpeedMark.Advance(mode, 11) + 4 + 6;
+        double runs = showsDelegations && row.DelegationsFolded != null ? 22 + 12 + 20 + 8 + Text(row.DelegationsFolded, 11, FontWeights.Medium) + 6 : 0;
+        foreach (var run in showsDelegations ? row.Delegations ?? [] : [])
+            runs = Math.Max(runs, Child(run.ModeTag, null, run.Title,
+                ChildReadings(run.RateText, run.CompactingSince != null ? run.Status : null, run.TurnTime, run.Model + (run.Effort == null ? "" : " " + run.Effort)),
+                run.SpeedMode));
+        bool subagents = showsDelegations && state.ShowsSubagents;
+        if (subagents && row.SubagentsFolded != null) runs = Math.Max(runs, 22 + 12 + 20 + 8 + Text(row.SubagentsFolded, 11, FontWeights.Medium) + 6);
+        foreach (var line in subagents ? row.SubagentLines ?? [] : [])
+            runs = Math.Max(runs, Child(line.TypeTag, line.NameTag, line.Title ?? line.Row.Title,
+                ChildReadings(line.RateText, line.Row.CompactingSince != null ? line.Row.Status : line.StatusText, line.Time, line.Model),
+                line.Model == null ? HistorySpeed.Unspecified : line.Row.SpeedMode));
+        if (state.OneLine) return Math.Max(runs, 22 + 10 + 18 + title);
+        double model = ModelWidth(state);
         double detail = Text(row.Status, 11, FontWeights.Medium)
             + (state.SubagentsVisible != Visibility.Visible ? 0 : state.HasDots ? 10 + 11 + 4 + Dots(DotLimit) : 24 + Text(row.SubagentText ?? "—", 11, FontWeights.Medium))
             + (state.SourceVisible == Visibility.Visible ? 10 + Text(row.SourceLabel, 11, FontWeights.Medium) + (row.SourceKind == null ? 0 : 14) : 0)
             + (state.DelegatedVisible == Visibility.Visible ? 20 + Text(row.DelegatedText, 10, FontWeights.SemiBold) : 0);
-        // A child line widens the panel by its tags, each up to 120 points, its title from 48 to 220, and its full
-        // readings, as the Mac's ChildTaskLine.
-        double Tag(string? value) => value == null ? 0 : Math.Min(TagWidthLimit, Text(value, 10, FontWeights.SemiBold) + 2 * TagPadding);
-        double Child(string? typeTag, string? nameTag, string title, string readings) => 22 + 12 + 20 + 8
-            + Tag(typeTag) + Tag(nameTag) + (typeTag != null && nameTag != null ? TaskLinePanel.TagGap : 0)
-            + (typeTag != null || nameTag != null ? TaskLinePanel.TagGap : 0) + Math.Clamp(Text(title, 12, FontWeights.SemiBold), TaskLinePanel.TitleMinimum, 220)
-            + (readings.Length > 0 ? TaskLinePanel.Gap + Text(readings, 11, FontWeights.Medium) : 0) + 4 + 6;
-        double runs = showsDelegations && row.DelegationsFolded != null ? 22 + 12 + 20 + 8 + Text(row.DelegationsFolded, 11, FontWeights.Medium) + 6 : 0;
-        foreach (var run in showsDelegations ? row.Delegations ?? [] : [])
-            runs = Math.Max(runs, Child(run.ModeTag, null, run.Title,
-                ChildReadings(run.RateText, run.CompactingSince != null ? run.Status : null, run.TurnTime, run.Model + (run.Effort == null ? "" : " " + run.Effort))));
-        bool subagents = showsDelegations && state.ShowsSubagents;
-        if (subagents && row.SubagentsFolded != null) runs = Math.Max(runs, 22 + 12 + 20 + 8 + Text(row.SubagentsFolded, 11, FontWeights.Medium) + 6);
-        foreach (var line in subagents ? row.SubagentLines ?? [] : [])
-            runs = Math.Max(runs, Child(line.TypeTag, line.NameTag, line.Title ?? line.Row.Title, ChildReadings(line.RateText, line.Row.CompactingSince != null ? line.Row.Status : line.StatusText, line.Time, line.Model)));
         return Math.Max(runs, 28 + 10 + 18 + Math.Max(title, detail + (model > 0 ? 16 + model : 0)));
     }
 }
@@ -629,6 +646,6 @@ internal sealed class TaskRowState(EngineTaskRow value, PanelOptions? options, U
     public string AccessibleName => string.Join(", ", new[] { Value.Provider, Value.Title, Value.Status,
         Value.CompactingSince == null ? ContextAccessibilityValue : null, Value.ProgressText,
         DotsShown ? Value.SubagentDotsText : null, Value.Source,
-        Value.Model, Value.Effort, RateText + RateUnit, Value.TurnTime, Value.Cost }.Where(s => !string.IsNullOrEmpty(s)));
+        Value.Model, Value.SpeedMode.Name(ui), Value.Effort, RateText + RateUnit, Value.TurnTime, Value.Cost }.Where(s => !string.IsNullOrEmpty(s)));
     private static Visibility Visible(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
 }

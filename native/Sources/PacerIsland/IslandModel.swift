@@ -1911,7 +1911,11 @@ final class IslandModel: ObservableObject {
             cycles[.claude] = claudeHistory
         }
         if isModuleEnabled(.deepseek) { homes[.deepseek] = [deepseekHome] }
-        return HistoryImportSources(homes: homes, files: MacFileSystem(), currentCycles: cycles) {
+        for definition in localHarnesses.definitions where isModuleEnabled(definition.descriptor.id) {
+            homes[definition.descriptor.id] = [localHarnessHome(definition)]
+            cycles[definition.descriptor.id] = localQuota[definition.descriptor.id]?.history
+        }
+        return HistoryImportSources(homes: homes, antigravityCLI: antigravityCLIHome, files: MacFileSystem(), currentCycles: cycles) {
             ClaudeApplicationResolver.remoteMirrorSessionIDs(claudeHome: $0)
                 .union(ClaudeApplicationResolver.desktopCloudSessionIDs())
         }
@@ -1919,7 +1923,9 @@ final class IslandModel: ObservableObject {
     private let historyHostTitles = HistoryHostTitles()
     var historyLookup: HistoryDetailLookup? {
         guard let historyRecorder else { return nil }
-        return HistoryDetailLookup(recorder: historyRecorder, homes: [.codex: home, .claude: claudeHome, .deepseek: deepseekHome],
+        var homes: [AgentProvider: URL] = [.codex: home, .claude: claudeHome, .deepseek: deepseekHome]
+        for definition in localHarnesses.definitions { homes[definition.descriptor.id] = localHarnessHome(definition) }
+        return HistoryDetailLookup(recorder: historyRecorder, homes: homes, antigravityCLI: antigravityCLIHome,
                                    files: MacFileSystem(), hostTitles: historyHostTitles)
     }
     private var remoteHistoryFactory: RemoteHistoryFactory?
@@ -1935,7 +1941,7 @@ final class IslandModel: ObservableObject {
         guard let historyRecorder, !stopped, !sleeping, !demo, isModuleEnabled(provider) else { return nil }
         let version = sourceGeneration(for: provider)
         if let existing = historySources[provider], existing.0 == version { return existing.1 }
-        let root = provider == .codex ? home : provider == .claude ? claudeHome : deepseekHome
+        let root = provider == .codex ? home : provider == .claude ? claudeHome : localHarnessHome(provider) ?? deepseekHome
         let source = historyRecorder.bind(provider, home: root)
         historySources[provider] = (version, source)
         readBackHistory()
@@ -2840,6 +2846,10 @@ final class IslandModel: ObservableObject {
         if localQuota[provider] != shown { localQuota[provider] = shown; now = Date() }
         else { redrawClock() }
         if shown.error == nil { resolveCompactPeriod(provider, snapshot: providerQuota(provider)) }
+        // As for Codex and Claude: an account that can't be read keeps its last reading.
+        if !showingRetainedQuota.contains(provider), !state.refreshing, state.error == nil || state.snapshot == nil {
+            historySource(provider)?.quota(state.snapshot)
+        }
         present(notices)
         onLayoutChange?()
     }
@@ -3485,6 +3495,7 @@ final class IslandModel: ObservableObject {
                 await monitor.updateRemoteProgress(self.isModuleEnabled(provider) && self.showsHarnessProgress(provider))
                 guard self.lifecycle.owns(ticket) else { return }
             }
+            await monitor.record(in: self.historySource(provider), remote: self.remoteHistory)
             await monitor.start(home: home, policy: policy) { [weak self] snapshot in
                 await self?.receiveLocalHarness(provider, snapshot: snapshot, home: home, version: version)
             }
@@ -3580,7 +3591,7 @@ final class IslandModel: ObservableObject {
         // An active import holds the homes selected when it started, even if
         // General has closed. Stop before disabling one of them.
         let nextProviders = configuredProviders
-        if HarnessRegistry.legacyIDs.contains(where: { isModuleEnabled($0) && !nextProviders.contains($0) }) {
+        if enabledProviders.contains(where: { !nextProviders.contains($0) }) {
             historyRecorder?.stopImport()
         }
         enabledProviders = nextProviders

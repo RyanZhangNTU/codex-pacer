@@ -147,20 +147,45 @@ package struct HistoryTokenBreakdown: Codable, Sendable, Equatable {
         }
     }
 }
-/// What some usage took of one service's weekly quota, in points.
+/// What some usage took of a service's weekly quota, in points. Usage that
+/// drew on several of its quotas keeps one share for each, since their points
+/// don't add up; the largest stands for them where only one can show.
 package struct HistoryShare: Codable, Sendable, Equatable {
+    /// Which of the service's quotas, for one with several.
+    package var group: String?
     package var points = 0.0
     /// The tokens it stands for and those among them without a known price,
     /// which leave the points too low.
     package var tokens = 0, unpriced = 0
-    package init(points: Double = 0, tokens: Int = 0, unpriced: Int = 0) {
-        self.points = points; self.tokens = tokens; self.unpriced = unpriced
+    /// The shares of the service's other quotas.
+    private var others: [HistoryShare]?
+    package init(points: Double = 0, tokens: Int = 0, unpriced: Int = 0, group: String? = nil) {
+        self.points = points; self.tokens = tokens; self.unpriced = unpriced; self.group = group
     }
+    private var empty: Bool { tokens == 0 && points == 0 && unpriced == 0 }
     package mutating func add(_ other: Self) {
-        points += other.points; tokens += other.tokens; unpriced += other.unpriced
+        guard group != other.group || others != nil || other.others != nil else {
+            points += other.points; tokens += other.tokens; unpriced += other.unpriced
+            return
+        }
+        for part in other.parts where !part.empty {
+            if empty, others == nil { self = part }
+            else if part.group == group { points += part.points; tokens += part.tokens; unpriced += part.unpriced }
+            else if let i = others?.firstIndex(where: { $0.group == part.group }) { others?[i].add(part) }
+            else { others = (others ?? []) + [part] }
+        }
+    }
+    /// One for each quota.
+    package var parts: [HistoryShare] {
+        guard let others else { return [self] }
+        var own = self
+        own.others = nil
+        return [own] + others
     }
     /// Shown only when unpriced tokens stay within 2% of all tokens.
-    package var shown: Double? { points > 0 && unpriced <= tokens / 50 ? points : nil }
+    package var shown: Double? {
+        parts.compactMap { $0.points > 0 && $0.unpriced <= $0.tokens / 50 ? $0.points : nil }.max()
+    }
 }
 package struct HistoryUsage: Codable, Sendable, Equatable {
     package var runningMS = 0, tasks = 0, requests = 0, peak = 0
@@ -327,7 +352,7 @@ package struct HistoryAnalytics: Sendable {
     let work: [HistoryWork]
     let allowances: [HistoryQuotaEstimator]
     /// Known already, for data without quota readings.
-    let points: [AgentProvider: HistoryQuotaPoint]
+    let points: [HistoryQuotaMeter: HistoryQuotaPoint]
     /// The gaps in which a service's whole record stopped. They end the
     /// evidence of its tasks, unless their time was read later. Even then a
     /// task that was not seen again has ended unseen.
@@ -338,13 +363,13 @@ package struct HistoryAnalytics: Sendable {
     let clock: Int
 
     package init(days: [HistoryDay], query: HistoryQuery, now: Date, calendar: Calendar = .current, pricing: HistoryPricing, since: Int = 0,
-                 points: [AgentProvider: HistoryQuotaPoint] = [:], lost: [AgentProvider: [Range<Int>]] = [:]) {
+                 points: [HistoryQuotaMeter: HistoryQuotaPoint] = [:], lost: [AgentProvider: [Range<Int>]] = [:]) {
         self.init(days: days, query: query, now: now, calendar: calendar, pricing: pricing, since: since, earlier: [:], points: points, lost: lost)
     }
 
     /// `earlier`: usage from days whose tasks are left out.
     init(days: [HistoryDay], query: HistoryQuery, now: Date, calendar: Calendar, pricing: HistoryPricing, since: Int,
-         earlier: [AgentProvider: [HistoryCharge]], points: [AgentProvider: HistoryQuotaPoint] = [:], prices: HistoryPrices = .init(),
+         earlier: [HistoryQuotaMeter: [HistoryCharge]], points: [HistoryQuotaMeter: HistoryQuotaPoint] = [:], prices: HistoryPrices = .init(),
          lost: [AgentProvider: [HistoryRange]] = [:]) {
         self.query = query; self.calendar = calendar; self.pricing = pricing; self.since = since; self.points = points; self.lost = lost
         let bounds = HistoryBounds(query, calendar: calendar, now: now)
@@ -367,7 +392,7 @@ package struct HistoryAnalytics: Sendable {
             let selected = query.provider == nil || query.provider == s.provider
             if selected, metered.contains(s.provider) {
                 for request in s.requests.values {
-                    charges[s.provider, default: []].append(HistoryCharge(request, provider: s.provider, pricing: pricing))
+                    charges[HistoryQuotaMeter(s.provider, model: request.model), default: []].append(HistoryCharge(request, provider: s.provider, pricing: pricing))
                 }
             }
             guard s.start < bounds.current.upperBound else { continue }
@@ -402,19 +427,27 @@ package struct HistoryAnalytics: Sendable {
         providers = services.sorted(by: HarnessRegistry.orderedBefore)
         folders = Array(projects.sorted { ($0.name, $0.host ?? "") < ($1.name, $1.host ?? "") }.prefix(512))
         work = tasks
-        for p in charges.keys { charges[p]?.sort { $0.at < $1.at } }
-        let grouped = Dictionary(grouping: samples, by: { $0.provider.rawValue + "/" + String($0.minutes) })
-        allowances = grouped.keys.sorted().compactMap { key in
-            guard let values = grouped[key], let p = values.first?.provider else { return nil }
-            var estimate = HistoryQuotaEstimator(samples: values, sortedCharges: charges[p] ?? [], newest: pricing.newest(p, at: asOf),
+        for meter in charges.keys { charges[meter]?.sort { $0.at < $1.at } }
+        struct Series: Hashable { let meter: HistoryQuotaMeter, minutes: Int }
+        let grouped = Dictionary(grouping: samples) { Series(meter: $0.meter, minutes: $0.minutes) }
+        let order = grouped.keys.sorted { a, b in
+            a.meter == b.meter ? a.minutes > b.minutes : HistoryQuotaMeter.orderedBefore(a.meter, b.meter)
+        }
+        allowances = order.compactMap { key in
+            guard let values = grouped[key] else { return nil }
+            var estimate = HistoryQuotaEstimator(samples: values, sortedCharges: charges[key.meter] ?? [], newest: pricing.newest(key.meter, at: asOf),
                                                  calendar: calendar, now: now.historyMS, through: asOf)
             estimate?.adopt(prices)
             return estimate
         }
     }
 
-    func weekly(_ p: AgentProvider) -> HistoryQuotaEstimator? {
-        allowances.first { $0.provider == p && $0.minutes == 10080 }
+    func weekly(_ meter: HistoryQuotaMeter) -> HistoryQuotaEstimator? {
+        allowances.first { $0.meter == meter && $0.minutes == 10080 }
+    }
+    /// All weekly quotas of a service.
+    func weeklies(_ p: AgentProvider) -> [HistoryQuotaMeter: HistoryQuotaEstimator] {
+        Dictionary(allowances.lazy.filter { $0.provider == p && $0.minutes == 10080 }.map { ($0.meter, $0) }, uniquingKeysWith: { first, _ in first })
     }
     func usage(_ items: [HistoryWork], in range: HistoryRange) -> HistoryUsage {
         var value = HistoryUsage()
@@ -440,12 +473,14 @@ package struct HistoryAnalytics: Sendable {
                     start = end
                 }
             }
-            let cycle = weekly(item.provider), known = points[item.provider]
+            let cycles = weeklies(item.provider)
             for r in s.requests.values where range.contains(r.at) {
                 value.requests += 1; value.tokens.add(r.tokens)
                 value.api.add(pricing.value(r, provider: s.provider))
                 if let cost = r.costNanoCNY { value.cny = (value.cny ?? 0) + Double(cost) / 1e9 }
                 else if s.provider == .deepseek { value.partial = true }
+                if let cost = r.creditMicros { value.credits = (value.credits ?? 0) + Double(cost) / 1e6 }
+                let meter = HistoryQuotaMeter(s.provider, model: r.model), cycle = cycles[meter], known = points[meter]
                 if cycle != nil || known != nil {
                     // A task that also used another account's quota, or ran
                     // before the first reading, has no share of its own.
@@ -455,9 +490,6 @@ package struct HistoryAnalytics: Sendable {
             }
             for tool in s.tools.values where range.contains(tool.start ?? 0) {
                 if let cost = tool.costNanoCNY { value.cny = (value.cny ?? 0) + Double(cost) / 1e9 }
-            }
-            if range.contains(s.start), let credits = s.creditMicros {
-                value.credits = (value.credits ?? 0) + Double(credits) / 1e6
             }
         }
         value.tasks = tasks.count
@@ -496,7 +528,7 @@ extension HistoryRecorder {
         let until = min(now.historyMS, bounds.end + 7 * HistoryShard.span)
         let interval = DateInterval(start: max(0, from).historyDate, end: until.historyDate)
         try Task.checkCancellation()
-        var days = [HistoryDay](), earlier = [AgentProvider: [HistoryCharge]]()
+        var days = [HistoryDay](), earlier = [HistoryQuotaMeter: [HistoryCharge]]()
         var metered = Set<AgentProvider>()
         let epoch = try await visitDays(in: interval, calendar: calendar, pricingRevision: pricing.revision) { key, parts, epoch in
             // The comparison cannot predate the recording generation. Older
@@ -517,7 +549,7 @@ extension HistoryRecorder {
                 let last = segment.requests.values.max { $0.at < $1.at }
                 if metered.contains(segment.provider) {
                     for r in segment.requests.values where r.id != last?.id {
-                        earlier[segment.provider, default: []].append(HistoryCharge(r, provider: segment.provider, pricing: pricing))
+                        earlier[HistoryQuotaMeter(segment.provider, model: r.model), default: []].append(HistoryCharge(r, provider: segment.provider, pricing: pricing))
                     }
                 }
                 segment.requests = last.map { [$0.id: $0] } ?? [:]

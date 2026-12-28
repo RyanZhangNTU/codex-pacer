@@ -41,6 +41,7 @@ public final class RemoteHistoryFactory: Sendable {
 
     var recordsCodex: Bool { records(.codex) }
     var recordsClaude: Bool { records(.claude) }
+    var recordsAntigravity: Bool { records(.antigravity) }
 
     private func records(_ provider: AgentProvider) -> Bool {
         recorder.queue.sync {
@@ -58,8 +59,10 @@ public final class RemoteHistoryFactory: Sendable {
 }
 
 enum RemoteHistoryReader: String, Sendable {
-    case codex, delegation, claude
-    var provider: AgentProvider { self == .claude ? .claude : .codex }
+    case codex, delegation, claude, antigravity
+    var provider: AgentProvider {
+        switch self { case .codex, .delegation: .codex; case .claude: .claude; case .antigravity: .antigravity }
+    }
 }
 
 struct RemoteHistoryHandshake: Sendable {
@@ -139,7 +142,7 @@ struct RemoteHistoryConnection: Sendable {
                     owner.codex = state.counterpart(slot)?.codex ?? RemoteCodexCoordinator()
                 }
                 state.connections[id]?.pinned = true
-                if host.transport == .ssh { state.resume.hosts[host.alias] = host.digest }
+                state.resume.hosts[host.alias] = host.digest
                 state.owners[slot] = owner
                 state.remember(host)
                 state.revision &+= 1
@@ -285,7 +288,11 @@ private struct RemoteHistorySlot: Hashable {
     }
 
     func session(_ raw: String, key: HistoryKey) -> String? {
-        let thread = reader.provider == .codex ? UUID(uuidString: raw)?.uuidString.lowercased() : ClaudeActivityRecord.identifier(raw)
+        let thread: String? = switch reader {
+        case .codex, .delegation: UUID(uuidString: raw)?.uuidString.lowercased()
+        case .claude: ClaudeActivityRecord.identifier(raw)
+        case .antigravity: AntigravitySession.cliConversation(raw) == nil ? AntigravityStore.uuid(raw) : raw
+        }
         guard let thread else { return nil }
         return key.digest("history-remote-session", reader.provider.rawValue, host, root, thread)
     }
@@ -534,7 +541,7 @@ extension HistoryRecorder {
         let floor = max(begin, retained), limit = now + 300_000
         let other = remote.counterpart(slot)
         let loss = recovered ? nil : batch.gaps.lazy.filter { $0 >= floor && $0 <= limit }.min()
-        for row in batch.rows where row.at >= floor && row.at <= limit && row.at < (loss ?? Int.max) {
+        for var row in batch.rows where row.at >= floor && row.at <= limit && row.at < (loss ?? Int.max) {
             guard row.thread.utf8.count <= 256, (row.parent?.utf8.count ?? 0) <= 256,
                   (1...256).contains(row.turn.utf8.count), let session = slot.session(row.thread, key: key) else { continue }
             let parent = row.parent.flatMap { slot.session($0, key: key) }
@@ -582,7 +589,13 @@ extension HistoryRecorder {
                     }
                     owner.open[id] = (session, row.at, row.thread)
                 }
-            case .tool(let tool):
+            case .tool(var tool):
+                // Antigravity repeats the start at completion. Only an earlier
+                // reader can supply a start from before this connection's floor.
+                if owner.reader == .antigravity, tool.end == row.at, let start = tool.start, start < floor {
+                    tool.start = nil
+                    row.fact = .tool(tool)
+                }
                 guard (1...512).contains(tool.id.utf8.count), (tool.parent?.utf8.count ?? 0) <= 512,
                       validTime(tool.start, relativeTo: row.at), validTime(tool.end, relativeTo: row.at),
                       (tool.start ?? floor) >= floor, (tool.end ?? floor) >= floor, validCount(tool.costNanoCNY) else { continue }
@@ -611,7 +624,8 @@ extension HistoryRecorder {
     /// join the same reply of the same turn. This finds the rest: a turn that
     /// the first read knew under another ID, and a copied conversation.
     private func repeats(_ row: HistoryObservation, id: String, owner: RemoteHistoryOwner, key: HistoryKey) -> Bool {
-        guard let recovery = owner.recovery else { return false }
+        // Antigravity counts the steps of each conversation from zero, and both reads name them alike.
+        guard owner.reader != .antigravity, let recovery = owner.recovery else { return false }
         let domain: String, raw: String
         switch row.fact {
         case .request(let request):

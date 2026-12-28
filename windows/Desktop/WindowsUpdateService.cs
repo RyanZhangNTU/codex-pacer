@@ -29,6 +29,9 @@ internal sealed class WindowsUpdateService : IAsyncDisposable
         // When the last check failed, kept until one succeeds so a restart still shows it, as on the Mac.
         CheckFailedKey = "PacerCheckFailedUtc";
     private readonly UpdateFeedClient? client;
+    private readonly PricingUpdates? pricing;
+    private DateTimeOffset nextPricing;
+    private CancellationTokenSource? pricingCheck;
     private readonly WindowsUpdateState? state;
     private readonly Func<DateTimeOffset> now;
     private readonly Action<Action> post;
@@ -77,10 +80,14 @@ internal sealed class WindowsUpdateService : IAsyncDisposable
     /// What Install would download: the patch when it applies to this
     /// installation, otherwise the full installer.
     internal WindowsUpdatePackage? CurrentOffer => offer == null ? null : incremental ? offer.AsIncremental() : offer;
-    internal WindowsUpdateService(Action<Action> post, UpdateFeedClient? client = null, WindowsUpdateState? state = null, Func<DateTimeOffset>? now = null)
+    internal WindowsUpdateService(Action<Action> post, UpdateFeedClient? client = null, WindowsUpdateState? state = null,
+        Func<DateTimeOffset>? now = null, PricingUpdates? pricing = null)
     {
         this.post = post; this.client = client; this.state = state; this.now = now ?? (() => DateTimeOffset.UtcNow);
+        this.pricing = pricing;
+        if (pricing != null) nextPricing = this.now() + TimeSpan.FromMinutes(1);
     }
+    internal Task LoadSavedPricingAsync() => pricing == null ? Task.CompletedTask : Task.Run(() => pricing.LoadSavedAsync(lifetime.Token));
     private void Publish(WindowsUpdateStatus value) { if (disposed) return; Status = value; Changed?.Invoke(value); }
     internal async Task InitializeAsync(WindowsUpdateChannel channel, WindowsInstallationIdentity identity, string language, bool automatic, Action installStarted)
     {
@@ -108,8 +115,25 @@ internal sealed class WindowsUpdateService : IAsyncDisposable
         return disposed ? null : notes;
     }
     internal Task<bool> CheckAsync() => CheckCore(manual: true);
-    internal Task<bool> CheckAutomaticIfDueAsync() => automatic && now() - lastCheck >= AutomaticInterval
-        ? CheckCore(manual: false) : Task.FromResult(false);
+    internal async Task<bool> CheckAutomaticIfDueAsync()
+    {
+        if (!automatic || disposed || installing || !Status.Available || Status.Busy) return false;
+        var time = now();
+        var app = time - lastCheck >= AutomaticInterval ? CheckCore(manual: false) : null;
+        if (pricing != null && pricingCheck == null && time >= nextPricing)
+        {
+            using var check = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            pricingCheck = check;
+            try
+            {
+                bool success = await Task.Run(() => pricing.CheckAsync(check.Token));
+                if (!check.IsCancellationRequested) nextPricing = now() + (success ? AutomaticInterval : TimeSpan.FromHours(1));
+            }
+            finally { pricingCheck = null; ArmAutomatic(); }
+        }
+        else if (app == null) ArmAutomatic();
+        return app != null && await app;
+    }
     private async Task<bool> CheckCore(bool manual)
     {
         if (client == null || disposed || installing || !Status.Available || Status.Busy || !await operations.WaitAsync(0)) return false;
@@ -256,7 +280,9 @@ internal sealed class WindowsUpdateService : IAsyncDisposable
         autoWake?.Cancel(); autoWake?.Dispose(); autoWake = null;
         if (disposed || !automatic || state == null || !Status.Available || Status.Busy || installing) return;
         var wake = new CancellationTokenSource(); autoWake = wake;
-        TimeSpan delay = AutomaticInterval - (now() - lastCheck);
+        var time = now();
+        TimeSpan delay = AutomaticInterval - (time - lastCheck);
+        if (pricing != null && pricingCheck == null && nextPricing - time < delay) delay = nextPricing - time;
         if (delay < TimeSpan.FromSeconds(1)) delay = TimeSpan.FromSeconds(1);
         _ = WakeAutomatic(delay, wake.Token);
     }
@@ -268,7 +294,14 @@ internal sealed class WindowsUpdateService : IAsyncDisposable
     internal async Task<bool> SetAutomaticAsync(bool value)
     {
         if (client == null || disposed || !Status.Available || !await operations.WaitAsync(0)) return false;
-        try { await Task.Run(() => state?.Write(AutomaticKey, value ? "1" : "0")).WaitAsync(TimeSpan.FromSeconds(3)); automatic = value; ArmAutomatic(); return true; }
+        try
+        {
+            await Task.Run(() => state?.Write(AutomaticKey, value ? "1" : "0")).WaitAsync(TimeSpan.FromSeconds(3));
+            automatic = value;
+            if (!automatic) pricingCheck?.Cancel();
+            ArmAutomatic();
+            return true;
+        }
         catch (Exception error) when (Recoverable(error)) { Publish(Status with { MessageKey = "windows.updates.failed" }); return false; }
         finally { operations.Release(); }
     }
@@ -286,7 +319,7 @@ internal sealed class WindowsUpdateService : IAsyncDisposable
     {
         if (disposed) return ValueTask.CompletedTask;
         disposed = true; autoWake?.Cancel(); autoWake?.Dispose(); lifetime.Cancel();
-        client?.Dispose();
+        client?.Dispose(); pricing?.Dispose();
         return ValueTask.CompletedTask;
     }
 }

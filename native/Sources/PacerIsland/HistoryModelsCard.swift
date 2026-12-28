@@ -2,20 +2,25 @@ import PacerCore
 import SwiftUI
 
 /// One model's speed over the period, and the table that picks the model and
-/// compares them all on one scale.
+/// compares them all on one scale. A model's Fast replies are a row of their own.
 struct HistoryModelsCard: View {
     @ObservedObject var state: HistoryPageState
     let overview: HistoryOverview
-    @State private var chosen: HistoryModelChoice?
+    @State private var chosen: Row?
     @State private var measure = Measure.speed
     @State private var focus: Int?
     private typealias F = HistoryFormat
+
+    private struct Row: Equatable {
+        let provider: AgentProvider, model: String, mode: HistorySpeed
+        init(_ m: HistoryModelStat) { provider = m.provider; model = m.model; mode = m.speedMode }
+    }
 
     /// Only live measurements carry a time to first token.
     enum Measure: String, CaseIterable { case speed, ttft }
 
     private var byHour: Bool { state.query.axis == .hour }
-    private var models: [HistoryModelStat] { Array(overview.models.prefix(8)) }
+    private var models: [HistoryModelStat] { Array(overview.models.prefix(10)) }
     private func bands(_ m: HistoryModelStat) -> [HistoryBand?] {
         switch measure {
         case .speed: byHour ? m.byHour : m.byDate
@@ -25,7 +30,7 @@ struct HistoryModelsCard: View {
     private func overall(_ m: HistoryModelStat) -> HistoryBand? { measure == .ttft ? m.ttft : m.speed }
     /// The chosen model, or the busiest one with a reading.
     private var model: HistoryModelStat? {
-        models.first { $0.provider == chosen?.provider && $0.model == chosen?.model } ?? models.first { overall($0) != nil } ?? models.first
+        models.first { Row($0) == chosen } ?? models.first { overall($0) != nil } ?? models.first
     }
     private func format(_ value: Double) -> String { measure == .ttft ? F.secondsCell(value) : F.rate(value) }
     private func tick(_ value: Double) -> String { value == 0 ? "0" : measure == .ttft ? F.seconds(value) : F.rate(value) }
@@ -65,6 +70,7 @@ struct HistoryModelsCard: View {
             HStack(spacing: 7) {
                 Circle().fill(color).frame(width: 9, height: 9)
                 Text(m.name).font(.system(size: 13, weight: .semibold))
+                SpeedMark(mode: m.speedMode, size: 13).foregroundStyle(color)
             }
             Text(shown.map { format($0.median) } ?? "—").historyValue(20)
             Text(shown.map { [most($0), count($0), focus == nil ? change(m) : nil].compactMap { $0 }.joined(separator: " · ") }
@@ -101,17 +107,21 @@ struct HistoryModelsCard: View {
         return VStack(spacing: 0) {
             row(nil, colors, top: top).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 5)
             ForEach(models.indices, id: \.self) { i in
-                let m = models[i], selected = m.provider == model?.provider && m.model == model?.model
+                let m = models[i], selected = Row(m) == model.map(Row.init)
                 HStack(spacing: 0) {
-                    Button { chosen = .init(provider: m.provider, model: m.model); focus = nil } label: {
+                    Button { chosen = Row(m); focus = nil } label: {
                         row(m, colors, top: top).padding(.leading, 10).frame(height: 34).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
                     Button {
-                        state.openTasks { $0.range = .span(overview.start, overview.end); $0.provider = m.provider; $0.model = m.model }
+                        let split = models.contains { $0.provider == m.provider && $0.model == m.model && $0.speedMode != m.speedMode }
+                        state.openTasks {
+                            $0.range = .span(overview.start, overview.end); $0.provider = m.provider; $0.model = m.model
+                            $0.speedMode = split ? m.speedMode : nil
+                        }
                     } label: {
                         Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
                             .frame(width: 26, height: 34).contentShape(Rectangle())
-                    }.buttonStyle(.plain).historyLink().accessibilityLabel(historyLabel("openTasks") + " " + m.name)
+                    }.buttonStyle(.plain).historyLink().accessibilityLabel([historyLabel("openTasks"), m.name, m.speedMode.name].compactMap { $0 }.joined(separator: " "))
                 }
                 .background(selected ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
@@ -123,6 +133,7 @@ struct HistoryModelsCard: View {
             HStack(spacing: 7) {
                 if let m { Circle().fill(colors.color(m.provider, m.model)).frame(width: 8, height: 8) }
                 Text(m?.name ?? historyLabel("model"))
+                if let m { SpeedMark(mode: m.speedMode, size: 12.5).foregroundStyle(colors.color(m.provider, m.model)) }
             }.frame(maxWidth: .infinity, alignment: .leading)
             Text(m.map { F.tokensCell(Double($0.usage.tokens.total)) } ?? historyLabel("tokens")).frame(width: 62, alignment: .trailing)
             Text(m.map { F.dollars($0.usage.apiDollars) } ?? historyLabel("value")).frame(width: 78, alignment: .trailing)

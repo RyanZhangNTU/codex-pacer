@@ -91,8 +91,12 @@ struct ActivityReplayTrace {
 
     /// Stored fields added after the capture. While unset they stay out of
     /// the digest, so the captured publications still apply; a value changes it.
-    private static let addedSinceCapture: Set<String> = ["historyRoute"]
+    private static let addedSinceCapture: Set<String> = ["historyRoute", "historyThread"]
     private static func unsetSinceCapture(_ child: Mirror.Child) -> Bool {
+        // The capture build predates HistorySpeed. Keep explicit tiers in the digest.
+        if child.label == "speedMode" || child.label == "nextSpeedMode" {
+            return String(describing: child.value) == "unspecified"
+        }
         guard let label = child.label, addedSinceCapture.contains(label) else { return false }
         let mirror = Mirror(reflecting: child.value)
         return mirror.displayStyle == .optional && mirror.children.isEmpty

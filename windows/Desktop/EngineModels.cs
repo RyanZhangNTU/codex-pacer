@@ -91,7 +91,7 @@ internal sealed record EngineTask(
     string? Model, string? Effort, double? TokensPerSecond, double? RateReportedAt,
     bool RateIsFresh, bool RateIsEstimated, double? FirstTokenLatency,
     double? StartedAt, bool Unread, bool Failed, double? TurnCost, double? TurnPeakCost,
-    EngineContextLevel? ContextLevel = null, double? CompactingSince = null);
+    EngineContextLevel? ContextLevel = null, double? CompactingSince = null, HistorySpeed SpeedMode = HistorySpeed.Unspecified);
 
 internal sealed record EngineRequest(string Id, string Provider, string ActivityId, string Kind, string Label, double DetectedAt);
 internal sealed record EngineSource(string Id, string Provider, bool Available, string Transport, string? Reason, ConnectionFailure? Failure = null,
@@ -273,7 +273,8 @@ internal sealed record EngineTaskRow(string Id, string Provider, string Title, s
     IReadOnlyList<string>? SubagentDots = null, string? SubagentDotsText = null,
     IReadOnlyList<EngineSubagentLine>? SubagentLines = null, string? SubagentsFolded = null,
     // On a Codex for Claude run's row: its mode as a tag (task, review, follow-up).
-    string? ModeTag = null, EngineContextLevel? ContextLevel = null, double? CompactingSince = null);
+    string? ModeTag = null, EngineContextLevel? ContextLevel = null, double? CompactingSince = null,
+    HistorySpeed SpeedMode = HistorySpeed.Unspecified);
 /// One subagent under its task: its own row for the icon and ring, its state
 /// (running, approval, input, completed, failed, stopped, unknown), its speed while it writes,
 /// and its time or how it ended. Its line shows its type and name as tags, its title,

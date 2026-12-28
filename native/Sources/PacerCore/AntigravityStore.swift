@@ -177,7 +177,8 @@ struct AntigravityStore {
         return Trajectory(id: trajectory, anchor: anchor, firstPlanner: first?.index, tail: tail, unresolved: open)
     }
 
-    func snapshot<T>(_ url: URL, _ body: (OpaquePointer) throws -> T) throws -> T {
+    /// `longer`: a worker beside the live readers may take its time.
+    func snapshot<T>(_ url: URL, longer: Bool = false, _ body: (OpaquePointer) throws -> T) throws -> T {
         guard files.metadata(url.deletingLastPathComponent())?.isDirectory == true,
               let before = files.metadata(url), before.isRegularFile else { throw Failure.missing }
         let wal = URL(fileURLWithPath: url.path + "-wal"), shm = URL(fileURLWithPath: url.path + "-shm")
@@ -185,12 +186,12 @@ struct AntigravityStore {
         case (nil, nil):
             let journal = URL(fileURLWithPath: url.path + "-journal")
             guard files.metadata(journal) == nil else { throw Failure.retrySoon }
-            let result = Result { try read(url.absoluteString + "?immutable=1", body) }
+            let result = Result { try read(url.absoluteString + "?immutable=1", longer: longer, body) }
             guard files.metadata(url) == before, files.metadata(wal) == nil, files.metadata(shm) == nil,
                   files.metadata(journal) == nil else { throw Failure.retrySoon }
             return try result.get()
         case let (walStamp?, shmStamp?) where walStamp.isRegularFile && shmStamp.isRegularFile:
-            let result = Result { try read(url.absoluteString + "?readonly_shm=1", body) }
+            let result = Result { try read(url.absoluteString + "?readonly_shm=1", longer: longer, body) }
             guard files.metadata(url)?.identity == before.identity, files.metadata(wal)?.identity == walStamp.identity,
                   files.metadata(shm)?.identity == shmStamp.identity else { throw Failure.retrySoon }
             return try result.get()
@@ -220,7 +221,7 @@ struct AntigravityStore {
         return name.description
     }()
 
-    func read<T>(_ uri: String, _ body: (OpaquePointer) throws -> T) throws -> T {
+    func read<T>(_ uri: String, longer: Bool = false, _ body: (OpaquePointer) throws -> T) throws -> T {
         guard let vfs = Self.readOnlyVFS else { throw Failure.unavailable }
         var connection: OpaquePointer?
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_URI
@@ -229,7 +230,7 @@ struct AntigravityStore {
         guard result == SQLITE_OK, let db = connection else { throw Failure.unavailable }
         sqlite3_busy_timeout(db, 25)
         guard sqlite3_exec(db, "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN", nil, nil, nil) == SQLITE_OK else { throw Failure.unavailable }
-        var budget = Budget()
+        var budget = longer ? Budget(seconds: 20, remaining: 100_000) : Budget()
         return try withUnsafeMutablePointer(to: &budget) { pointer in
             sqlite3_progress_handler(db, 1000, { context in
                 guard let budget = context?.assumingMemoryBound(to: Budget.self) else { return 1 }
@@ -241,7 +242,13 @@ struct AntigravityStore {
         }
     }
 
-    private struct Budget { let deadline = ProcessInfo.processInfo.systemUptime + 0.05; var remaining = 250 }
+    private struct Budget {
+        let deadline: TimeInterval
+        var remaining: Int
+        init(seconds: TimeInterval = 0.05, remaining: Int = 250) {
+            deadline = ProcessInfo.processInfo.systemUptime + seconds; self.remaining = remaining
+        }
+    }
 
     /// Reject views (which could read unrelated columns) and virtual/FTS tables.
     func requireTables(_ tables: [String], db: OpaquePointer) throws {

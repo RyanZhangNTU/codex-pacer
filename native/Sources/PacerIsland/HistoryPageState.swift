@@ -92,7 +92,7 @@ struct HistorySourceActions: Sendable {
     /// Overview's reads: the tasks that run now and the threads they gave to
     /// Codex, with what a point of each weekly quota is worth, and today without
     /// project names if they are hidden.
-    var liveTasks: @Sendable (Set<String>, [String: Range<Int>], [AgentProvider: HistoryQuotaPoint]) async throws -> HistoryLiveTasks = { _, _, _ in .init() }
+    var liveTasks: @Sendable (Set<String>, [String: Range<Int>], [HistoryQuotaMeter: HistoryQuotaPoint]) async throws -> HistoryLiveTasks = { _, _, _ in .init() }
     var today: @Sendable (Bool) async throws -> HistoryToday? = { _ in nil }
     /// What these open calls of a running task run, and these subagents' names.
     var running: @Sendable (String, [HistorySegment], Set<String>, Set<String>) async -> HistoryLiveDetail = { _, _, _, _ in .init() }
@@ -181,6 +181,8 @@ final class HistoryPageState: ObservableObject {
     @Published private(set) var failure: String?
     @Published var confirmsClear = false
     @Published var quotaProvider: AgentProvider?
+    /// Which of the service's quotas the page shows, for one with several.
+    @Published var quotaGroup: String?
     @Published var resetDetails = false
     let importStatus = HistoryImportStatus()
     var importRow: HistoryImportRow? {
@@ -492,11 +494,12 @@ final class HistoryPageState: ObservableObject {
     func filter(_ change: (inout HistoryTaskQuery) -> Void) {
         var selection = taskQuery
         change(&selection)
+        if selection.model != taskQuery.model { selection.speedMode = nil }
         if selection.provider != taskQuery.provider {
             selection.project = nil
             selection.host = nil
             if let model = selection.model, let provider = selection.provider,
-               !models.contains(HistoryModelChoice(provider: provider, model: model)) { selection.model = nil }
+               !models.contains(HistoryModelChoice(provider: provider, model: model)) { selection.model = nil; selection.speedMode = nil }
             folders = []
         }
         let term = selection.text.trimmingCharacters(in: .whitespacesAndNewlines)

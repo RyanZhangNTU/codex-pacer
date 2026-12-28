@@ -57,6 +57,26 @@ final class HistoryLiveTests: XCTestCase {
         return try XCTUnwrap(analytics.taskPage(row.id))
     }
 
+    /// Pacer restarted while the turn ran: the log it read back has the prompt
+    /// a little earlier or later than the live record.
+    func testATurnReadBackInPartStillBeginsWithItsMessage() throws {
+        let second = noon - 20 * minute
+        for early in [25, -25] {
+            let live = day()
+            var log = try XCTUnwrap(live.segments["s2"])
+            log.start = second - early; log.partial = true; log.marks = []
+            log.requests = log.requests.filter { $0.key == "r1" }; log.tools = [:]; log.compactions = []
+            var back = HistoryDay()
+            back.segments = ["s2": log]
+            let analytics = try HistoryAnalytics(days: [live, back], query: .init(.day, anchor: noon.historyDate), now: noon.historyDate,
+                                                 calendar: calendar, pricing: .bundled())
+            let page = try XCTUnwrap(analytics.taskPage("task")), start = min(second, second - early)
+            XCTAssertEqual(page.messages.map(\.at), [noon - 60 * minute, start], "\(early)")
+            XCTAssertEqual(page.live?.turnStart, start, "\(early)")
+            XCTAssertEqual(page.live?.turn.requests, 5, "\(early)")
+        }
+    }
+
     func testRunningTaskReadsItsTurnAndWhatStillRuns() throws {
         let page = try page(day(), now: noon)
         let live = try XCTUnwrap(page.live)
@@ -88,6 +108,17 @@ final class HistoryLiveTests: XCTestCase {
     func testWaitingForBackgroundWorkReadsAsBackground() throws {
         let live = try XCTUnwrap(try page(day(waiting: true), now: noon).live)
         XCTAssertEqual(live.state, .background)
+    }
+
+    func testAntigravityCommandOnTheLiveAndTaskPages() throws {
+        var task = day()
+        task.segments["s1"] = nil
+        task.segments["s2"]?.provider = .antigravity
+        task.segments["s2"]?.tools = ["call": .init(id: "call", name: "run_command", start: noon - minute)]
+        let page = try page(task, now: noon)
+        XCTAssertEqual(page.commandCount, 1)
+        XCTAssertEqual(page.live?.open.first?.isCommand, true)
+        XCTAssertEqual(page.live?.lastCommand?.id, "call")
     }
 
     /// Codex subagents whose main conversation is gone read live from the one shown.

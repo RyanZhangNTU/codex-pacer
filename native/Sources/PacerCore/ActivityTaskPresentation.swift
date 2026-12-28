@@ -197,6 +197,7 @@ public struct ActivityTaskRowPresentation: Sendable {
     public let rate: OutputEstimate?
     public let model: String
     public let effort: String?
+    package let speedMode: HistorySpeed
     public let turnTime: String?
     public let source: String?
     public let sourceLabel: String?
@@ -301,7 +302,7 @@ public struct ActivityTaskRowPresentation: Sendable {
             [row.progressRing?.accessibilityText, row.contextAccessibilityValue].compactMap { $0 }.joined(separator: ", ")
         }
         public var accessibilityText: String {
-            [typeTag, nameTag, title.isEmpty ? nil : title, rateText.map { $0 + " t/s" }, statusText, time, model].compactMap { $0 }.joined(separator: ", ")
+            [typeTag, nameTag, title.isEmpty ? nil : title, rateText.map { $0 + " t/s" }, statusText, time, model, row.speedMode.name].compactMap { $0 }.joined(separator: ", ")
         }
     }
     public struct FoldedSubagents: Equatable, Sendable {
@@ -447,6 +448,7 @@ public struct ActivityTaskRowPresentation: Sendable {
         rate = group?.displayedRate(at: now) ?? activity.displayedOutputEstimate(at: now)
         model = activity.modelName.map { Self.shortened(ModelDisplay.name($0, provider: activity.provider), limit: 22) } ?? activity.provider.displayName
         effort = activity.modelName == nil ? nil : activity.reasoningEffort.flatMap { ModelDisplay.effortLabel($0) }
+        speedMode = activity.speedMode == .unspecified ? activity.codexDelegation?.fast.map { $0 ? .fast : .standard } ?? .unspecified : activity.speedMode
         turnTime = Self.turnTimeText(activity, phase: phase, now: now)
         source = Self.sourceName(activity, options: options)
         sourceLabel = source.map { Self.middleTruncated($0, limit: 16) }
@@ -468,15 +470,20 @@ public struct ActivityTaskRowPresentation: Sendable {
         progressRing = TaskProgressRing.make(activity, phase: phase, enabled: options.progressRingProviders.contains(activity.provider), at: now,
             hasAttention: attention != nil, waitingForDependents: group?.isRunning == true && [.completed, .interrupted].contains(activity.phase))
         if let link = activity.codexDelegation {
-            delegationDetail = Self.delegationDetail(link, activity: activity, phase: phase, model: model, effort: effort, at: now)
+            delegationDetail = Self.delegationDetail(link, activity: activity, phase: phase, model: model, effort: effort, speed: speedMode, at: now)
         } else { delegationDetail = [] }
     }
     static func delegationDetail(_ link: CodexDelegationLink, activity: SessionActivity, phase: ActivityPhase,
-                                 model: String, effort: String?, at now: Date) -> [DelegationDetailLine] {
+                                 model: String, effort: String?, speed: HistorySpeed, at now: Date) -> [DelegationDetailLine] {
         func line(_ key: String, _ value: String) -> DelegationDetailLine { .init(label: L10n.text("delegation.detail." + key), value: value) }
         let access = L10n.text(link.worktree ? "delegation.worktree" : link.write ? "delegation.write" : "delegation.read_only")
         var lines = [line("mode", modeText(link.mode) + " · " + access)]
-        let speed = link.fast.map { L10n.text($0 ? "delegation.detail.fast" : "delegation.detail.standard") }
+        let speed: String? = switch speed {
+        case .unspecified: nil
+        case .standard: L10n.text("delegation.detail.standard")
+        case .fast: L10n.text("delegation.detail.fast")
+        case .ultrafast: speed.name
+        }
         lines.append(line("model", ([model] + [effort, speed].compactMap { $0 }).joined(separator: " · ")))
         let clock = L10n.format(link.started, Date.FormatStyle().hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
         let finished = phase != .running && link.status.finished
