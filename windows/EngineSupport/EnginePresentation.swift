@@ -40,6 +40,7 @@ struct EngineTaskRow: Codable, Equatable {
     let symbol: String
     let attention: String?
     let model: String
+    let speedMode: HistorySpeed
     let effort: String?
     let tokensPerSecond: Double?
     let rateText: String?
@@ -95,7 +96,8 @@ struct EngineTaskRow: Codable, Equatable {
         id = value.activity.id; provider = value.activity.provider.rawValue; title = value.title; status = value.status
         source = value.source; sourceLabel = value.sourceLabel; sourceKind = value.sourceKind
         phase = value.phase.rawValue; symbol = Self.symbol(value.symbol); attention = value.attention?.rawValue
-        model = value.model; effort = value.effort; tokensPerSecond = value.rate?.value; rateIsFresh = value.rate?.isFresh == true
+        model = value.model; speedMode = value.speedMode; effort = value.effort
+        tokensPerSecond = value.rate?.value; rateIsFresh = value.rate?.isFresh == true
         rateText = value.rateText; subagentText = value.subagentText
         ratePlaceholder = value.ratePlaceholder; turnTime = value.turnTime; subagents = value.subagents
         unread = value.unread; failed = value.activity.turnFailed; dimmed = value.dimmed; cost = value.cost; peakCost = value.peakCost

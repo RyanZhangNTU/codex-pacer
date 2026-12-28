@@ -230,6 +230,7 @@ struct CodexHistoryCursor {
             return prev.request
         }
         var r = pair ?? HistoryRequest(id: requestID, at: ms, tokens: .init(), partial: partial)
+        if r.speed == .unspecified { r.speed = a.speedMode }
         if exact || pair == nil { r.tokens.output = output }
         r.tokens.reasoning = TaskContextLevel.count(usage["reasoning_output_tokens"]) ?? r.tokens.reasoning
         if let input = TaskContextLevel.count(usage["input_tokens"]), let read = TaskContextLevel.count(usage["cached_input_tokens"]),

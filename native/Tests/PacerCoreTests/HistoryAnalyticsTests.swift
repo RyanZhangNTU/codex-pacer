@@ -526,13 +526,46 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(try source([a], q).periodPage().cache?.rewrites, 0)
     }
 
+    func testClaudeFastCacheRewritesCountWithoutAddingQuotaPoints() throws {
+        var s = segment("a", 0, 540)
+        func add(_ id: String, _ offset: Int, speed: HistorySpeed, scope: String) {
+            var r = request(id, monday + offset * hour, read: 1000, write: 20_000)
+            r.speed = speed; r.scope = scope
+            s.requests[id] = r
+        }
+        add("first", 0, speed: .fast, scope: "a")
+        add("standard", 2, speed: .standard, scope: "a")
+        let samples = (0...2).map { i in
+            HistoryQuota(provider: .claude, scope: "a", window: "w", minutes: 10080, reset: monday + 7 * HistoryShard.span,
+                         at: monday + 2 * hour + (i - 1) * 60_000, used: Double(i), rollout: true)
+        }
+        func cache() throws -> HistoryCache {
+            let data = try HistoryAnalytics(days: [.init(segments: ["a": s], quota: samples)],
+                query: .init(.day, anchor: monday.historyDate), now: now, calendar: calendar, pricing: .bundled())
+            return try XCTUnwrap(data.cache(in: data.current))
+        }
+        let points = try XCTUnwrap(cache().extra.first?.points)
+        XCTAssertGreaterThan(points, 0)
+        add("fast", 4, speed: .fast, scope: "a")
+        let mixed = try cache()
+        XCTAssertEqual(mixed.rewrites, 2)
+        XCTAssertEqual(mixed.extra.first?.points, points)
+        // A rewrite with no matching point still has a known plan cost.
+        add("other", 6, speed: .fast, scope: "b")
+        add("later", 8, speed: .fast, scope: "b")
+        let other = try cache()
+        XCTAssertEqual(other.rewrites, 3)
+        XCTAssertEqual(other.extra.first?.points, points)
+    }
+
     func testSeparateCNYCreditsServiceRulesAndPrivacy() throws {
         var d = segment("d", 30, 20, provider: .deepseek)
         d.requests["x"] = request("x", d.start)
         d.requests["x"]?.costNanoCNY = 120000000
         d.tools["t"] = .init(id: "t", name: "search", start: d.start + 5000, costNanoCNY: 5000000)
         var c = segment("c", 30, 20, provider: .workbuddy)
-        c.creditMicros = 2500000
+        c.requests["y"] = request("y", c.start)
+        c.requests["y"]?.creditMicros = 2500000
         var q = HistoryQuery(.week, anchor: monday.historyDate)
         let page = try source([c,d], q).periodPage()
         XCTAssertEqual(page.summary.spending.first { $0.unit == .credits }?.total, 2.5)

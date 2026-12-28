@@ -220,12 +220,17 @@ internal static class PreferencesChecks
             Check(store.Save(original), "Restore the original settings after Collaboration");
             // Every main-window page reopens where it was; older names are kept for the window to map.
             // Former editor pages read as Layout (PreferencesPersistenceChecks covers their tabs).
-            foreach (string pane in new[] { "overview", "history", "general", "appearance", "position", "layout", "notifications", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "about", "support", "reminders", "connections", "help", "whatsNew" })
+            Check(store.Save(original with { LastSettingsPane = "history" }) && store.Load().Value.LastSettingsPane == "tasks",
+                "A stored History destination follows the task records to Tasks");
+            foreach (string pane in new[] { "overview", "tasks", "stats", "quota", "general", "appearance", "position", "layout", "notifications", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "about", "support", "reminders", "connections", "help", "whatsNew" })
                 Check(store.Save(original with { LastSettingsPane = pane }) && store.Load().Value.LastSettingsPane == pane, "The settings page survives a save: " + pane);
             foreach (string pane in new[] { "collapseExpand", "showExpand" })
                 Check(store.Save(original with { LastSettingsPane = pane }) && store.Load().Value.LastSettingsPane == "position",
                     "An earlier settings page reopens Position & Expand: " + pane);
-            Check(store.Save(original with { LastSettingsPane = "future-page" }) && store.Load().Value.LastSettingsPane == "overview", "An unknown page opens Overview, as on the Mac");
+            Check(store.Save(original with { LastSettingsPane = "future-page" }), "Save an unknown page from a newer version");
+            var futurePane = store.Load();
+            Check(!futurePane.Unavailable && futurePane.Value is { LastSettingsPane: "overview", Language: "zh-Hans", HideProjects: true },
+                "An unknown page opens Overview and preserves the rest of the profile");
             Check(store.Save(original with { LastSettingsPane = "harness.workbuddy", DisabledHarnessProgress = ["workbuddy"],
                     HiddenTurnCredits = ["workbuddy"], HarnessHomes = new() { ["workbuddy"] = @"D:\WorkBuddyData" } })
                 && store.Load().Value is { LastSettingsPane: "harness.workbuddy", DisabledHarnessProgress: ["workbuddy"], HiddenTurnCredits: ["workbuddy"] } loaded

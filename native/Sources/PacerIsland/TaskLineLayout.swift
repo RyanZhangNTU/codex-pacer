@@ -105,7 +105,10 @@ struct ChildTaskLine: View {
                         }
                         if showModel, let model {
                             if rate != nil || status != nil || (showTime && time != nil) { Text(" · ") }
-                            Text(model).foregroundStyle(active ? row.activity.provider.tint : PacerPalette.secondary)
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                SpeedMark(mode: row.speedMode, size: 11)
+                                Text(model)
+                            }.foregroundStyle(active ? row.activity.provider.tint : PacerPalette.secondary)
                         }
                     }
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(PacerPalette.secondary)

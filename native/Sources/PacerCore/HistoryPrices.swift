@@ -5,7 +5,7 @@ import Foundation
 /// estimate, and a task takes the same share wherever it is shown.
 struct HistoryPrices: Equatable, Sendable {
     struct Window: Equatable, Sendable {
-        let provider: AgentProvider
+        let meter: HistoryQuotaMeter
         let scope: String
         /// Its first reading and, when it ended early, its last one.
         let first, last: Int
@@ -21,16 +21,16 @@ struct HistoryPrices: Equatable, Sendable {
         for estimate in estimates where estimate.minutes == 10080 {
             for cycle in estimate.cycles {
                 guard let point = cycle.point else { continue }
-                let known = old.dollars(cycle, provider: estimate.provider, scope: estimate.scope)
-                windows.append(Window(provider: estimate.provider, scope: estimate.scope, first: cycle.first.at,
+                let known = old.dollars(cycle, meter: estimate.meter, scope: estimate.scope)
+                windows.append(Window(meter: estimate.meter, scope: estimate.scope, first: cycle.first.at,
                                       last: cycle.interrupted ? cycle.last.at : cycle.reset, start: min(cycle.start, cycle.first.at),
                                       reset: cycle.reset, dollars: known.flatMap { abs(point / $0 - 1) < 0.005 ? $0 : nil } ?? point))
             }
         }
     }
-    func dollars(_ cycle: HistoryQuotaEstimator.Cycle, provider: AgentProvider, scope: String) -> Double? {
+    func dollars(_ cycle: HistoryQuotaEstimator.Cycle, meter: HistoryQuotaMeter, scope: String) -> Double? {
         windows.last {
-            $0.provider == provider && $0.scope == scope && abs($0.reset - cycle.reset) <= 60_000
+            $0.meter == meter && $0.scope == scope && abs($0.reset - cycle.reset) <= 60_000
                 && $0.first <= cycle.last.at && cycle.first.at <= $0.last
         }?.dollars
     }
@@ -43,14 +43,14 @@ struct HistoryPrices: Equatable, Sendable {
 }
 
 extension HistoryRecorder {
-    /// The shared estimate, made again after an hour.
+    /// The shared estimate, made again after an hour or once earlier logs were read.
     func prices(now: Date, calendar: Calendar, context: HistoryRollupCache.Context) async throws -> HistoryPrices {
         guard !context.scopes.isEmpty else { return .init() }
-        let known = rollupCache.prices(context)
-        if let known, abs(now.historyMS - known.at) < 3_600_000 { return known.prices }
+        let known = rollupCache.prices(context), backfills = rollupCache.backfills
+        if let known, known.backfills == backfills, abs(now.historyMS - known.at) < 3_600_000 { return known.prices }
         let data = try await analytics(HistoryQuery(.day, anchor: now), now: now, calendar: calendar)
         let prices = HistoryPrices(data.allowances, keeping: known?.prices ?? .init())
-        rollupCache.store(prices, at: now.historyMS, context: context)
+        rollupCache.store(prices, at: now.historyMS, backfills: backfills, context: context)
         return prices
     }
 }

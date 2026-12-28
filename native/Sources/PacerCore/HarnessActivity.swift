@@ -208,6 +208,9 @@ package protocol LocalHarnessMonitor: Sendable {
     func refresh() async
     func updatePolicy(_ policy: ActivityRefreshPolicy) async
     func stop() async
+    /// Where the tasks of the next `start` are recorded as well.
+    /// `remote`: the same for tasks on SSH hosts.
+    func record(in history: HistorySource?, remote: RemoteHistoryFactory?) async
     /// SSH hosts to read as well, for modules that read hosts.
     func updateRemoteTargets(_ targets: [RemoteActivityTarget]) async
     /// Whether the module's progress ring is on, for its plugin on SSH hosts.
@@ -215,6 +218,7 @@ package protocol LocalHarnessMonitor: Sendable {
 }
 
 package extension LocalHarnessMonitor {
+    func record(in history: HistorySource?, remote: RemoteHistoryFactory?) async {}
     func updateRemoteTargets(_ targets: [RemoteActivityTarget]) async {}
     func updateRemoteProgress(_ enabled: Bool) async {}
 }

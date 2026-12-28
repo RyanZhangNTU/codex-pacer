@@ -46,6 +46,10 @@ public enum ModelDisplay {
                 .joined(separator: " ")
             return provider == nil || provider == .deepseek ? name : "DeepSeek " + name
         }
+        // `gemini-4-neon` → Gemini 4 Neon, `glm-5.3-flash` → GLM 5.3 Flash, `hy4-flash` → Hy4 Flash.
+        if ["gemini", "glm", "hy3", "hy4"].contains(parts.first) {
+            return parts.map { $0 == "glm" ? "GLM" : $0.capitalized }.joined(separator: " ")
+        }
         return id
     }
 

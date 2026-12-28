@@ -127,9 +127,15 @@ struct HistoryLiveSection: View {
         let page: HistoryTaskPage
         let live: HistoryLiveTask
         private var candidates: [HistoryLiveCandidate] {
-            model.activities.compactMap(HistoryLiveCandidate.init)
+            guard page.task.origin == .delegated else { return model.activities.compactMap(HistoryLiveCandidate.init) }
+            // History knows the root, but the run's line gets its readings from the reviewer.
+            return model.taskGroups.flatMap(\.delegations).compactMap { run in
+                guard run.isCodexReviewRun, let root = run.codexDelegation?.rootThread else { return HistoryLiveCandidate(run) }
+                return .init(provider: run.provider, thread: root, id: run.id, remote: run.sourceHostID != nil)
+            }
         }
         var body: some View {
+            let candidates = candidates
             let match = state.liveIDs[page.task.id].flatMap { id in model.activities.first { $0.id == id } }
             HistoryLiveCard(state: state, page: page, live: live, island: { now in
                 match.map { ActivityTaskRowPresentation(activity: $0, unread: false,

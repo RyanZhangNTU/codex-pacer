@@ -16,6 +16,7 @@ struct OverviewExample {
     private(set) var activities: [SessionActivity] = []
     /// History ids to the island's.
     private(set) var ids: [String: String] = [:]
+    private var sessions: [AgentProvider: [String: String]] = [:]
     var commands: [String: String] = [:]
     private(set) var agents: [String: HistoryAgentName] = [:]
     /// What History finds of the tasks that ended.
@@ -190,7 +191,7 @@ struct OverviewExample {
         }
         if let delegation, let host {
             // Its Claude task is the one on the same host.
-            var link = CodexDelegationLink(parentID: ids["remote"] ?? "", label: delegation.label, mode: .task, write: true, worktree: false,
+            var link = CodexDelegationLink(parentID: ids["remote"] ?? "", label: delegation.label, mode: id == "run-3" ? .resume : .task, write: true, worktree: false,
                                            status: delegation.status, started: started.historyDate, reference: .ssh(sourceID: host, session: "remote", run: id))
             link.rootThread = thread
             link.ended = delegation.status == .running ? nil : since.historyDate
@@ -198,6 +199,35 @@ struct OverviewExample {
         }
         activities.append(value)
         ids[id] = value.id
+        sessions[segment.provider, default: [:]][thread] = segment.session
+    }
+
+    /// The root only starts. The reviewer does all the work and reports progress.
+    mutating func addReview(_ id: String, to owner: String, ended: Bool = false) {
+        let start = at - (ended ? 300_000 : 120_000), last = at - (ended ? 150_000 : 5_000)
+        let host = day.segments[owner]?.host
+        let root = HistorySegment(id: id, session: id, provider: .codex, host: host, start: start, last: start, partial: false,
+                                  marks: [.init(at: start, state: .running)], origin: .delegated, transport: host == nil ? .local : .ssh)
+        var child = work(id + "-reviewer", .codex, "gpt-6.3-astra", "notes-app", from: start + 100, to: last,
+                         context: 32_000, capacity: 272_000, host: host, ends: ended ? .completed : nil)
+        child.parent = id
+        child.markDelegated()
+        add(root); add(child)
+        island(id, root, title: "Review", .working(.thinking), started: start, since: start, effort: "high")
+        let run = activities.count - 1
+        let reference: ClaudeCodexDelegation.RunReference = activities[run].sourceHostID.map { .ssh(sourceID: $0, session: owner, run: id) }
+            ?? .local(URL(fileURLWithPath: "/sample/" + id))
+        var link = CodexDelegationLink(parentID: ids[owner]!, label: id, mode: .review, write: false, worktree: false,
+                                       status: ended ? .ok : .running, started: start.historyDate, reference: reference)
+        link.rootThread = activities[run].threadID
+        link.ended = ended ? last.historyDate : nil
+        activities[run].codexDelegation = link
+        island(child.id, child, title: "Reviewer", ended ? .finished : .working(.tool), started: child.start, since: last,
+               percent: 47, effort: "high", parent: ids[id])
+        let reviewer = activities.count - 1
+        activities[reviewer].consumeLive(["method": "metadata", "threadId": activities[reviewer].threadID!, "source": "subAgentReview",
+                                          "originator": ClaudeCodexDelegation.originator, "at": now.timeIntervalSince1970])
+        activities[reviewer].codexDelegation = link
     }
 
     /// A store with these records, kept since ten days ago.
@@ -224,12 +254,12 @@ struct OverviewExample {
 
     /// Reads that store; the island's ids, commands and names are the sample's.
     func actions(_ recorder: HistoryRecorder) -> HistorySourceActions {
-        let clock = now, ids = ids, commands = commands, agents = agents, titles = titles
+        let clock = now, sessions = sessions, commands = commands, agents = agents, titles = titles
         var actions = HistorySourceActions.local(recorder, lookup: nil, now: { clock })
         // A thread on a host has an id for each host it may be on; one of them has the records.
         actions.liveIDs = { candidates in
             candidates.reduce(into: [:]) { found, candidate in
-                guard let id = ids.first(where: { $0.value == candidate.id })?.key else { return }
+                guard let id = sessions[candidate.provider]?[candidate.thread] else { return }
                 for name in candidate.remote ? [id, id + "-elsewhere", id + "-nowhere"] : [id] { found[name] = candidate.id }
             }
         }
@@ -342,6 +372,35 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(runs.lines.map { given.runs[$0.id]?.task.id }, ["run-3", "run-4"], "Each opens its own page")
         XCTAssertEqual(state.day.today?.quota[.codex], 3)
         XCTAssertEqual(state.day.today?.quota[.claude], 8)
+    }
+
+    func testReviewsUseTheirRootForUsageAndOpening() async throws {
+        for owner in ["page", "remote"] {
+            var sample = OverviewExample()
+            for id in ["both", "child", "root", "done"] { sample.addReview(id, to: owner, ended: id == "done") }
+            // A hook may have shown only one of the two threads so far.
+            let shown = [owner, "both", "both-reviewer", "child-reviewer", "root", "done", "done-reviewer"].compactMap { sample.ids[$0] }
+            let activities = sample.activities.filter { shown.contains($0.id) }
+            let tasks = ActivityTaskPresentation(activities: activities, requests: [], inbox: CompletionInbox(), at: sample.now)
+            let name = testDefaultsName("overview-reviews")
+            defer { removeTestDefaults(name) }
+            let actions = sample.actions(sample.recorder(in: URL(fileURLWithPath: name).deletingLastPathComponent()))
+            let state = OverviewState()
+            state.setVisible(false)
+            state.connect(actions, hidden: false)
+            state.follow(.init(activities, in: tasks))
+            await state.read(actions)
+            let card = try XCTUnwrap(OverviewScreen.Listing(tasks, state, hidesProjects: false).cards.first)
+            let runs = try XCTUnwrap(card.task.branches.first { $0.kind == .codex })
+            func tokens(_ id: String) -> Int {
+                sample.day.segments[id + "-reviewer"]!.requests.values.compactMap(\.tokens.total).reduce(0, +)
+            }
+            let lines = ["both-reviewer", "child-reviewer", "root"].map { sample.ids[$0]! }
+            XCTAssertEqual(lines.map { card.runs[$0]?.task.id }, ["both", "child", "root"], owner)
+            XCTAssertEqual(lines.map { id in runs.lines.first { $0.id == id }?.usage?.tokens.total },
+                           [tokens("both"), tokens("child"), tokens("root")], owner)
+            XCTAssertEqual(runs.restUsage?.tokens.total, tokens("done"), owner)
+        }
     }
 
     /// Today stands on top and keeps its place while it is read.

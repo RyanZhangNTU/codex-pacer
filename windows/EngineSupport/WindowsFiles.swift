@@ -50,6 +50,10 @@ extension DeepSeekAPIKeyStore {
     @discardableResult public static func remove() -> Bool { WindowsCredentialStore().removeChecked() }
 }
 
+extension pacer_file_metadata {
+    var identity: String { "\(volume):\(file_low):\(file_high)" }
+}
+
 public struct WindowsFileSystem: CodexHookInspectionFiles {
     public init() {}
     public func metadata(_ url: URL, followingSymbolicLinks: Bool) -> PlatformFileMetadata? {
@@ -57,7 +61,7 @@ public struct WindowsFileSystem: CodexHookInspectionFiles {
         var info = pacer_file_metadata()
         guard pacer_read_file_metadata(WindowsFiles.wide(url), followingSymbolicLinks ? 1 : 0, &info) != 0 else { return nil }
         func date(_ ticks: UInt64) -> Date { Date(timeIntervalSince1970: Double(ticks) / 10_000_000 - 11_644_473_600) }
-        return .init(identity: "\(info.volume):\(info.file_low):\(info.file_high)", size: info.size,
+        return .init(identity: info.identity, size: info.size,
             modified: date(info.modified), created: date(info.created), isRegularFile: info.regular != 0, isDirectory: info.directory != 0,
             changeTicks: info.changed > 0 ? info.changed - 116_444_736_000_000_000 : nil)
     }

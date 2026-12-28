@@ -138,7 +138,7 @@ struct TaskRowView: View {
         let state = [unread ? L10n.text("common.not_viewed") : nil, status, presentation.isCompacting ? nil : presentation.contextAccessibilityValue,
                      progressRing?.accessibilityText, turnTime,
                      showsSubagentDots ? presentation.subagentDotsAccessibility : (subagents > 0 ? subagentText : nil), presentation.delegatedCount > 0 ? presentation.delegatedCountText : nil]
-        let model = [modelLabel, effortLabel.map { L10n.text("model.effort_help", $0) }].compactMap { $0 }.joined(separator: " ")
+        let model = [modelLabel, presentation.speedMode.name, effortLabel.map { L10n.text("model.effort_help", $0) }].compactMap { $0 }.joined(separator: " ")
         return activity.provider.displayName + ", " + L10n.text("activity.row_accessibility", name,
             state.compactMap { $0 }.joined(separator: ", "), sourceName ?? L10n.text("common.local")) + ", " + model + (activity.claudeCloud == nil || rate != nil ? ", " + performanceText : "")
             + (presentation.costAccessibility.map { ", " + $0 } ?? "")
@@ -314,6 +314,7 @@ struct TaskRowView: View {
                 .padding(.trailing, 3)
             }
             if showModel, options.shows(.model) {
+                SpeedMark(mode: presentation.speedMode, size: 11)
                 Text(modelLabel)
                 if let effortLabel { Text(effortLabel).opacity(0.62) }
             }

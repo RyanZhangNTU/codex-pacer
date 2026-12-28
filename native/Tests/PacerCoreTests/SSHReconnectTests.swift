@@ -247,7 +247,9 @@ extension SSHReconnectTests {
             let stop: Frame = ["kind": "delegationThreads", "threads": [String]()]
             await send(capability(runnerFirst), runner: runnerFirst)
             if runnerFirst { await send(follow, runner: true) }
-            let first = anchors + [runnerFirst ? count(50) : exact(50, "r")]
+            var first = anchors + [runnerFirst ? count(50) : exact(50, "r")]
+            first.insert(entry(15, "event_msg", ["type": "thread_settings_applied", "thread_id": Self.tid,
+                "thread_settings": ["service_tier": "fast"]]), at: 1)
             await send(log(0, 50, first, runner: runnerFirst), runner: runnerFirst)
             await send(capability(!runnerFirst), runner: !runnerFirst)
             if !runnerFirst { await send(follow, runner: true) }
@@ -272,6 +274,7 @@ extension SSHReconnectTests {
             XCTAssertEqual(segment.requests.count, 1)
             let request = try XCTUnwrap(segment.requests.values.first)
             XCTAssertEqual(request.tokens, .init(input: 110, read: 80, write: 10, output: 50, reasoning: 20))
+            XCTAssertEqual(request.speed, .fast)
             XCTAssertNil(request.scope); XCTAssertEqual(request.capacity, 500)
             XCTAssertEqual(segment.marks.map(\.state), [.running, .completed])
             XCTAssertEqual(segment.origin, .delegated)
@@ -283,6 +286,34 @@ extension SSHReconnectTests {
             XCTAssertEqual(Set(split.map(\.session)).count, 2)
             XCTAssertEqual(split.filter { $0.marks.last?.state == .gap }.count, 1)
             a.close(); b.close()
+        }
+    }
+
+    func testTierOnRemotePreludeSurvivesContextAndReattach() async throws {
+        for legacy in [false, true] {
+            let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { Self.baseline })
+            let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+            let pipe = factory.connect(target("fixture"), id: UUID())
+            var feed = RemoteCodexFeed()
+            func send(_ frame: Frame) async { await feed.receive(frame, bytes: 1024, from: pipe, reader: .codex) }
+            await send(capability())
+            var start: Frame = ["type": "task_started", "turn_id": "turn"]
+            if !legacy { start["_service_tier"] = "priority" }
+            var payload: Frame = ["type": "thread_settings_applied", "thread_id": Self.tid]
+            if !legacy { payload["thread_settings"] = ["service_tier": "default"] }
+            let settings = entry(25, "event_msg", payload)
+            await send(log(20, 50, [anchors[0], entry(20, "event_msg", start), settings, anchors[2], exact(50, "one")], prelude: 2))
+            let before = await segments(recorder)
+            XCTAssertEqual(before.first?.requests.values.first?.speed, legacy ? .unspecified : .fast)
+            try await recorder.clear()
+            let next = entry(70, "event_msg", ["type": "task_started", "turn_id": "second"], seconds: 3)
+            let reply = entry(80, "token_usage_record", ["thread_id": Self.tid, "turn_id": "second",
+                "response_id": "three", "usage": ["output_tokens": 20]], seconds: 4)
+            await send(log(50, 80, [exact(60, "two"), next, reply]))
+            let rows = await segments(recorder)
+            let requests = rows.flatMap { $0.requests.values }.sorted { $0.at < $1.at }
+            XCTAssertEqual(requests.map(\.speed), legacy ? [.unspecified, .unspecified] : [.fast, .standard])
+            pipe.close()
         }
     }
 

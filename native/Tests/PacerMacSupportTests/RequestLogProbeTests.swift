@@ -273,6 +273,7 @@ extension RequestLogProbeTests {
             XCTAssertEqual(b.compactions.count, 1)
             XCTAssertEqual(b.project, "fixture"); XCTAssertEqual(a.project, b.project)
             XCTAssertEqual(b.requests.count, 1)
+            XCTAssertEqual(b.requests.values.first?.speed, .fast)
             XCTAssertEqual(b.requests.values.first?.tokens.total, 250)
             XCTAssertEqual(Set(b.tools.values.compactMap(\.name)), ["exec_command", "mcp__pacer_progress__report_progress"])
             XCTAssertTrue(b.tools.values.allSatisfy { $0.start != nil && $0.end != nil })
@@ -300,6 +301,17 @@ extension RequestLogProbeTests {
           line(4,'event_msg',type='token_count',info=dict(last_token_usage=usage,total_token_usage=dict(usage,output_tokens=i*50),model_context_window=500),rate_limits=dict(credentials=secret))+
           line(4,'token_usage_record',response_id='r'+str(i),turn_id='turn',thread_id=tid,usage=usage))
     start=line(0,'session_meta',id=tid,originator='Codex Pacer',cwd='/'+secret+'/fixture',instructions=secret,title=secret)
+    def settings(tier,second=0):
+        return line(second,'event_msg',type='thread_settings_applied',thread_id=tid,
+                    thread_settings=dict(service_tier=tier,cwd=secret,permissions=secret,instructions=secret,model=secret))
+    known=('priority','fast','ultrafast','default')
+    for tier in known+(None,True,{},['fast'],'priority\n','unknown',secret,'x'*8000):
+        record=parse(settings(tier))
+        for projected in (record,delegated_record(record)):
+            want=dict(type='thread_settings_applied',thread_id=tid)
+            if tier in known:want['thread_settings']=dict(service_tier=tier)
+            assert projected['payload']==want
+    start+=settings('priority')
     start+=line(1,'event_msg',type='task_started',turn_id='turn')+line(2,'turn_context',model='gpt-test',turn_id='turn',instructions=secret)
     text=start+line(2,'response_item',type='message',role='user',content=secret)+request(1)
     for name,call in [('exec_command','one'),('mcp__pacer_progress__report_progress','two')]:
@@ -372,10 +384,12 @@ extension RequestLogProbeTests {
     assert all(a['end']==b['start'] for a,b in zip(rows(),rows()[1:]))
     assert [r['payload']['response_id'] for f in rows() for r in f['records'] if r['type']=='token_usage_record']==['r200','r201','r202']
     # A turn whose start is far behind the tail is still recognized by a new reader.
-    path.write_bytes(start+output(900000)*10+request(203));frames.clear()
+    path.write_bytes(start+settings('default',3)+output(900000)*10+request(203));frames.clear()
     tail.entries[tid].update(cursor=None);tail.dirty.add(tid);tail.due=1;tail.read(1,.1)
     seeds=rows()[0]['records'][:rows()[0]['prelude' if runner else 'preludeCount']]
     assert [r['payload'].get('turn_id') for r in seeds][-1]=='turn',seeds
+    assert len(seeds)==2 and seeds[1]['payload']['_service_tier']=='priority'
+    assert seeds[1]['payload']['_next_service_tier']=='default' and secret not in json.dumps(seeds)
     frames.clear();path.write_bytes(start);tail.dirty.add(tid);tail.due=1;tail.read(1,.1)
     assert rows()[0]['cut']
     frames.clear();path.write_bytes(b'');tail.dirty.add(tid);tail.due=1;tail.read(1,.1)

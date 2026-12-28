@@ -12,7 +12,45 @@ package enum HistoryState: Int, Sendable {
 }
 package enum HistoryQuality: Int, Sendable { case unavailable, observed, reported }
 package enum HistoryToolMode: Int, Sendable { case unknown, foreground, background }
-package enum HistorySpeed: Int, Codable, Sendable { case unspecified, standard, fast }
+package enum HistorySpeed: Int, Codable, Sendable {
+    case unspecified, standard, fast, ultrafast
+
+    static func codexSettings(_ outer: String?, _ payload: [String: Any], thread: String?) -> Self? {
+        guard outer == "event_msg", payload["type"] as? String == "thread_settings_applied",
+              let owner = payload["thread_id"] as? String, owner.lowercased() == thread else { return nil }
+        return Self(codexTier: (payload["thread_settings"] as? [String: Any])?["service_tier"])
+    }
+
+    init(codexTier: Any?) {
+        switch codexTier as? String {
+        case "default": self = .standard
+        case "priority", "fast": self = .fast
+        case "ultrafast": self = .ultrafast
+        default: self = .unspecified
+        }
+    }
+
+    init(claude value: Any?) {
+        switch value as? String {
+        case "standard": self = .standard
+        case "fast": self = .fast
+        default: self = .unspecified
+        }
+    }
+
+    /// A reply that names no speed counts as a standard one.
+    package var known: Self { self == .unspecified ? .standard : self }
+    /// The bolts beside a model at this speed.
+    package var bolts: Int { self == .fast ? 1 : self == .ultrafast ? 2 : 0 }
+    /// Said and written beside a faster model; standard speed goes unnamed.
+    package var name: String? {
+        switch self {
+        case .unspecified, .standard: nil
+        case .fast: L10n.text("collab.fast")
+        case .ultrafast: L10n.text("model.ultrafast")
+        }
+    }
+}
 package enum HistoryTrigger: Int, Sendable {
     case unknown, manual, automatic
     /// As Claude's transcripts and Codex's hooks name it.
@@ -60,6 +98,8 @@ package struct HistoryRequest: Equatable, Sendable {
     package var context: Int?
     package var capacity: Int?
     package var costNanoCNY: Int?
+    /// What the service charged in its account credits, in millionths.
+    package var creditMicros: Int?
     package var scope: String?
     package var partial = false
     package var origin: HistoryOrigin = .direct
@@ -101,8 +141,8 @@ package struct HistoryRequest: Equatable, Sendable {
             tokens = next.tokens
             if let exactOutput { tokens.output = exactOutput }
             at = next.at
-            speed = next.speed
-        }
+            if next.speed != .unspecified { speed = next.speed }
+        } else if speed == .unspecified { speed = next.speed }
         // A live observation wins over an imported envelope of the same response.
         let preferNext = imported == next.imported ? next.timing >= timing : !next.imported || start == nil
         if next.start != nil, preferNext {
@@ -116,6 +156,7 @@ package struct HistoryRequest: Equatable, Sendable {
         if model == nil || next.tokens.input != nil { model = next.model ?? model }
         context = next.context ?? context; capacity = next.capacity ?? capacity
         costNanoCNY = next.costNanoCNY ?? costNanoCNY
+        creditMicros = next.creditMicros ?? creditMicros
         // A linked import can supply a missing account; a later one never moves it.
         if scope == nil { scope = next.scope }
         partial = partial || next.partial
@@ -185,8 +226,6 @@ package struct HistorySegment: Equatable, Sendable {
     }
     var accountingOnly: Bool { !requests.isEmpty && requests.values.allSatisfy(\.accountingOnly) }
 
-    /// Matched charge per conversation request, supplied by credit-based collectors.
-    package var creditMicros: Int?
     package var origin: HistoryOrigin = .direct
     package var transport: HistoryTransport = .local
 
@@ -213,6 +252,37 @@ package struct HistorySegment: Equatable, Sendable {
         return !requests.isEmpty
     }
 }
+/// One of a service's quotas. Antigravity counts Gemini models and the others
+/// apart; every other service has one quota for all of its models.
+extension AgentProvider {
+    /// Antigravity and WorkBuddy offer several vendors' models.
+    package var mixesVendors: Bool { [.antigravity, .workbuddy, .workbuddyAI].contains(self) }
+}
+package struct HistoryQuotaMeter: Hashable, Sendable {
+    package let provider: AgentProvider
+    package let group: String?
+    package init(_ provider: AgentProvider, group: String? = nil) { self.provider = provider; self.group = group }
+    /// The quota that a model's requests count against.
+    package init(_ provider: AgentProvider, model: String?) {
+        self.init(provider, group: provider == .antigravity ? AntigravityQuotaGroup(model: model).rawValue : nil)
+    }
+    package static let codex = Self(.codex), claude = Self(.claude)
+
+    /// The group's name, for a service with several quotas.
+    package var groupName: String? {
+        group.flatMap { HarnessRegistry.descriptor(for: provider)?.quotaGroups?.name($0) }
+    }
+    /// "Codex", or "Antigravity · Gemini".
+    package var name: String { [provider.displayName, groupName].compactMap { $0 }.joined(separator: " · ") }
+    /// Its name within a sentence: "Antigravity (Gemini)".
+    package var phrase: String { groupName.map { L10n.text("history.quotaOf", provider.displayName, $0) } ?? provider.displayName }
+    package static func orderedBefore(_ a: Self, _ b: Self) -> Bool {
+        guard a.provider == b.provider else { return HarnessRegistry.orderedBefore(a.provider, b.provider) }
+        let ids = HarnessRegistry.descriptor(for: a.provider)?.quotaGroups?.ids ?? []
+        func place(_ group: String?) -> Int { group.flatMap(ids.firstIndex) ?? -1 }
+        return place(a.group) < place(b.group)
+    }
+}
 package struct HistoryQuota: Hashable, Sendable {
     package var provider: AgentProvider
     package var scope: String
@@ -221,11 +291,14 @@ package struct HistoryQuota: Hashable, Sendable {
     package var reset: Int?
     package var at: Int
     package var used: Double
+    /// Which of the service's quotas it is, for one with several.
+    package var group: String?
     package var serviceWide = true
     package var rollout = false
     package var gap = false
     package var redeemed = false
     package var plan: String?
+    package var meter: HistoryQuotaMeter { .init(provider, group: group) }
 }
 /// One graph per reader or set of home-scoped digests. An ancestor can
 /// arrive after a child, in another file, checkpoint or UTC day.
@@ -320,7 +393,6 @@ package struct HistoryDay: Equatable, Sendable {
                 old.parent = next.parent ?? old.parent
                 if next.origin == .delegated { old.origin = .delegated }
                 if old.transport == .local { old.transport = next.transport }
-                old.creditMicros = next.creditMicros ?? old.creditMicros
                 if let at = next.contextAt, at >= (old.contextAt ?? 0) {
                     old.context = next.context; old.contextAt = at; old.capacity = next.capacity
                 }

@@ -12,7 +12,8 @@ namespace CodexPacer.Windows;
 
 internal sealed class EngineClient : IAsyncDisposable
 {
-    private const int Version = 1, MaximumFrame = 1024 * 1024;
+    private const int Version = 1, MaximumSnapshot = 1024 * 1024;
+    private const int MaximumFrame = 8 * 1024 * 1024 + 1024; // Result plus its envelope.
     // These requests carry JSON inside strings. Escape quotes once so the largest bars fit the pipe.
     private static readonly JsonSerializerOptions ShellWire = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
@@ -62,6 +63,7 @@ internal sealed class EngineClient : IAsyncDisposable
     internal bool IsAddressGuarded => launched?.Guarded == true;
     internal bool IsConnectionClosed => disposing || connectionClosed;
     internal event Action<EngineSnapshot>? Snapshot;
+    internal event Action<HistoryImport>? HistoryImport;
     internal event Action? TaskAlertSound;
     internal event Action<string>? Status;
     internal event Action<EngineHostRequest>? HostRequest;
@@ -74,13 +76,14 @@ internal sealed class EngineClient : IAsyncDisposable
             () => { connectionClosed = true; job?.Dispose(); });
     }
 
-    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false, bool demoCodexWindows = false, bool demoAlertSound = false)
+    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false, bool demoCodexWindows = false, bool demoAlertSound = false, string? historyFixture = null)
     {
         if (process != null) throw new InvalidOperationException("Engine already started.");
         this.crashLog = crashLog;
         callbacks = SynchronizationContext.Current;
         if (referenceFixture && !demo) throw new ArgumentException("Reference fixtures require demo mode.");
         if (kernelTimeFixture && !referenceFixture) throw new ArgumentException("The kernel time fixture requires offline reference inputs.");
+        if (historyFixture != null && !referenceFixture) throw new ArgumentException("A History fixture requires offline reference inputs.");
         if (claudeWebFixture && (!demo || !referenceFixture)) throw new ArgumentException("Claude web fixtures require the offline reference mode.");
         if (notificationQa != null && (!demo || !referenceFixture)) throw new ArgumentException("Notification fixtures require offline reference inputs.");
         executable = Path.GetFullPath(executable);
@@ -102,6 +105,7 @@ internal sealed class EngineClient : IAsyncDisposable
         if (demo && demoAntigravityGuide) start.ArgumentList.Add("--demo-antigravity-guide");
         if (referenceFixture) start.ArgumentList.Add("--reference-fixture");
         if (kernelTimeFixture) start.ArgumentList.Add("--kernel-time-fixture");
+        if (historyFixture != null) { start.ArgumentList.Add("--history-fixture"); start.ArgumentList.Add(Path.GetFullPath(historyFixture)); }
         if (claudeWebFixture) start.ArgumentList.Add("--claude-web-fixture");
         if (readOnlyDiagnostics) start.ArgumentList.Add("--read-only-diagnostics");
         if (notificationQa is Guid qa) { start.ArgumentList.Add("--notification-qa"); start.ArgumentList.Add(qa.ToString("D")); }
@@ -289,6 +293,12 @@ internal sealed class EngineClient : IAsyncDisposable
         if (root.GetProperty("protocolVersion").GetInt32() != Version) throw new InvalidDataException("Protocol version mismatch.");
         switch (root.GetProperty("type").GetString())
         {
+            case "historyImport":
+                if (!initialized) throw new InvalidDataException("History import before initialization.");
+                if (root.GetProperty("import").Deserialize<HistoryImport>(Json) is not { Valid: true } progress)
+                    throw new InvalidDataException("Invalid history import.");
+                Publish(() => HistoryImport?.Invoke(progress));
+                break;
             case "taskAlertSound":
                 if (!ready.Task.IsCompletedSuccessfully) throw new InvalidDataException("Task alert sound before handshake.");
                 Publish(() => TaskAlertSound?.Invoke());
@@ -328,8 +338,11 @@ internal sealed class EngineClient : IAsyncDisposable
                 string code = root.GetProperty("code").GetString() ?? "engineError";
                 if (code.Length > 64 || code.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
                     throw new InvalidDataException("Invalid engine error code.");
-                if (root.TryGetProperty("id", out var errorId) && errorId.GetString() is string commandId
-                    && pending.TryGetValue(commandId, out var failure)) failure.TrySetException(new EngineCommandException(code));
+                // A command error belongs to its caller even if the caller cancelled or timed out.
+                if (root.TryGetProperty("id", out var errorId) && errorId.GetString() is string commandId)
+                {
+                    if (pending.TryGetValue(commandId, out var failure)) failure.TrySetException(new EngineCommandException(code));
+                }
                 else Publish(() => Status?.Invoke("engineError"));
                 break;
             default: throw new InvalidDataException("Unknown engine message.");
@@ -340,6 +353,7 @@ internal sealed class EngineClient : IAsyncDisposable
     /// each one's notices. Renderers coalesce on their own side.
     private void ReceiveSnapshot(ReadOnlySpan<byte> frame)
     {
+        if (frame.Length > MaximumSnapshot) throw new InvalidDataException("Snapshot limit exceeded.");
         if (!ready.Task.IsCompletedSuccessfully) throw new InvalidDataException("Snapshot before handshake.");
         var snapshot = JsonSerializer.Deserialize<EngineSnapshot>(frame, Json) ?? throw new InvalidDataException("Empty snapshot.");
         if (snapshot.Tasks == null || snapshot.Requests == null || snapshot.Sources == null || snapshot.Quota == null || snapshot.Notices == null)

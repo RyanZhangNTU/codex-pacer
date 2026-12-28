@@ -305,7 +305,8 @@ final class CodexHookHostTests: XCTestCase {
         hooks.advance(600)
         hooks.releaseRetry(after: 600)
         let recovered = try await TestWait.until {
-            guard let current = try self.store(home).load() else { return false }
+            // A read can meet the moment in which the file is replaced.
+            guard let current = try? self.store(home).load() else { return false }
             return current.configSHA256 != verified.configSHA256
         }
         XCTAssertTrue(recovered)

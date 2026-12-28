@@ -165,17 +165,30 @@ struct RemoteCodexAnchor {
     let generation: String
     let offset: Int
     var meta, turn: [String: Any]?
+    var speed: HistorySpeed = .unspecified
+    var nextSpeed: HistorySpeed = .unspecified
 
     init(_ row: RemoteCodexRange) {
         generation = row.generation; offset = row.end
         meta = row.anchor?.meta; turn = row.anchor?.turn
-        for record in row.records {
-            guard let p = record["payload"] as? [String: Any] else { continue }
+        speed = row.anchor?.speed ?? .unspecified
+        nextSpeed = row.anchor?.nextSpeed ?? .unspecified
+        for (index, record) in row.records.enumerated() {
+            guard let p = record["payload"] as? [String: Any],
+                  p["thread_id"].map({ ($0 as? String)?.lowercased() == row.thread }) ?? true else { continue }
             if record["type"] as? String == "session_meta" {
                 meta = (p["id"] as? String)?.lowercased() == row.thread ? record : nil
                 turn = nil
+            } else if let tier = HistorySpeed.codexSettings(record["type"] as? String, p, thread: row.thread) {
+                nextSpeed = tier
             } else if record["type"] as? String == "turn_context" ||
                         record["type"] as? String == "event_msg" && p["type"] as? String == "task_started" {
+                if index < row.prelude {
+                    speed = HistorySpeed(codexTier: p["_service_tier"])
+                    nextSpeed = HistorySpeed(codexTier: p["_next_service_tier"])
+                } else if (turn?["payload"] as? [String: Any])?["turn_id"] as? String != p["turn_id"] as? String {
+                    speed = nextSpeed
+                }
                 turn = record
             } else if ["turn_aborted", "task_complete"].contains(p["type"] as? String ?? "") { turn = nil }
         }
@@ -337,6 +350,8 @@ final class RemoteCodexCoordinator {
                 state.activity.consume(seed)
                 state.cursor.live(seed, activity: state.activity, since: .max, into: &batch)
             }
+            state.activity.speedMode = anchor.speed
+            state.activity.nextSpeedMode = anchor.nextSpeed
             state.activity.markPartialRate()
         }
         state.consume(row, first: first, since: span.from, now: now, into: &batch)

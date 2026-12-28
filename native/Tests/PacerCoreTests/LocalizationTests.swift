@@ -68,7 +68,6 @@ final class LocalizationTests: XCTestCase {
             var keys = ["welcome.module.\(id)_missing", "\(id).progress_ring_help", "main.search.\(id)", "module.\(id).summary",
                         "panel.block.\(id)", "panel.block_detail.\(id)"]
             if descriptor.reportsAccountCredits {
-                keys += ["main.history.\(id)_week", "main.history.\(id)_empty"]
                 keys += ["title", "prompt", "prompt_detail", "signed_in", "signed_in_detail"].map { "\(id).login.\($0)" }
             }
             for key in keys { XCTAssertNotNil(english[key], key) }

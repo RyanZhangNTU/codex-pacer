@@ -240,7 +240,9 @@ public actor LocalActivityReader {
                     // contiguous read's earlier turns in History as well.
                     initialHistory = activity
                 }
-                recoverTurnAnchor(handle: handle, size: size, into: &activity)
+                if history == nil || size <= UInt64(startup) {
+                    recoverTurnAnchor(handle: handle, size: size, into: &activity)
+                }
                 if activity.turnID == nil { initialHistory = nil }
                 cursor = Cursor(offset: 0, fragment: Data(), activity: activity, identity: identity)
             }
@@ -268,9 +270,13 @@ public actor LocalActivityReader {
                 current.offset = size - UInt64(budget)
                 current.fragment.removeAll()
                 if !attaching { current.attention.reset() }
-                if !attaching && !sameTurn {
-                    current.activity.markDiscontinuity()
-                    recoverTurnAnchor(handle: handle, size: size, into: &current.activity)
+                if !sameTurn, !attaching || history != nil {
+                    if !attaching { current.activity.markDiscontinuity() }
+                    // History needs the turn at the start of the tail. Later turns are read in order.
+                    recoverTurnAnchor(handle: handle, size: size, before: history == nil ? nil : current.offset, into: &current.activity)
+                    if !attaching, let turn = previous.turnID, turn == current.activity.turnID, previous.speedMode != .unspecified {
+                        current.activity.speedMode = previous.speedMode
+                    }
                 }
                 if current.activity.turnID != nil { current.gap = nil }
                 dropPartial = true
@@ -306,7 +312,11 @@ public actor LocalActivityReader {
                         current.activity.consume(value)
                         if let history {
                             initialHistory?.consume(value)
-                            if let turn = initialHistory?.turnID, turn == current.activity.turnID { initialHistory = nil }
+                            if let initial = initialHistory, let turn = initial.turnID, turn == current.activity.turnID {
+                                current.activity.speedMode = initial.speedMode
+                                current.activity.nextSpeedMode = initial.nextSpeedMode
+                                initialHistory = nil
+                            }
                             current.historyCursor.live(value, activity: owned(initialHistory ?? current.activity), since: history.since, into: &batch)
                         }
                         if current.activity.turnID != nil { current.gap = nil }
@@ -501,9 +511,18 @@ public actor LocalActivityReader {
         return false
     }
     /// Replay the latest turn's start and matching context within the 8 MiB scan budget.
-    private func recoverTurnAnchor(handle: FileHandle, size: UInt64, into activity: inout SessionActivity) {
-        var offset = size
-        let floor = size > 8 * 1024 * 1024 ? size - 8 * 1024 * 1024 : 0
+    private func recoverTurnAnchor(handle: FileHandle, size: UInt64, before tail: UInt64? = nil, into activity: inout SessionActivity) {
+        var offset = tail ?? size
+        // The tail discards its first, possibly split, line.
+        if let tail, (try? handle.seek(toOffset: tail)) != nil,
+           let bytes = try? handle.read(upToCount: Int(min(1 << 20, size - tail))), let end = bytes.firstIndex(of: 10) {
+            offset += UInt64(end + 1)
+        }
+        let floor = offset > Self.boundaryScanLimit ? offset - Self.boundaryScanLimit : 0
+        var foundStart = false, laterSpeed: HistorySpeed?, contextSpeed: HistorySpeed?
+        defer {
+            if let laterSpeed { activity.nextSpeedMode = laterSpeed }
+        }
         var fragment = Data()
         var latestContext: (turn: String, record: [String: Any])?
         var firstTimes: [String: Double] = [:]
@@ -514,11 +533,22 @@ public actor LocalActivityReader {
                 var data = try handle.read(upToCount: Int(offset - start)) ?? Data()
                 data.append(fragment)
                 let lines = data.split(separator: 10, omittingEmptySubsequences: false)
-                for line in lines.dropFirst().reversed() {
-                    guard line.count <= 1024 * 1024,
-                          line.range(of: Data("turn_context".utf8)) != nil || line.range(of: Data("task_started".utf8)) != nil || line.range(of: Data("item_completed".utf8)) != nil,
+                for line in lines.dropFirst(start == 0 ? 0 : 1).reversed() {
+                    guard line.count <= 1024 * 1024 else { continue }
+                    let settings = tail != nil && line.range(of: Data("thread_settings_applied".utf8)) != nil
+                    guard settings || !foundStart && (line.range(of: Data("turn_context".utf8)) != nil ||
+                          line.range(of: Data("task_started".utf8)) != nil || line.range(of: Data("item_completed".utf8)) != nil),
                           var value = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                          var payload = value["payload"] as? [String: Any], let turn = payload["turn_id"] as? String else { continue }
+                          var payload = value["payload"] as? [String: Any] else { continue }
+                    if let speed = HistorySpeed.codexSettings(value["type"] as? String, payload, thread: activity.threadID) {
+                        if foundStart {
+                            activity.speedMode = speed; activity.nextSpeedMode = speed
+                            return
+                        }
+                        if latestContext != nil, contextSpeed == nil { contextSpeed = speed }
+                        if laterSpeed == nil { laterSpeed = speed }
+                    }
+                    guard !foundStart, let turn = payload["turn_id"] as? String else { continue }
                     if value["type"] as? String == "event_msg", payload["type"] as? String == "item_completed",
                        payload["thread_id"] as? String == activity.threadID, let ms = SessionActivity.loggedFirstOutput(payload), ms.isFinite,
                        let stamp = value["timestamp"] as? String, let reported = SessionActivity.parseDate(stamp),
@@ -536,7 +566,9 @@ public actor LocalActivityReader {
                         }
                         activity.consume(value)
                         if let latestContext, activity.turnID == turn { activity.consume(latestContext.record) }
-                        return
+                        if tail == nil { return }
+                        // The last settings before the start belong to this turn.
+                        foundStart = true
                     }
                 }
                 fragment = lines.first.map { Data($0) } ?? Data()
@@ -544,7 +576,10 @@ public actor LocalActivityReader {
                 offset = start
             } catch { return }
         }
-        if let latestContext { activity.consume(latestContext.record) }
+        if !foundStart, let latestContext {
+            if let contextSpeed { activity.nextSpeedMode = contextSpeed }
+            activity.consume(latestContext.record)
+        }
     }
 
 }

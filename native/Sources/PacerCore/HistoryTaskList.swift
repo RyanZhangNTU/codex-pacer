@@ -90,6 +90,8 @@ package struct HistoryTaskQuery: Sendable {
     package var project, host: String?
     /// The latest model of the task's main conversation, as stored.
     package var model: String?
+    /// The speed of its latest reply, for a model with separate rows in Stats.
+    package var speedMode: HistorySpeed?
     /// A Stats heat map cell: weekday from Monday times 24, plus the local hour.
     package var slot: Int?
     package var source: HistoryTaskSource?
@@ -97,6 +99,8 @@ package struct HistoryTaskQuery: Sendable {
     package var text = ""
     package var names = HistoryMachineNames()
     package var hideProjectNames = false
+    /// What the task list calls this computer, which a search also finds.
+    package var localName: String?
     // The host matches already displayed titles. Only keyed session IDs cross this boundary.
     package var titleMatches = Set<String>()
 
@@ -113,12 +117,13 @@ package struct HistoryTaskQuery: Sendable {
 
     func matches(_ row: HistoryTaskRow, calendar: Calendar = .current) -> Bool {
         if let model, row.model != model { return false }
+        if let speedMode, row.speedMode != speedMode { return false }
         if let slot, !Self.overlaps(row, slot: slot, calendar: calendar) { return false }
         if let source, !source.matches(row) { return false }
         if let result, row.result != result { return false }
         let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if term.isEmpty || (!hideProjectNames && titleMatches.contains(row.id)) { return true }
-        let tag = row.sourceTag(hideProjectNames ? .init() : names) ?? L10n.text("history.onDevice")
+        let tag = row.sourceTag(hideProjectNames ? .init() : names) ?? localName ?? L10n.text("history.onDevice")
         let labels = [hideProjectNames ? nil : row.project, row.model, row.model.map { ModelDisplay.name($0, provider: row.provider) }, tag]
         return labels.compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(term) }
     }
@@ -138,13 +143,14 @@ package struct HistoryTaskQuery: Sendable {
     }
 
     /// The Day query for a task row; through its last day for a task listed once.
+    /// `last` is the end of the day for a task that went on past the listed days.
     package func dayQuery(_ day: Int, through last: Int? = nil, calendar: Calendar = .current) -> HistoryQuery {
         var query = HistoryQuery(.day, anchor: day.historyDate, provider: provider, project: project)
         query.host = host
         query.hideProjectNames = hideProjectNames
         if let last {
             let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: day.historyDate),
-                                               to: calendar.startOfDay(for: last.historyDate)).day ?? 0
+                                               to: calendar.startOfDay(for: (last - 1).historyDate)).day ?? 0
             query.days = max(1, days + 1)
         }
         return query
@@ -203,7 +209,7 @@ extension HistoryTaskRow {
                               start: start, last: last, partial: usage.partial)
     }
     var hidingProject: Self {
-        HistoryTaskRow(day: day, id: id, provider: provider, project: nil, host: host, model: model, origin: origin,
+        HistoryTaskRow(day: day, id: id, provider: provider, project: nil, host: host, model: model, speedMode: speedMode, origin: origin,
                        transport: transport, start: start, last: last, result: result, usage: usage, rate: rate, agents: agents)
     }
 }
@@ -257,11 +263,11 @@ package struct HistoryTaskIndex: Sendable {
                 guard n > 0 else { return (nil, 0) }
                 return (known.reduce(0) { $0 + $1.0 * Double($1.1) } / Double(n), n)
             }
-            let rates = list.map(\.rate)
+            let rates = list.filter { $0.speedMode == first.speedMode }.map(\.rate)
             let (median, samples) = mean(rates, \.median, \.samples)
             let (ttft, ttftSamples) = mean(rates, \.ttftMS, \.ttftSamples)
             return HistoryTaskRow(day: first.day, id: id, provider: first.provider, project: first.project, host: first.host,
-                                  model: first.model, origin: first.origin, transport: first.transport,
+                                  model: first.model, speedMode: first.speedMode, origin: first.origin, transport: first.transport,
                                   start: list.map(\.start).min() ?? first.start, last: list.map(\.last).max() ?? last.last,
                                   result: last.result, usage: usage,
                                   rate: HistoryRate(median: median, samples: samples, ttftMS: ttft, ttftSamples: ttftSamples),

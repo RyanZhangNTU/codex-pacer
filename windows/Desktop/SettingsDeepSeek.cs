@@ -59,13 +59,13 @@ internal sealed partial class SettingsWindow
         deepseekSections = new StackPanel(); form.Children.Add(deepseekSections);
 
         var amount = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        // The amount, its runway and the trend, as on the Mac (the price clock lives on the island and History).
+        // The amount, its runway and the trend, as on the Mac (the price clock lives on the island).
         deepseekClock = new DeepSeekPriceClock();
         deepseekBalance = Label("", 15, FontWeights.SemiBold); amount.Children.Add(deepseekBalance);
         deepseekRunway = Label("", 12); deepseekRunway.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
         deepseekRunway.Margin = new Thickness(8, 0, 0, 0); deepseekRunway.VerticalAlignment = VerticalAlignment.Center; amount.Children.Add(deepseekRunway);
         var trend = new Button { Content = ui.Text("main.quota.trend"), Style = (Style)FindResource("SettingsLink"), FontSize = 12.5, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        Identify(trend, "settings.deepseek.trend", ui.Text("main.quota.trend")); trend.Click += async (_, _) => await NavigateAsync("history"); amount.Children.Add(trend);
+        Identify(trend, "settings.deepseek.trend", ui.Text("main.quota.trend")); trend.Click += async (_, _) => await OpenQuotaAsync("deepseek"); amount.Children.Add(trend);
         deepseekBalanceRow = InfoRow(ui.Text("provider.usage"), amount);
         deepseekSections.Children.Add(SectionTitle(ui.Text("main.section.status"), 0));
         deepseekSections.Children.Add(Card(ModuleStatusRow("deepseek.monitoring", ui.Text("provider.monitoring")), BuildDeepSeekConnection(), deepseekBalanceRow));

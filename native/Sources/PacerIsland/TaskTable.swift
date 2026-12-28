@@ -124,15 +124,17 @@ extension TaskPlace.Kind {
     }
 }
 
-/// A model and its effort as on the island: in the service's color, at the end
-/// of the line below a task's numbers.
+/// A model, its speed and its effort as on the island: in the service's color,
+/// at the end of the line below a task's numbers.
 struct TaskModel: View {
     let name: String
     var effort: String?
+    var speedMode = HistorySpeed.unspecified
     let provider: AgentProvider
     var size: CGFloat = 11.5
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
+            SpeedMark(mode: speedMode, size: size)
             Text(name)
             if let effort { Text(effort).opacity(0.62) }
         }
