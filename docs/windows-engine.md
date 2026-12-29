@@ -70,7 +70,7 @@ The engine stores the installation key, manifest and UTC day shards in `%LOCALAP
 
 `EngineRuntime` owns `EngineHistory`, which binds Core's recorder to the readers of all enabled modules at startup, on source changes and on wake. Disabling a module or changing its source retires its ticket and flushes the store. SSH and WSL readers attach through the shared remote factory. A WSL connection supplies the distribution name for all tasks with that host digest, including earlier ones. History falls back to `WSL` if the name is unusable. The modules in `HarnessRegistry.localHarnesses` get theirs through `LocalHarnessMonitor.record`, before each `start`. Only quota readings with windows enter task history. A reading kept on screen after Antigravity closed is not recorded again.
 
-Sleep and quit cancel the delayed read, drain readers, retire tickets and flush within the cleanup deadline. Twenty seconds after the last bind, Core reads local logs for gaps between readers. Reconnecting helpers read missed remote activity. Ordinary demo and read-only diagnostics have no recorder.
+Sleep and quit cancel the delayed read, drain readers, retire tickets and flush within the cleanup deadline. Twenty seconds after the last bind, Core reads local logs for gaps between readers. After three unsuccessful attempts the next binding counts the gap as lost and keeps the recovered records. Reconnecting helpers read missed remote activity. Ordinary demo and read-only diagnostics have no recorder.
 
 ### History queries
 
@@ -86,9 +86,9 @@ Protocol 1 takes one object under `params.history`, even for an empty request. C
 | `historyTask` | task | Send id, day, optional last, the list’s `range` for a span, provider/project/host filters, optional agent, offset and reuse. Returns a page when present, places, running state and names, and for a running task `activity`, its row's ID in the snapshot. Reuse keeps the same task snapshot across agents and request pages. A poll after a write passes that snapshot to Core’s `taskAnalytics` to replace only the changed shards. |
 | `historyTaskText` | task | Resolve the last task’s title, commands and agent names. Set `refreshNames` to force another lookup. |
 | `historyOverview` | overview | Send the previous tag if available. Returns island cards, endings and today’s totals. Without a recorder it still returns island rows with `connected` false. |
-| `historyRecords`, `historyRetention` | records | Read retention and choices in days. Setting `days` stops import before changing retention. |
+| `historyRecords`, `historyRetention` | records | Read retention and choices in days, with an optional `issue` of `unsaved`, `newer` or `damaged` in priority order. Setting `days` stops import before changing retention. |
 | `historyEstimate` | records | Returns an optional `import` row. One observer sends `historyImport` frames at most four times a second until the page leaves, sleep or quit. |
-| `historyImport` | — | Send action `start` or `stop`. Start returns immediately. Estimate again after stopped or failed, then start to continue. |
+| `historyImport` | — | Send action `start` or `stop`. Start returns immediately. Estimate again after stopped or failed, then start to continue. A temporary log read failure returns `stopped` with a `failures` count. |
 | `historyExport` | — | Send the displayed interval, list filters and absolute save path. The parent must exist. The worker writes Core’s task CSV atomically. |
 | `historyClear` | — | Clear all services and drop page state. |
 | `historyLeave` | — | Send a page name in `slot`. Cancels its work and drops its state. Leaving the last page releases Core’s decoded day cache. |

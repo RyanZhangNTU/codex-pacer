@@ -58,6 +58,7 @@ final class HistoryReadBack {
     /// Facts count from here on, up to the start of this read.
     private let since, until: Int
     private var files = [HistoryImportFile](), rollouts = [URL](), found = Set<String>()
+    private var incomplete = false
     private var stored: Stored
     private var owners = CodexHistoryGraph(), reviews = Set<String>(), guardians = Set<String>()
     /// The turns that the logs show without a break, with their requests.
@@ -102,11 +103,12 @@ final class HistoryReadBack {
                 let excluded = sources.excludedClaude(home)
                 files.removeAll { excluded.contains($0.parent ?? $0.thread) }
             }
+            if incomplete || !files.isEmpty { try ordered { $0.attemptReadBack(self.provider) } }
             if !files.isEmpty {
-                try ordered { $0.attemptReadBack(self.provider) }
                 try load()
                 try publish(read())
             }
+            if incomplete { throw HistoryImportReadError.unavailable }
             try ordered { $0.finishReadBack(self.provider, of: self.part, whole: self.whole) }
         } catch is CancellationError {
             // Another reader has begun, or the record was cleared.
@@ -124,11 +126,15 @@ final class HistoryReadBack {
     }
 
     private func find(_ directory: URL, depth: Int) {
-        guard depth < 32, !parts.stopping(), let children = try? sources.files.entries(in: directory) else { return }
+        guard depth < 32, !parts.stopping() else { return }
+        guard let children = try? HistoryImportFile.entries(directory, root: depth == 0, files: sources.files) else {
+            incomplete = true
+            return
+        }
         // A rollout precedes its compressed copy.
         for url in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             recorder.store.files.withImportBatch {
-                guard let info = sources.files.metadata(url) else { return }
+                guard let info = sources.files.metadata(url) else { incomplete = true; return }
                 if info.isDirectory { find(url, depth: depth + 1); return }
                 guard info.isRegularFile, info.size > 0, info.size <= UInt64(Int64.max) else { return }
                 if provider == .codex { rollouts.append(url) }
@@ -149,6 +155,7 @@ final class HistoryReadBack {
         var begun = [String: Int](), partial = Set<String>(), before = Set<String>()
         for day in stride(from: HistoryStore.day(since) - HistoryShard.span, through: HistoryStore.day(until), by: HistoryShard.span) {
             for (live, value, data) in try parts.ordered({ $0.parts(day) }) {
+                guard value != nil || data != nil else { throw HistoryImportReadError.unavailable }
                 recorder.store.files.withImportBatch {
                     guard let rows = value ?? data.flatMap({ try? HistoryShard.decode($0, base: day) }) else { return }
                     for s in rows.segments.values where s.provider == provider && s.isLocal {
@@ -185,7 +192,8 @@ final class HistoryReadBack {
                         parser.drain()
                     }
                 }
-            } catch is HistoryImportReadError {}
+            } catch HistoryImportReadError.unavailable { incomplete = true }
+            catch HistoryImportReadError.damaged {}
             if parts.stopping() { throw CancellationError() }
             if let owner = parser.owner { observe(owner) }
         }
@@ -241,8 +249,9 @@ final class HistoryReadBack {
             if missing.isEmpty || parts.stopping() { break }
             for session in missing {
                 known.insert(session)
-                if let url = logs[session], let info = sources.files.metadata(url), let file = file(url, info),
-                   let owner = owner(of: file) { observe(owner) }
+                guard let url = logs[session] else { continue }
+                guard let info = sources.files.metadata(url) else { incomplete = true; continue }
+                if let file = file(url, info), let owner = owner(of: file) { observe(owner) }
             }
         }
         owners.resolve()
@@ -250,7 +259,10 @@ final class HistoryReadBack {
     /// The first record of a rollout says whose thread it is.
     private func owner(of file: HistoryImportFile) -> HistoryImportOwner? {
         let limit = 1 << 20
-        guard var text = try? reader.readBytes(file, offset: 0, count: min(limit, Int(file.info.size))) else { return nil }
+        guard var text = try? reader.readBytes(file, offset: 0, count: min(limit, Int(file.info.size))) else {
+            incomplete = true
+            return nil
+        }
         if file.compressed { text = ZstdStream.beginning(of: text, limit: limit) }
         let parser = HistoryImportParser(file: file, key: parts.key, floor: 0, until: until)
         var line = HistoryImportLine()
@@ -278,12 +290,16 @@ final class HistoryReadBack {
         }
         guard !value.segments.isEmpty else { return }
         do {
-            let bytes = try HistoryShard.encode(value, base: day)
-            // A repeat of an unfinished read replaces what that has written.
             let token = parts.key.digest("read-back", provider.rawValue, String(part.loss), slice).replacingOccurrences(of: "/", with: "_")
+            let name = "import.\(parts.generation).\(day).\(token)"
+            // Two incomplete reads can miss different files.
+            if incomplete, let prior = try parts.ordered({ try $0.importParts(day).contains(name) ? $0.files.read(name) : nil }) {
+                value = .joinedImports([try HistoryShard.decode(prior, base: day), value])
+            }
+            let bytes = try HistoryShard.encode(value, base: day)
             try parts.ordered {
                 guard recorder.reads(provider, for: source) else { throw CancellationError() }
-                try $0.publishImport(bytes, day: day, name: "import.\(parts.generation).\(day).\(token)")
+                try $0.publishImport(bytes, day: day, name: name)
             }
         } catch HistoryShard.Failure.oversized where facts.count > 1 {
             let mid = facts.index(facts.startIndex, offsetBy: facts.count / 2)

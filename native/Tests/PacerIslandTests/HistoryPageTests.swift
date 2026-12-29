@@ -184,7 +184,7 @@ private struct HistoryExample: Sendable {
                 }
             }
             return live
-        }, retention: { $0 ?? .year }, clear: {}, tasks: { query, offset in
+        }, retention: { .init(retention: $0 ?? .year) }, clear: {}, tasks: { query, offset in
             // Day rows as the recorder's rollups list them.
             let interval = query.range.interval(now: now, retention: .year, calendar: .current)
             var rollups: [HistoryDayRollup] = [], start = Calendar.current.startOfDay(for: interval.start)
@@ -792,7 +792,7 @@ final class HistoryPageTests: XCTestCase {
         let changed = expectation(description: "retention")
         actions.retention = { value in
             if value == .quarter { changed.fulfill() }
-            return .quarter
+            return .init(retention: .quarter)
         }
         actions.clear = { cleared.fulfill() }
         actions.export = { q, interval in
@@ -883,6 +883,27 @@ extension HistoryPageTests {
         XCTAssertTrue(empty.rows.isEmpty)
     }
 
+    func testRecordingCardShowsOnlyTheHighestPriorityIssueAndClearsOnRefresh() async {
+        let general = HistoryPageState(pane: .general)
+        defer { general.leave() }
+        var actions = HistoryExample().actions()
+        let messages = ["unsaved", "newer", "damaged"].map { historyLabel($0) }
+        let host = NSHostingView(rootView: HistoryScreen(state: general).records.frame(width: 695, height: 320)
+            .environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host
+        defer { window.close() }
+        for (status, issue) in [(HistoryStatus(damaged: 1, newer: true, unsaved: true), "unsaved"),
+                                (.init(damaged: 1, newer: true), "newer"), (.init(damaged: 1), "damaged"), (.init(), nil)] {
+            actions.retention = { _ in status }
+            general.connect(actions, hidden: false)
+            await general.work?.value
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(labels(host).filter(messages.contains), issue.map { [historyLabel($0)] } ?? [])
+        }
+    }
+
     func testHistoryImportRowStates() throws {
         XCTAssertNil(HistoryImportRow(.init()))
         var estimate = HistoryImportEstimate()
@@ -906,6 +927,10 @@ extension HistoryPageTests {
         var result = HistoryImportResult()
         result.first = 1800000000000; result.last = 1800100000000
         result.skippedFiles = ["unreadable": 3]
+        estimate.interrupted = result
+        let interrupted = try XCTUnwrap(HistoryImportRow(estimate))
+        XCTAssertEqual(interrupted.action, "importResume")
+        XCTAssertTrue(interrupted.detail.hasSuffix(historyLabel("importMiss", "3")))
         let done = HistoryImportRow.done(result)
         XCTAssertNil(done.action); XCTAssertNil(done.fraction)
         XCTAssertTrue(done.detail.contains("3"))

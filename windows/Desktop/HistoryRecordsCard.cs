@@ -15,7 +15,7 @@ internal sealed partial class HistoryRecordsCard : HistoryPage
     private readonly ComboBox keep = new() { MaxWidth = 240 };
     private readonly Button import = new(), clear = new();
     private readonly ProgressBar progress = new() { Maximum = 1, Height = 4, Margin = new(14, 5, 14, 10) };
-    private readonly TextBlock detail = Note(""), error = Note("");
+    private readonly TextBlock detail = Note(""), error = Note(""), issue = Note("");
     private readonly StackPanel card = new(), importRow = new();
     private HistoryClient? observer;
     private Action<HistoryImport>? handler;
@@ -42,6 +42,8 @@ internal sealed partial class HistoryRecordsCard : HistoryPage
         title.Margin = new(4, 0, 4, 8);
         Identify(title, "title", title.Text);
         Identify(keep, "keep", Labels.Text("keep"));
+        issue.TextWrapping = TextWrapping.Wrap;
+        AutomationProperties.SetAutomationId(issue, Anchor + ".issue");
         keep.SelectionChanged += async (_, _) =>
         {
             if (selecting || records == null || !CanWrite || keep.SelectedIndex < 0) return;
@@ -81,7 +83,7 @@ internal sealed partial class HistoryRecordsCard : HistoryPage
         footer.Margin = new(4, 8, 4, 0);
         Identify(footer, "privacy", footer.Text);
         card.Children.Add(title);
-        card.Children.Add(Surface(Stack(0, importRow, SettingsWindow.InfoRow(Host.Ui, Labels.Text("keep"), keep),
+        card.Children.Add(Surface(Stack(0, importRow, SettingsWindow.InfoRow(Host.Ui, Labels.Text("keep"), keep, detail: issue),
             RowDivider(14), SettingsWindow.InfoRow(Host.Ui, Labels.Text("remove"), clear))));
         card.Children.Add(footer);
         card.Visibility = Visibility.Collapsed;
@@ -163,6 +165,8 @@ internal sealed partial class HistoryRecordsCard : HistoryPage
                     365 => Labels.Text("year"), 730 => Labels.Text("twoYears"), _ => Labels.Text("days", Format.Count(days))
                 }).ToArray();
             records = reply;
+            issue.Text = reply.Issue is "unsaved" or "newer" or "damaged" ? Labels.Text(reply.Issue) : "";
+            issue.Visibility = issue.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             keep.SelectedIndex = Array.IndexOf(reply.RetentionChoices, reply.Retention);
             card.Visibility = Visibility.Visible;
             card.IsEnabled = CanWrite;
@@ -269,8 +273,12 @@ internal sealed partial class HistoryRecordsCard : HistoryPage
             "idle" => Labels.Text("importIdle", Labels.ProviderNames(value.Providers), value.BytesText),
             "running" => Labels.Text("importReading", value.BytesText, value.TotalText ?? value.BytesText),
             "stopped" => Labels.Text("importStopped", value.BytesText),
-            _ => Result(value)
+            _ => value.First is long first && value.Last is long last
+                ? Labels.Text("importDone", Format.Label(first, "MMMd"), Format.Label(last, "MMMd"))
+                : Labels.Text("importEmpty")
         };
+        if (value.State is ("done" or "stopped") && value.Failures is > 0)
+            detail.Text += Labels.Text(value.Failures == 1 ? "importMissOne" : "importMiss", Format.Count(value.Failures.Value));
         import.Visibility = action == null ? Visibility.Collapsed : Visibility.Visible;
         string caption = action == null ? "" : Labels.Text(action);
         import.Content = caption;
@@ -280,16 +288,6 @@ internal sealed partial class HistoryRecordsCard : HistoryPage
         progress.Value = value.Total is > 0 ? Math.Clamp((double)value.Bytes / value.Total.Value, 0, 1) : 1;
         AutomationProperties.SetItemStatus(progress, detail.Text);
         AutomationProperties.SetHelpText(progress, detail.Text);
-    }
-
-    private string Result(HistoryImport value)
-    {
-        string result = value.First is long first && value.Last is long last
-            ? Labels.Text("importDone", Format.Label(first, "MMMd"), Format.Label(last, "MMMd"))
-            : Labels.Text("importEmpty");
-        if (value.Failures is > 0)
-            result += Labels.Text(value.Failures == 1 ? "importMissOne" : "importMiss", Format.Count(value.Failures.Value));
-        return result;
     }
 
     internal FrameworkElement Confirmation(Action<bool> finish, out Button cancel)

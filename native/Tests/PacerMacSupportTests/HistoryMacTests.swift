@@ -27,6 +27,55 @@ final class HistoryMacTests: XCTestCase {
         XCTAssertEqual(try files.read("day"), Data([3]))
     }
 
+    func testLargeImportCheckpointSurvivesStopAndReopen() async throws {
+        struct Logs: PlatformFileSystem {
+            let now: Date
+            let stop: HistoryRecorder?
+            func entries(in directory: URL) throws -> [URL] {
+                (0...10_001).map {
+                    directory.appendingPathComponent(String(format: "rollout-2026-12-01T00-00-00-019a0000-0000-7000-8000-%012d.jsonl", $0))
+                }
+            }
+            func metadata(_ url: URL, followingSymbolicLinks: Bool) -> PlatformFileMetadata? {
+                if url.lastPathComponent == "archived_sessions" { return nil }
+                let file = url.pathExtension == "jsonl"
+                return .init(identity: url.lastPathComponent, size: 3, modified: now, created: now.addingTimeInterval(-60),
+                             isRegularFile: file, isDirectory: !file)
+            }
+            func read(_ url: URL, offset: UInt64, maximumBytes: Int) throws -> Data {
+                if url.lastPathComponent.hasSuffix("10001.jsonl") { stop?.stopImport() }
+                return Data("{}\n".utf8)
+            }
+            func replace(_ url: URL, with data: Data) -> Bool { XCTFail("source write"); return false }
+        }
+        let root = try folder(), storage = MacHistoryStorage(root: root), now = Date()
+        let recorder = HistoryRecorder(storage: storage, clock: { now })
+        let stopped = try await recorder.startImport(.init(homes: [.codex: [root]], files: Logs(now: now, stop: recorder)))
+        XCTAssertTrue(stopped.stopped)
+        let name = try XCTUnwrap(storage.names().first { $0.hasSuffix(".checkpoints") })
+        let url = root.appendingPathComponent("History/" + name)
+        XCTAssertGreaterThan(try Data(contentsOf: url).count, 2 << 20)
+        let next = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { now })
+        let sources = HistoryImportSources(homes: [.codex: [root]], files: Logs(now: now, stop: nil))
+        let estimate = try await next.estimateImport(sources)
+        XCTAssertTrue(estimate.stopped)
+        XCTAssertEqual(estimate.files, 1)
+        XCTAssertEqual(estimate.bytes, 3)
+        let result = try await next.startImport(sources)
+        XCTAssertFalse(result.stopped)
+        XCTAssertEqual(result.skippedLines["malformed"], 10_002)
+        let done = try await next.estimateImport(sources)
+        XCTAssertNotNil(done.completed)
+        XCTAssertThrowsError(try storage.replace("day", with: Data(count: (2 << 20) + 1)))
+        XCTAssertThrowsError(try storage.replace(name, with: Data(count: (64 << 20) + 1)))
+        let saved = try storage.read(name)
+        XCTAssertGreaterThan(saved.count, 2 << 20)
+        let file = try FileHandle(forWritingTo: url)
+        try file.truncate(atOffset: (64 << 20) + 1)
+        try file.close()
+        XCTAssertThrowsError(try storage.read(name))
+    }
+
     func testTitlesAndCommandsAreOnlyReadLiveForMatchingSource() async throws {
         let home = try folder(), storage = MacHistoryStorage(root: home)
         let recorder = HistoryRecorder(storage: storage)

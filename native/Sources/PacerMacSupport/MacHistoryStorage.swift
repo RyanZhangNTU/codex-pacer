@@ -31,12 +31,18 @@ package struct MacHistoryStorage: HistoryStorage {
         return directory.appendingPathComponent(name)
     }
     package func names() throws -> Set<String> { try files.names(in: directory) }
+    private func limit(_ name: String) -> Int {
+        name.hasPrefix("import.") && name.hasSuffix(".checkpoints") ? 64 << 20 : 2 << 20
+    }
     package func read(_ name: String) throws -> Data {
         let url = try file(name)
         try files.requirePrivate(url, directory: false)
-        return try files.read(url)
+        let bytes = try files.read(url, maximumBytes: limit(name))
+        guard bytes.count <= limit(name) else { throw CocoaError(.fileReadTooLarge) }
+        return bytes
     }
     package func replace(_ name: String, with bytes: Data) throws {
+        guard bytes.count <= limit(name) else { throw CocoaError(.fileWriteUnknown) }
         try files.replace(file(name), with: bytes, permissions: 0o600)
     }
     package func remove(_ name: String) throws { try files.remove(file(name)) }

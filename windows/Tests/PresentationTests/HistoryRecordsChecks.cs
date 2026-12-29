@@ -115,6 +115,17 @@ internal static class HistoryRecordsChecks
         var bar = Find<ProgressBar>(page, "records.progress");
         var error = Find<TextBlock>(page, "records.error");
         Check(!action.IsVisible && !bar.IsVisible && reads == 1 && sizes == 1, "nothing to import");
+        var issue = Find<TextBlock>(page, "records.issue");
+        Check(!issue.IsVisible, "recording works");
+        foreach (string key in new[] { "unsaved", "newer", "damaged" })
+        {
+            retention = Choices with { Issue = key };
+            page.Refresh(); await page.Work;
+            Check(issue.IsVisible && issue.Text == labels.Text(key) && labels.Catalog.Has("history." + key), "recording issue " + key);
+        }
+        retention = Choices;
+        page.Refresh(); await page.Work;
+        Check(!issue.IsVisible && issue.Text.Length == 0, "recording recovered");
         keep.IsDropDownOpen = true;
         page.Refresh();
         await page.Work;
@@ -151,6 +162,11 @@ internal static class HistoryRecordsChecks
         client.PublishImport(Stopped);
         Check(actions[^1] == "stop" && sizes > before && detail.Text == labels.Text("importStopped", "5.1 GB") &&
             (string)action.Content == labels.Text("importResume") && !bar.IsVisible, "stop estimates remaining bytes and offers Continue");
+        estimate = Stopped with { Failures = 1 };
+        client.PublishImport(estimate);
+        await page.Work;
+        Check(action.IsVisible && (string)action.Content == labels.Text("importResume") &&
+            detail.Text == labels.Text("importStopped", "5.1 GB") + labels.Text("importMissOne", "1"), "unreadable log can be retried");
         Click(action);
         Check(actions.SequenceEqual(["start", "stop", "start"]), "Continue starts only on request");
         client.PublishImport(Running);

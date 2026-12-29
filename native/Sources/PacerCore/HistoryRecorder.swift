@@ -426,7 +426,8 @@ package final class HistoryRecorder: @unchecked Sendable {
 
     /// What is still to be read of a service's logs, for the reader that went on after it.
     func unreadPart(_ provider: AgentProvider) -> HistoryReadBackScope? {
-        guard let position = remote.resume.local[provider.rawValue], let first = position.pauses.first, let last = position.pauses.last,
+        guard let position = remote.resume.local[provider.rawValue], position.tries < HistoryUnread.attempts,
+              let first = position.pauses.first, let last = position.pauses.last,
               let home = homes[provider], let source = bindings[provider], let key = store.key,
               let since = store.live[provider.rawValue] else { return nil }
         return .init(part: .init(loss: first.stop, bind: last.start), home: home, source: source, key: key, generation: store.generation,
@@ -439,7 +440,10 @@ package final class HistoryRecorder: @unchecked Sendable {
         remote.resume.local[provider.rawValue]?.tries += 1
         store.flush(now: clock().historyMS)
     }
-    func failReadBack(_ provider: AgentProvider) { reading.remove(provider) }
+    func failReadBack(_ provider: AgentProvider) {
+        guard reading.remove(provider) != nil else { return }
+        rollupCache.noteBackfill()
+    }
     /// Everything the logs have of `part` is stored now. `whole`: the turns
     /// that they show without a break, with their requests. A reader that
     /// began within one of them knew less of it.

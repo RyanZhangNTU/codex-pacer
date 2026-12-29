@@ -74,7 +74,7 @@ struct HistoryText: Sendable {
 struct HistorySourceActions: Sendable {
     var load: @Sendable (HistoryRoute) async throws -> HistoryDisplay
     var lookup: @Sendable ([HistorySegment], String?) async -> HistoryText
-    var retention: @Sendable (HistoryRetention?) async throws -> HistoryRetention
+    var retention: @Sendable (HistoryRetention?) async throws -> HistoryStatus
     var clear: @Sendable () async throws -> Void
     /// One page of the sorted task list, from this offset.
     var tasks: @Sendable (HistoryTaskQuery, Int) async throws -> HistoryTaskIndex
@@ -124,7 +124,7 @@ struct HistorySourceActions: Sendable {
             return HistoryText(titles: await lookup.titles(for: records, hideProjectNames: false))
         }, retention: { choice in
             if let choice { try await recorder.setRetention(choice) }
-            return await recorder.status().retention
+            return await recorder.status()
         }, clear: {
             try await recorder.clear()
         }, tasks: { query, offset in
@@ -181,7 +181,8 @@ final class HistoryPageState: ObservableObject {
 
     @Published private(set) var page: HistoryDisplay?
     @Published private(set) var live = HistoryText()
-    @Published private(set) var retention = HistoryRetention.year
+    @Published private(set) var recording: HistoryStatus?
+    var retention: HistoryRetention { recording?.retention ?? .year }
     @Published private(set) var busy = false
     @Published private(set) var failure: String?
     @Published var confirmsClear = false
@@ -420,7 +421,7 @@ final class HistoryPageState: ObservableObject {
                 if self?.pane == .general {
                     let keep = try await actions.retention(nil)
                     guard !Task.isCancelled, self?.generation == ticket else { return }
-                    self?.retention = keep
+                    self?.recording = keep
                     return
                 }
                 let worker = Task.detached(priority: .userInitiated) {
@@ -612,7 +613,7 @@ final class HistoryPageState: ObservableObject {
         guard let actions, !busy else { return }
         busy = true
         defer { busy = false }
-        do { retention = try await actions.retention(value); refreshEstimate(); reload() }
+        do { recording = try await actions.retention(value); refreshEstimate(); reload() }
         catch { failure = "writeFailed" }
     }
     func clear() async {

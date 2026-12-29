@@ -238,7 +238,10 @@ struct AntigravityStore {
                 return budget.pointee.remaining <= 0 || ProcessInfo.processInfo.systemUptime >= budget.pointee.deadline ? 1 : 0
             }, pointer)
             defer { sqlite3_progress_handler(db, 0, nil, nil) }
-            return try body(db)
+            do { return try body(db) }
+            catch AntigravityStore.Failure.unavailable where longer && [SQLITE_CORRUPT, SQLITE_NOTADB].contains(sqlite3_errcode(db)) {
+                throw Failure.incompatible
+            }
         }
     }
 
