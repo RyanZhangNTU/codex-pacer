@@ -44,6 +44,7 @@ struct HistoryImportCursor: Codable {
     var speedMode, nextSpeedMode: HistorySpeed?
     var usage: CodexHistoryCursor.Resume?
     var deepTurn: Int?
+    var deepSearches: DeepSeekPricing.Searches?
     var workBuddy: WorkBuddyHistory?
     /// The turn waits for the user, so nothing is missing from a long silence.
     var waiting: Bool?
@@ -535,6 +536,7 @@ final class HistoryImportParser {
             if let provider { state.official = DeepSeekPricing.isOfficial(provider: provider) }
         case .turnStart(let turn) where state.harnessHeader:
             state.deepTurn = turn
+            state.deepSearches = nil
             let id = String(turn) + "." + String(record.seq ?? Int(record.at.timeIntervalSince1970 * 1000))
             begin(key.digest("segment", session, id), at: at)
         case .response(let r) where state.deepTurn == r.turn:
@@ -547,15 +549,23 @@ final class HistoryImportParser {
                 write: usage.cacheWrite, output: usage.output), costNanoCNY: cost.flatMap { Int(exactly: ($0 * 1e9).rounded()) })), at: at)
         case .toolCall(let turn, let call, let kind) where turn == state.deepTurn:
             evidence(at)
-            var tool = HistoryTool(id: call, name: record.toolName, start: at, mode: .foreground)
-            if case .search(let name) = kind, state.official, let cost = DeepSeekPricing.toolCost(name, at: record.at) {
-                tool.costNanoCNY = Int((cost * 1e9).rounded())
+            if case .search(let queries) = kind, state.official {
+                if state.deepSearches == nil { state.deepSearches = .init() }
+                state.deepSearches?.start(key.digest("import-item", session, call), queries: queries)
+            }
+            emit(.tool(.init(id: call, name: record.toolName, start: at, mode: .foreground)), at: at)
+        case .serverSearch:
+            state.deepSearches?.serverRequest()
+        case .toolResult(let call, let isError):
+            evidence(at)
+            var tool = HistoryTool(id: call, end: at)
+            if let cost = state.deepSearches?.finish(key.digest("import-item", session, call), isError: isError, at: record.at) {
+                tool.costNanoCNY = Int((cost.cny * 1e9).rounded())
             }
             emit(.tool(tool), at: at)
-        case .toolResult(let call):
-            evidence(at); emit(.tool(.init(id: call, end: at)), at: at)
         case .stepStart: evidence(at)
         case .turnEnd(let turn, let outcome) where turn == state.deepTurn:
+            state.deepSearches = nil
             evidence(at)
             emit(.state(outcome == .completed ? .completed : outcome == .failed ? .failed : .interrupted), at: at)
             state.ended = true

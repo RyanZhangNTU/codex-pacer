@@ -505,7 +505,7 @@ package struct HistoryAnalytics: Sendable {
                     share.add(pricing.share(r, provider: s.provider, point: point))
                 }
             }
-            for tool in s.tools.values where range.contains(tool.start ?? 0) {
+            for tool in s.tools.values where range.contains(tool.start ?? tool.end ?? 0) {
                 if let cost = tool.costNanoCNY { value.addToolCost(cost, currency: query.deepseekCurrency) }
             }
         }

@@ -143,8 +143,8 @@ extension HistoryAnalytics {
                 }
             }
             for tool in s.tools.values {
-                guard let start = tool.start, range.contains(start), let cost = tool.costNanoCNY else { continue }
-                add(key(s.model), at: start) { $0.usage.addToolCost(cost, currency: query.deepseekCurrency) }
+                guard let at = tool.start ?? tool.end, range.contains(at), let cost = tool.costNanoCNY else { continue }
+                add(key(s.model), at: at) { $0.usage.addToolCost(cost, currency: query.deepseekCurrency) }
             }
             guard !item.accounting else { continue }
             spans[item.root, default: []] += item.running.compactMap { $0.overlap(range) }

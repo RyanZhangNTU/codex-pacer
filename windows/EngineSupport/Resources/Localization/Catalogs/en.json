@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "5f20f8d9d801f19180a7361b3264f69baecfcecc74f46e68d9354454463f313b",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "27ed23d4f136c5cf2e117fcc7264bc723cc93d9b8d22aa58d18da372a950ef0b",
     "windows/EngineSupport/Resources/Localization/en.json": "93ed15a018cac9e282b596f8f3bddd2bc6eaeaff9e3eb3bacf168d76e9b39ac9"
   },
   "strings": {
@@ -643,7 +643,7 @@
     "deepseek.peak_until": "until %@",
     "deepseek.platform_account": "Platform account",
     "deepseek.price_list": "DeepSeek pricing",
-    "deepseek.pricing_note": "Costs are estimated on this Mac from token counts and DeepSeek\u2019s published prices: doubled on Beijing weekdays 09:00\u201312:00 and 14:00\u201318:00, off-peak on weekends and Chinese public holidays (make-up working days count as weekends, so this is an estimate). Web search costs %@ per 1,000 calls from 1 Nov 2026. Only DeepSeek\u2019s own channels are estimated; your platform bill is authoritative.",
+    "deepseek.pricing_note": "Costs are estimated on this Mac from token counts and DeepSeek\u2019s published prices: doubled on Beijing weekdays 09:00\u201312:00 and 14:00\u201318:00, off-peak on weekends and Chinese public holidays (make-up working days count as weekends, so this is an estimate). Searches through the Search API cost %@ per 1,000; the model\u2019s own web search is free. Only DeepSeek\u2019s own channels are estimated; your platform bill is authoritative.",
     "deepseek.progress_cleanup.conflict": "Pacer couldn\u2019t remove its reporting tool because its entry in cordis.patch.yml was edited. Remove both Codex Pacer marker lines and everything between them, then retry.",
     "deepseek.progress_cleanup.failed": "Couldn\u2019t remove the reporting tool. Check the Harness data folder and retry.",
     "deepseek.progress_ring": "Show DeepSeek Task Progress",

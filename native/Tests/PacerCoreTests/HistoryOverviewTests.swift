@@ -125,6 +125,15 @@ final class HistoryOverviewTests: XCTestCase {
         }
     }
 
+    func testSearchCalledBeforeMidnightIsPaidOnTheDayOfItsResult() throws {
+        var task = segment("d", monday + day, minutes: 1, provider: .deepseek, model: "deepseek-flash")
+        task.tools["search"] = .init(id: "search", end: monday + day + 1000, costNanoCNY: 5_000_000)
+        let data = try HistoryAnalytics(days: [.init(segments: [task.id: task])], query: .init(.day, anchor: (monday + day).historyDate),
+                                        now: now, calendar: calendar, pricing: .bundled())
+        XCTAssertEqual(data.dayPage().summary.usage?.cost, 0.005)
+        XCTAssertEqual(data.rollup().cells.compactMap(\.usage.cost), [0.005])
+    }
+
     func testRollupSplitsTimeAtLocalHoursAndMatchesTheDay() throws {
         var a = segment("a", monday + 9 * hour, minutes: 90)
         a.requests = ["a1": request("a1", monday + 9 * hour + 10 * minute), "a2": request("a2", monday + 10 * hour + 20 * minute)]
