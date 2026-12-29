@@ -22,6 +22,12 @@ package struct HistoryStatus: Sendable {
     package var newer = false
     package var unsaved = false
     package var revision: UInt64 = 0
+
+    package var issue: String? {
+        if unsaved { return "unsaved" }
+        if newer { return "newer" }
+        return damaged > 0 ? "damaged" : nil
+    }
 }
 
 /// How far one service's logs on this Mac are recorded.
@@ -39,7 +45,7 @@ struct HistoryLocalPosition: Codable, Equatable, Sendable {
     var through: Int
     /// Nobody follows them after `through`: the module is off or reads another home.
     var off = false
-    /// The pauses whose logs are still to be read, and how many attempts to do so never came to an end.
+    /// The pauses still to be read and the number of unsuccessful attempts.
     private(set) var pauses: [Pause] = []
     var tries = 0
     /// Neither recorded nor read later.
@@ -205,7 +211,8 @@ final class HistoryStore {
     private var changes = 0
     private var flushed = 0
     private var lastPrune = 0
-    private var quarantined = Set<String>()
+    private var quarantined = [String: HistoryShard.Failure]()
+    private var readFailed = false
     private var blocked = false
     private static let manifest = "manifest.json", secret = "key-v1.bin"
     init(_ storage: any HistoryStorage) { files = storage }
@@ -228,6 +235,7 @@ final class HistoryStore {
         try files.replace(Self.manifest, with: JSONEncoder().encode(manifest))
         live = manifest.live ?? [:]; resume = manifest.resume ?? .init()
         status.since = since; status.retention = retention; self.generation = generation
+        if dirty.isEmpty { status.unsaved = false }
     }
 
     func open(now: Int) {
@@ -296,15 +304,12 @@ final class HistoryStore {
         read(day, name: path(day, part))
     }
     private func read(_ day: Int, name: String) -> HistoryDay? {
-        guard !quarantined.contains(name) else { return nil }
-        do {
-            let data = try files.read(name)
-            do { return try HistoryShard.decode(data, base: day) }
-            catch HistoryShard.Failure.newer { status.newer = true }
-            catch { status.damaged += 1 }
-            // Logical quarantine: leave the bytes untouched, exclude from the index of writable parts.
-            quarantined.insert(name)
-        } catch { status.unsaved = true }
+        guard quarantined[name] == nil else { return nil }
+        guard let data = try? files.read(name) else { readFailed = true; return nil }
+        // Logical quarantine: leave the bytes untouched, exclude from the index of writable parts.
+        do { return try HistoryShard.decode(data, base: day) }
+        catch HistoryShard.Failure.newer { status.newer = true; quarantined[name] = .newer }
+        catch { status.damaged += 1; quarantined[name] = .corrupt }
         return nil
     }
 
@@ -365,13 +370,21 @@ final class HistoryStore {
         try save(since: status.since, retention: retention, generation: generation)
         prune(now: now)
     }
+    private func removeShard(_ name: String) throws {
+        try files.remove(name)
+        switch quarantined.removeValue(forKey: name) {
+        case .corrupt: status.damaged -= 1
+        case .newer: status.newer = quarantined.values.contains(.newer)
+        default: break
+        }
+    }
     private func prune(now: Int) {
         lastPrune = Self.day(now)
         let cutoff = lastPrune - (status.retention.rawValue - 1) * HistoryShard.span
         for day in Array(imported.keys) where day < cutoff {
             for name in imported[day] ?? [] {
-                do { try files.remove(name); imported[day]?.remove(name) }
-                catch { status.unsaved = true }
+                do { try removeShard(name); imported[day]?.remove(name) }
+                catch { continue }
             }
             if imported[day]?.isEmpty == true { imported[day] = nil }
             decoded[day] = nil; status.revision &+= 1
@@ -384,10 +397,10 @@ final class HistoryStore {
                     // Automatic retention must not remove a newer schema.
                     let bytes = try files.read(name)
                     if let h = try? JSONDecoder().decode(HistoryShard.Header.self, from: bytes), h.version > HistoryShard.version {
-                        status.newer = true; remaining.append(part); continue
+                        status.newer = true; quarantined[name] = .newer; remaining.append(part); continue
                     }
-                    try files.remove(name)
-                } catch { remaining.append(part); status.unsaved = true }
+                    try removeShard(name)
+                } catch { remaining.append(part) }
             }
             index[day] = remaining.isEmpty ? nil : remaining
             dirty.remove(day); active[day] = nil; status.revision &+= 1
@@ -403,12 +416,12 @@ final class HistoryStore {
         hasCheckpoint = false
         dayRevision.removeAll(); decoded.removeAll()
         active.removeAll(); index.removeAll(); imported.removeAll(); dirty.removeAll(); quarantined.removeAll()
-        status.damaged = 0; status.revision &+= 1; changes = 0; flushed = now
+        status.damaged = 0; status.newer = false; status.revision &+= 1; changes = 0; flushed = now
         var failed = false
         for name in names where Self.components(name) != nil || name == "damaged-manifest" || name.hasPrefix("import.") || name.hasPrefix("stage.") {
             do { try files.remove(name) } catch { failed = true }
         }
-        status.unsaved = failed
+        status.unsaved = false
         if failed { throw HistoryShard.Failure.unavailable }
     }
 
@@ -432,6 +445,7 @@ final class HistoryStore {
                 result += cached.parts
                 continue
             }
+            readFailed = false
             var parts = snapshots(from: day, until: day + HistoryShard.span)
             let recorded = live[AgentProvider.codex.rawValue] ?? .max
             for i in parts.indices {
@@ -448,7 +462,7 @@ final class HistoryStore {
                     }
                 }
             }
-            if !parts.isEmpty, !status.unsaved {
+            if !parts.isEmpty, !readFailed, !status.unsaved {
                 decoded[day] = CachedDay(revision: revision, context: context, parts: parts, access: access)
                 // A month of tool-heavy days can occupy tens of MB decoded.
                 // Keep a small working set for the day/task navigation path.

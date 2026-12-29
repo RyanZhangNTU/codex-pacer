@@ -86,6 +86,36 @@ final class WindowsHistoryStorageTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: link), Data([42]))
     }
 
+    func testSharingViolationLeavesImportAvailableUntilTheWriterCloses() async throws {
+        let root = try directory(), projects = root.appendingPathComponent("projects", isDirectory: true)
+        try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
+        let file = projects.appendingPathComponent("demo.jsonl")
+        let stamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
+        let line = #"{"type":"user","timestamp":"\#(stamp)","sessionId":"demo","promptId":"turn","origin":{"kind":"human"},"message":{"role":"user"}}"#
+        try Data((line + "\n").utf8).write(to: file)
+        let now = Date().addingTimeInterval(1)
+        let storage = WindowsHistoryStorage(root: root)
+        let sources = HistoryImportSources(homes: [.claude: [root]], files: WindowsFileSystem())
+        do {
+            let writer = try XCTUnwrap(CreateFileW(WindowsFiles.wide(file), DWORD(GENERIC_WRITE), 0,
+                nil, DWORD(OPEN_EXISTING), 0, nil))
+            guard writer != INVALID_HANDLE_VALUE else { return XCTFail("Cannot open the writer") }
+            defer { CloseHandle(writer) }
+            let reader = HistoryRecorder(storage: storage, clock: { now })
+            let result = try await reader.startImport(sources)
+            XCTAssertTrue(result.stopped)
+            let estimate = try await reader.estimateImport(sources)
+            let retry = try XCTUnwrap(EngineHistoryImport(estimate))
+            XCTAssertEqual(retry.state, .stopped)
+            XCTAssertEqual(retry.failures, 1)
+        }
+        let reader = HistoryRecorder(storage: storage, clock: { now })
+        let result = try await reader.startImport(sources)
+        XCTAssertFalse(result.stopped)
+        XCTAssertTrue(result.skippedFiles.isEmpty)
+        XCTAssertEqual(result.tasks, 1)
+    }
+
     func testOriginalUsesTheOpenFileIdentityAndAllowsAWriter() throws {
         let root = try directory(), home = root.appendingPathComponent("home", isDirectory: true)
         let files = WindowsFileSystem(), file = home.appendingPathComponent("log")

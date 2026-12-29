@@ -28,7 +28,8 @@ final class HistoryReadBackTests: XCTestCase {
         /// Begins a turn.
         case prompt(String)
         /// A finished reply, one that calls a tool, and the tool's result.
-        case reply(String), call(String), result(String)
+        case reply(String), call(String, String? = nil), result(String)
+        case approval(String, Bool), nested(String, String, Bool)
         case compact, end
         /// Ends while a background task of Claude's runs, whose report opens a turn.
         case wait, wake(String)
@@ -80,9 +81,9 @@ final class HistoryReadBackTests: XCTestCase {
             case (.claude, .prompt): return [claude(stamp, "user", #""promptId":"\#(turn)","message":{"role":"user","content":"SENTINEL"}"#)]
             case (.claude, .wake):
                 return [claude(stamp, "user", #""promptId":"\#(turn)","origin":{"kind":"task-notification","producer":"session-task"},"promptSource":"system","message":{"role":"user","content":"SENTINEL"}"#)]
-            case (.claude, .reply(let id)), (.claude, .call(let id)):
+            case (.claude, .reply(let id)), (.claude, .call(let id, _)):
                 var stop = "end_turn", content = #"{"type":"text","text":"SENTINEL"}"#, tool = parent == nil ? nil : "SubagentHandback"
-                if case .call = event { tool = "Read" }
+                if case .call(_, let name) = event { tool = name ?? "Read" }
                 if let tool { stop = "tool_use"; content = #"{"type":"tool_use","id":"\#(id)","name":"\#(tool)","input":{"file":"SENTINEL"}}"# }
                 last = id
                 return [claude(stamp, "assistant", #""requestId":"\#(id)","message":{"id":"m-\#(id)","role":"assistant","model":"claude-opus-5-5","stop_reason":"\#(stop)","content":[\#(content)],"usage":{"input_tokens":10,"cache_read_input_tokens":200,"cache_creation_input_tokens":0,"output_tokens":\#(id.utf8.count + 50)}}"#)]
@@ -97,12 +98,12 @@ final class HistoryReadBackTests: XCTestCase {
                 return [codex(stamp, "event_msg", #""type":"task_started","turn_id":"\#(turn)""#),
                         codex(stamp, "turn_context", #""turn_id":"\#(turn)","model":"\#(model)""#),
                         codex(stamp, "response_item", #""type":"message","role":"user","content":"SENTINEL""#)]
-            case (.codex, .reply(let id)), (.codex, .call(let id)):
+            case (.codex, .reply(let id)), (.codex, .call(let id, _)):
                 let output = id.utf8.count + 50
                 total += output
                 func usage(_ n: Int) -> String { #"{"input_tokens":\#(n * 4),"cached_input_tokens":\#(n),"output_tokens":\#(n),"total_tokens":\#(n * 5)}"# }
                 var item = #""type":"message","role":"assistant","content":"SENTINEL""#
-                if case .call = event { item = #""type":"function_call","name":"Read","call_id":"\#(id)","arguments":"SENTINEL""# }
+                if case .call(_, let name) = event { item = #""type":"function_call","name":"\#(name ?? "Read")","call_id":"\#(id)","arguments":"SENTINEL""# }
                 return [codex(stamp, "response_item", item),
                         codex(stamp, "token_usage_record", #""thread_id":"\#(thread)","turn_id":"\#(turn)","response_id":"\#(id)","usage":\#(usage(output))"#),
                         codex(stamp, "event_msg", #""type":"token_count","info":{"last_token_usage":\#(usage(output)),"total_token_usage":\#(usage(total)),"model_context_window":400000}"#)]
@@ -111,10 +112,15 @@ final class HistoryReadBackTests: XCTestCase {
             case (.codex, .compact): return [codex(stamp, "compacted", #""message":"SENTINEL""#)]
             case (.codex, .end): return [codex(stamp, "event_msg", #""type":"task_complete","turn_id":"\#(turn)""#)]
             case (_, .prompt): return [deepseek(seconds, "turn/start", ""), deepseek(seconds, "step/start", #","step":1"#)]
-            case (_, .reply(let id)), (_, .call(let id)):
+            case (_, .reply(let id)), (_, .call(let id, _)):
                 let reply = deepseek(seconds, "assistant/message", #","step":1,"message":{"role":"assistant","content":[],"source":{"kind":"model","provider":"deepseek-account","model":"deepseek-flash"},"id":"9a6f2bcb-a9c6-4a16-9927-52787f4bf06d"},"usage":{"inputTokens":100,"outputTokens":\#(id.utf8.count + 50),"cacheReadTokens":400,"cacheWriteTokens":0,"totalTokens":600},"stream":[]"#)
-                guard case .call = event else { return [reply] }
-                return [reply, deepseek(seconds, "tool/call", #","step":1,"callId":"\#(id)","name":"bash","arguments":"SENTINEL""#)]
+                guard case .call(_, let name) = event else { return [reply] }
+                return [reply, deepseek(seconds, "tool/call", #","step":1,"callId":"\#(id)","name":"\#(name ?? "bash")","arguments":"SENTINEL""#)]
+            case (_, .nested(let root, let id, let opening)):
+                return [deepseek(seconds, opening ? "tool/ptc-dispatch-start" : "tool/ptc-dispatch",
+                                 #","rootCallId":"\#(root)","subCallId":"\#(id)","name":"ask_user""#)]
+            case (_, .approval(let id, let opening)):
+                return [deepseek(seconds, opening ? "approval/asked" : "approval/decided", #","id":"\#(id)""#)]
             case (_, .result(let id)): return [deepseek(seconds, "tool/result", #","step":1,"message":{"role":"tool","toolCallId":"\#(id)","content":"SENTINEL","isError":false}"#)]
             case (_, .end): return [deepseek(seconds, "turn/end", #","reason":{"kind":"completed"}"#)]
             case (_, .compact), (_, .wait), (_, .wake): return []
@@ -125,11 +131,11 @@ final class HistoryReadBackTests: XCTestCase {
             switch event {
             case .prompt: rows = [("prompt", [:])]
             case .wake: rows = [("prompt", ["wake": true])]
-            case .call(let id): rows = [("toolStart", ["itemId": id, "attention": "none"])]
+            case .call(let id, _): rows = [("toolStart", ["itemId": id, "attention": "none"])]
             case .result(let id): rows = [("toolEnd", ["itemId": id])]
             case .end: rows = [("waiting", ["background": [String](), "wakeups": 0]), ("stopRequested", ["agents": 0])]
             case .wait: rows = [("waiting", ["background": ["shell"], "wakeups": 0]), ("stopRequested", ["agents": 0])]
-            case .reply, .compact: return
+            case .reply, .compact, .approval, .nested: return
             }
             let common: [String: Any] = ["origin": "hook", "sessionId": thread, "promptId": turn, "at": HistoryReadBackTests.date(seconds).timeIntervalSince1970]
             let spool = home.appendingPathComponent("pacer/events.jsonl")
@@ -150,7 +156,8 @@ final class HistoryReadBackTests: XCTestCase {
                 let stamp = ISO8601DateFormatter().string(from: HistoryReadBackTests.date(seconds))
                 if provider == .codex { added.append(codex(stamp, "session_meta", #""id":"\#(thread)",\#(parent.map { #""parent_thread_id":"\#($0)","# } ?? "")\#(meta)"#)) }
                 if provider == .deepseek {
-                    added.append(#"{"type":"session","version":4,"id":"session-\#(thread)","createdAt":\#(HistoryReadBackTests.at(seconds)),"cwd":"/SENTINEL/sample","delegationDepth":0}"#)
+                    let ancestry = parent.map { #","parentSession":"\#($0)""# } ?? ""
+                    added.append(#"{"type":"session","version":4,"id":"session-\#(thread)","createdAt":\#(HistoryReadBackTests.at(seconds)),"cwd":"/SENTINEL/sample","delegationDepth":0\#(ancestry)}"#)
                 }
             }
             added += text(event, at: seconds)
@@ -330,6 +337,84 @@ extension HistoryReadBackTests {
             (1180, a, .result("b5")), (1200, a, .reply("b6")), (1201, a, .end)]
     }
     private static let local: [AgentProvider] = [.claude, .codex, .deepseek]
+
+    func testLiveImportAndReadBackAgreeOnUserWaitsAcrossMidnight() async throws {
+        let midnight = Double(HistoryStore.day(Self.at(0)) + HistoryShard.span - Self.at(0)) / 1000
+        for (provider, name) in [(AgentProvider.claude, "AskUserQuestion"), (.claude, "ExitPlanMode"),
+                                 (.deepseek, "ask_user_question"), (.deepseek, "approval"), (.codex, "functions.request_user_input")] {
+            startOver()
+            let log = conversation(provider, 1)
+            let opening: Event = name == "approval" ? .approval("ask", true) : .call("ask", name)
+            let closing: Event = name == "approval" ? .approval("ask", false) : .result("ask")
+            let script: Script = [(midnight - 15, log, .prompt("p")), (midnight - 10, log, opening),
+                                  (midnight + 290, log, closing), (midnight + 295, log, .reply("final")), (midnight + 296, log, .end)]
+            func times(_ recorder: HistoryRecorder) async throws -> [Int] {
+                let rows = await segments(recorder)
+                let turn = try XCTUnwrap(rows.first)
+                let work = HistoryWork(turn, root: turn.session, project: nil, gaps: [])
+                var waiting = 0
+                for (mark, next) in zip(turn.marks, turn.marks.dropFirst()) where mark.state == .waitingForUser {
+                    waiting += next.at - mark.at
+                }
+                return [work.running.reduce(0) { $0 + $1.count }, waiting]
+            }
+            let live = try await record(script, until: midnight + 320, provider)
+            let expected = try await times(live.recorder)
+            XCTAssertEqual(expected, [11_000, 300_000], name)
+            let imported = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { Self.date(midnight + 320) })
+            _ = try await imported.startImport(.init(homes: [provider: [log.home]], files: files))
+            let actual = try await times(imported)
+            XCTAssertEqual(actual, expected, name)
+            storage = HistoryMemoryFiles()
+            reach(0)
+            let before = await open(provider)
+            reach(10); await before.stop()
+            reach(midnight + 320)
+            let after = await open(provider)
+            readBack(after)
+            let recovered = try await times(after.recorder)
+            XCTAssertEqual(recovered, expected, name)
+        }
+    }
+
+    func testOverlappingSubagentQuestionsAndAnOpenWaitAtEOF() async throws {
+        for provider in [AgentProvider.claude, .deepseek] {
+            startOver()
+            let root = conversation(provider, 1), child = conversation(provider, 2, under: root)
+            let name = provider == .claude ? "AskUserQuestion" : "question"
+            let script: Script = [(10, root, .prompt("root")), (15, root, .call("open", name)),
+                                  (20, child, .prompt("child")), (25, child, .call("one", name)),
+                                  (30, child, provider == .claude ? .call("two", "ExitPlanMode") : .approval("two", true)),
+                                  (40, child, .result("one")), (750, child, provider == .claude ? .result("two") : .approval("two", false)),
+                                  (755, child, .reply("answer")), (756, child, .end)]
+            try await play(script)
+            let imported = HistoryRecorder(storage: storage, clock: { Self.date(900) })
+            _ = try await imported.startImport(.init(homes: [provider: [root.home]], files: files))
+            let turns = await segments(imported)
+            XCTAssertEqual(turns.count, 2)
+            XCTAssertEqual(turns.first?.marks.map(\.state), [.running, .waitingForUser])
+            XCTAssertEqual(turns.last?.parent, turns.first?.session)
+            XCTAssertEqual(turns.last?.marks.map(\.state), [.running, .waitingForUser, .running, .completed])
+            XCTAssertEqual(turns.last?.marks.map(\.at), [20, 25, 750, 756].map(Self.at))
+            XCTAssertFalse(turns.contains(where: \.incomplete))
+        }
+    }
+
+    func testDeepSeekProgramQuestionsCloseOnTheirAnswerOrTheProgramResult() async throws {
+        startOver()
+        let a = conversation(.deepseek, 1)
+        let script: Script = [(10, a, .prompt("turn")), (12, a, .call("program", "run_code")),
+                              (15, a, .nested("program", "q", true)), (16, a, .nested("other", "q", false)),
+                              (20, a, .nested("program", "q", false)), (30, a, .nested("program", "r", true)),
+                              (50, a, .result("program")), (60, a, .end)]
+        let live = try await record(script, until: 80, .deepseek)
+        let imported = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { Self.date(80) })
+        _ = try await imported.startImport(.init(homes: [.deepseek: [a.home]], files: files))
+        let expected = await segments(live.recorder).first?.marks
+        let actual = await segments(imported).first?.marks
+        XCTAssertEqual(expected?.map(\.at), [10, 15, 20, 30, 50, 60].map(Self.at))
+        XCTAssertEqual(actual, expected)
+    }
 
     func testTasksThatRanWhilePacerWasClosedLookAsIfItHadBeenOpen() async throws {
         for provider in Self.local {
@@ -682,12 +767,123 @@ extension HistoryReadBackTests {
         XCTAssertEqual(Set(rows.map(\.session)).count, 1)
     }
 
+    func testGrowingLogsCloseThePauseAndLeaveNewRepliesToTheLiveReader() async throws {
+        for provider in [AgentProvider.claude, .deepseek] {
+            startOver(); reach(0)
+            let log = conversation(provider, 1)
+            var run = await open(provider)
+            reach(20); await run.stop()
+            try await play([(30, log, .prompt("one")), (40, log, .call("first")), (50, log, .result("first"))])
+            reach(100); run = await open(provider)
+            try await play([(105, log, .call("second")), (110, log, .result("second"))], beside: run)
+            reach(120)
+            let size = try XCTUnwrap(files.metadata(log.url)).size
+            files.reads = []; files.limits = []
+            files.onRead = { [files] _ in
+                if files.reads.count == 1 {
+                    try log.write(.reply("last"), at: 115)
+                    try log.write(.end, at: 116)
+                }
+                if provider == .deepseek, files.reads.count < 3 { throw CocoaError(.fileReadUnknown) }
+            }
+            readBack(run)
+            files.onRead = nil
+            let attempts = provider == .deepseek ? 3 : 1
+            XCTAssertEqual(files.reads, Array(repeating: 0, count: attempts))
+            XCTAssertEqual(files.limits, Array(repeating: Int(size), count: attempts))
+            let recovered = await days(run.recorder), missing = await lost(run, provider)
+            XCTAssertEqual(missing, [], "\(provider)")
+            XCTAssertEqual(HistoryDay.filled(recovered)[provider], [Self.at(20), Self.at(100)])
+            let prior = HistoryDay.joinedSegments(recovered).flatMap(\.requests.values).map(\.at)
+            XCTAssertTrue(prior.contains(Self.at(40)))
+            XCTAssertFalse(prior.contains(Self.at(115)))
+            await run.read()
+            let rows = await segments(run.recorder)
+            XCTAssertEqual(rows.flatMap(\.requests.values).map(\.at).sorted(), [40, 105, 115].map(Self.at), "\(provider)")
+        }
+    }
+
     private func quota(_ at: Double, _ used: Double) -> QuotaSnapshot {
         let window = QuotaWindow(id: "seven_day", usedPercent: used, durationMinutes: 10080, resetsAt: Self.date(400_000))
         return .init(buckets: [.init(id: "claude", name: "Claude", plan: nil, windows: [window], credits: nil)],
                      capturedAt: Self.date(at), accountScope: "account", resetCredits: nil)
     }
     /// What a service used is only known once the usage of the pause is, too.
+    func testReadErrorsLeaveThePauseAndQuotaOpenUntilTheNextSuccessfulRead() async throws {
+        startOver(); reach(0)
+        var run = await open(.claude)
+        reach(10); run.sources[.claude]?.quota(quota(10, 10))
+        reach(20); await run.stop()
+        let a = conversation(.claude, 1), b = conversation(.claude, 2)
+        try await play([(30, a, .prompt("one")), (40, a, .reply("a1")), (41, a, .end),
+                        (50, b, .prompt("two")), (60, b, .reply("b1")), (61, b, .end)])
+        reach(100); run = await open(.claude)
+        run.sources[.claude]?.quota(quota(100, 12))
+        for attempt in 1...2 {
+            files.reads = []
+            files.onRead = { [files] _ in if files.reads.count == attempt { throw CocoaError(.fileReadNoPermission) } }
+            readBack(run)
+            files.onRead = nil
+            XCTAssertEqual(files.reads, [0, 0])
+            let paused = await days(run.recorder)
+            XCTAssertEqual(HistoryDay.joinedSegments(paused).flatMap(\.requests.values).count, attempt)
+            XCTAssertEqual(storage.files.keys.filter { $0.hasPrefix("import.") }.count, 1)
+            XCTAssertEqual(paused.flatMap(\.quota).map(\.gap), Array(repeating: true, count: attempt + 1))
+            XCTAssertTrue(HistoryDay.filled(paused).isEmpty)
+            await run.stop()
+            reach(100 + Double(attempt) * 10); run = await open(.claude)
+            run.sources[.claude]?.quota(quota(clock.now, 12))
+        }
+        readBack(run)
+        let restored = await days(run.recorder)
+        XCTAssertEqual(restored.flatMap(\.quota).map(\.gap), [true, false, false, false])
+        XCTAssertEqual(HistoryDay.joinedSegments(restored).flatMap(\.requests.values).count, 2)
+        let missing = await lost(run, .claude)
+        XCTAssertEqual(missing, [])
+        files.reads = []
+        readBack(run)
+        XCTAssertEqual(files.reads, [])
+    }
+
+    func testPermanentlyUnreadableFileOrDirectoryHasABoundedNumberOfReads() async throws {
+        for directory in [false, true] {
+            startOver(); reach(0)
+            var run = await open(.claude)
+            reach(10); run.sources[.claude]?.quota(quota(10, 10))
+            reach(20); await run.stop()
+            let a = conversation(.claude, 1), b = conversation(.claude, 2)
+            try await play([(30, a, .prompt("one")), (40, a, .reply("a1")), (41, a, .end),
+                            (50, b, .prompt("two")), (60, b, .reply("b1")), (61, b, .end)])
+            var scans = 0
+            for attempt in 0...HistoryUnread.attempts {
+                reach(100 + Double(attempt) * 10); run = await open(.claude)
+                run.sources[.claude]?.quota(quota(clock.now, 12))
+                files.reads = []
+                files.onList = { url in
+                    guard url.lastPathComponent == "sample" else { return }
+                    scans += 1
+                    if directory { throw CocoaError(.fileReadNoPermission) }
+                }
+                files.onRead = { [files] _ in if files.reads.count == 2 { throw CocoaError(.fileReadNoPermission) } }
+                readBack(run)
+                if attempt + 1 == HistoryUnread.attempts { readBack(run) }
+                files.onList = nil; files.onRead = nil
+                XCTAssertEqual(files.reads, directory || attempt == HistoryUnread.attempts ? [] : [0, 0])
+                let paused = await days(run.recorder)
+                XCTAssertEqual(paused.flatMap(\.quota).map(\.gap), Array(repeating: true, count: attempt + 2))
+                XCTAssertTrue(HistoryDay.filled(paused).isEmpty)
+                XCTAssertEqual(HistoryDay.joinedSegments(paused).flatMap(\.requests.values).count, directory ? 0 : 1)
+                if attempt < HistoryUnread.attempts { await run.stop() }
+            }
+            XCTAssertEqual(scans, HistoryUnread.attempts)
+            await run.recorder.flush()
+            let position = try XCTUnwrap(run.recorder.queue.sync { run.recorder.store.resume.local[AgentProvider.claude.rawValue] })
+            XCTAssertTrue(position.pauses.isEmpty)
+            XCTAssertEqual(position.tries, 0)
+            XCTAssertEqual(position.lost, [Self.at(20)..<Self.at(clock.now)])
+        }
+    }
+
     func testTheMeterCountsAcrossAPauseThatWasRead() async throws {
         func gaps(_ run: Run) async -> [Bool] { await days(run.recorder).flatMap(\.quota).map(\.gap) }
         for (off, waiting) in [(false, false), (false, true), (true, false)] {

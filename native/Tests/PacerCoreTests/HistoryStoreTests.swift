@@ -237,6 +237,10 @@ final class HistoryStoreTests: XCTestCase {
         let path = try XCTUnwrap(files.files.keys.first { $0.contains("-0.json") })
         files.files["manifest.json"] = nil
         let rebuilt = HistoryStore(files); rebuilt.open(now: base)
+        let bytes = files.files.removeValue(forKey: path)
+        XCTAssertTrue(rebuilt.snapshots(from: base, until: base + 1).isEmpty)
+        XCTAssertFalse(rebuilt.status.unsaved)
+        files.files[path] = bytes
         XCTAssertEqual(rebuilt.snapshots(from: base, until: base + 1).count, 1)
         files.files[path] = Data("broken".utf8)
         XCTAssertTrue(rebuilt.snapshots(from: base, until: base + 1).isEmpty)
@@ -245,11 +249,14 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(files.files[path], Data("broken".utf8))
         try rebuilt.setRetention(.month, now: base + 30 * HistoryShard.span)
         XCTAssertFalse(files.files.keys.contains(path))
+        XCTAssertNil(rebuilt.status.issue)
         let future = Data(#"{"version":42}"#.utf8)
         files.files[path] = future
         let next = HistoryStore(files); next.open(now: base)
         next.edit(base) { $0.gaps[.codex] = [base] }; next.flush(now: base)
         XCTAssertTrue(next.status.newer); XCTAssertEqual(files.files[path], future)
+        try next.clear(now: base)
+        XCTAssertFalse(next.status.newer)
         files.files["manifest.json"] = future
         let blocked = HistoryStore(files); blocked.open(now: base)
         XCTAssertTrue(blocked.status.newer); XCTAssertThrowsError(try blocked.clear(now: base))
@@ -273,6 +280,14 @@ final class HistoryStoreTests: XCTestCase {
         s.start = next; s.last = next + 1000
         s.tools[tool] = .init(id: tool, end: next + 1000)
         store.edit(next) { $0.segments[id] = s }; store.flush(now: next)
+        XCTAssertFalse(store.status.unsaved)
+        store.positions = { _ in .init(local: ["claude": .init(home: "test", at: next)]) }
+        files.failWrites = true
+        store.flush(now: next)
+        XCTAssertTrue(store.status.unsaved)
+        files.failWrites = false
+        store.flush(now: next)
+        XCTAssertFalse(store.status.unsaved)
         let reader = HistoryStore(files); reader.open(now: next)
         let days = reader.snapshots(from: base, until: next + 2000)
         XCTAssertEqual(days.first?.gaps[.claude], [base])

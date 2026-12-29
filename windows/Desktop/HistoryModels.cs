@@ -305,7 +305,7 @@ internal sealed record HistoryOverviewReply(string Tag)
     public HistoryToday? Today { get; init; }
 }
 
-internal sealed record HistoryRecordsReply(int Retention, int[] RetentionChoices);
+internal sealed record HistoryRecordsReply(int Retention, int[] RetentionChoices, string? Issue = null);
 internal sealed record HistoryEstimateReply(HistoryImport? Import);
 internal sealed record HistoryImportProvider([property: JsonRequired] string Id, [property: JsonRequired] string Name);
 internal sealed record HistoryImport([property: JsonRequired] string State, [property: JsonRequired] long Bytes,

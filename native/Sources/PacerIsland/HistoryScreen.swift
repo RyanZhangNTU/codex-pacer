@@ -296,12 +296,17 @@ struct HistoryRecordingCard: View {
                     }
                 }
             }
-            CardPicker(title: historyLabel("keep"), selection: Binding(get: { state.retention },
-                set: { choice in Task { await state.setRetention(choice) } }),
-                options: HistoryRetention.allCases.map { value in
-                    (value, value == .year ? historyLabel("year") : value == .twoYears ? historyLabel("twoYears")
-                        : historyLabel("days", HistoryFormat.count(value.rawValue)))
-                })
+            VStack(alignment: .leading, spacing: 2) {
+                CardPicker(title: historyLabel("keep"), selection: Binding(get: { state.retention },
+                    set: { choice in Task { await state.setRetention(choice) } }),
+                    options: HistoryRetention.allCases.map { value in
+                        (value, value == .year ? historyLabel("year") : value == .twoYears ? historyLabel("twoYears")
+                            : historyLabel("days", HistoryFormat.count(value.rawValue)))
+                    })
+                if let issue = state.recording?.issue {
+                    Text(historyLabel(issue)).historyNote().fixedSize(horizontal: false, vertical: true)
+                }
+            }
             CardRow(title: historyLabel("remove")) {
                 Button(historyLabel("clear")) { state.confirmsClear = true }.buttonStyle(.main).foregroundStyle(.red)
             }
@@ -330,12 +335,12 @@ struct HistoryClearConfirmation: View {
 enum HistoryImportRow {
     case idle(Int64, Set<AgentProvider>)
     case running(Int64, Int64)
-    case stopped(Int64)
+    case stopped(Int64, failures: Int = 0)
     case done(HistoryImportResult)
 
     init?(_ estimate: HistoryImportEstimate) {
         if let result = estimate.completed { self = .done(result) }
-        else if estimate.stopped { self = .stopped(estimate.bytes) }
+        else if estimate.stopped { self = .stopped(estimate.bytes, failures: estimate.interrupted?.skippedFiles.values.reduce(0, +) ?? 0) }
         else if estimate.available { self = .idle(estimate.bytes, estimate.providers) }
         else { return nil }
     }
@@ -365,21 +370,21 @@ enum HistoryImportRow {
     var detail: String {
         func size(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
         func day(_ n: Int) -> String { L10n.format(HistoryFormat.date(n), .dateTime.month(.abbreviated).day()) }
+        func skipped(_ failures: Int) -> String {
+            failures > 0 ? historyLabel(failures == 1 ? "importMissOne" : "importMiss", HistoryFormat.count(failures)) : ""
+        }
         switch self {
         case .idle(let n, let providers):
             return historyLabel("importIdle", Self.providerNames(providers), size(n))
         case .running(let read, let total): return historyLabel("importReading", size(read), size(total))
-        case .stopped(let n): return historyLabel("importStopped", size(n))
+        case .stopped(let n, let failures): return historyLabel("importStopped", size(n)) + skipped(failures)
         case .done(let result):
             let failures = result.skippedFiles.values.reduce(0, +)
             var label = historyLabel("importEmpty")
             if let first = result.first, let last = result.last {
                 label = historyLabel("importDone", day(first), day(last))
             }
-            if failures > 0 {
-                label += historyLabel(failures == 1 ? "importMissOne" : "importMiss", HistoryFormat.count(failures))
-            }
-            return label
+            return label + skipped(failures)
         }
     }
 }

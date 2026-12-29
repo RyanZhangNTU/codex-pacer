@@ -102,12 +102,14 @@ final class EngineHistoryQueries {
                 struct Records: Encodable {
                     let retention: HistoryRetention
                     let retentionChoices = HistoryRetention.allCases
+                    let issue: String?
                 }
                 if method == .historyRetention, let choice = request.days.flatMap(HistoryRetention.init(rawValue:)) {
                     recorder.stopImport()
                     try await recorder.setRetention(choice)
                 }
-                return try JSONEncoder().encode(Records(retention: await recorder.status().retention))
+                let status = await recorder.status()
+                return try JSONEncoder().encode(Records(retention: status.retention, issue: status.issue))
             case .historyClear:
                 try await recorder.clear()
             case .historyEstimate:

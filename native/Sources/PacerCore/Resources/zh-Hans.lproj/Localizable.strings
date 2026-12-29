@@ -2104,6 +2104,9 @@
 "history.importEmpty" = "没有找到以前的记录";
 "history.importMissOne" = "，有 %@ 个文件没能读取";
 "history.importMiss" = "，有 %@ 个文件没能读取";
+"history.unsaved" = "现在无法保存新的记录。";
+"history.newer" = "部分记录来自更新版本的 Pacer，暂时不显示。";
+"history.damaged" = "部分记录已损坏，没有计入。";
 "history.record" = "历史记录";
 "history.keep" = "保留";
 "history.export" = "导出 CSV…";

@@ -745,6 +745,26 @@ final class EngineHistoryQueryTests: XCTestCase {
         XCTAssertNil(replies.take(id: "late"))
     }
 
+    func testRecordsReportOnlyTheCurrentIssue() async throws {
+        let runtime = try await engine()
+        let recorder = try await recorder(runtime)
+        let day = HistoryStore.day(now.historyMS)
+        for (issue, bytes) in [("damaged", Data("{".utf8)), ("newer", Data(#"{"version":42}"#.utf8))] {
+            try recorder.queue.sync {
+                let store = recorder.store
+                try store.publishImport(bytes, day: day, name: "import.\(store.generation).\(day).\(issue)")
+                _ = store.snapshots(from: day, until: day + 1)
+            }
+            let records = try await ask(runtime, "historyRecords")
+            XCTAssertEqual(records["issue"] as? String, issue)
+        }
+        let changed = try await ask(runtime, "historyRetention", ["days": 90])
+        XCTAssertEqual(changed["issue"] as? String, "newer")
+        try await ask(runtime, "historyClear")
+        let cleared = try await ask(runtime, "historyRecords")
+        XCTAssertNil(cleared["issue"])
+    }
+
     func testFixtureIsolationRetentionImportProgressStopAndResume() async throws {
         let folder = try fixture()
         let gate = CheckpointGate(folder)

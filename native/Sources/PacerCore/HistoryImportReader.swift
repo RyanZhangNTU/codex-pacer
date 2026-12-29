@@ -1,6 +1,6 @@
 import Foundation
 
-struct HistoryImportReadError: Error {}
+enum HistoryImportReadError: Error { case unavailable, damaged }
 
 /// A JSONL record can be much larger than the process budget. Keep the structure
 /// and metadata on both sides of large strings, including trailing usage fields.
@@ -76,18 +76,24 @@ struct HistoryImportReader {
     var report: (_ bytes: Int) -> Void = { _ in }
 
     func readBytes(_ file: HistoryImportFile, offset: UInt64, count: Int) throws -> Data {
-        let bytes: Data
-        do {
-            if let safe = files as? any HistoryOriginalFiles {
-                bytes = try safe.original(file.url, under: file.home, identity: file.info.identity, offset: offset, limit: count)
-            } else {
-                guard let meta = files.metadata(file.url), meta.identity == file.info.identity,
-                      meta.isRegularFile else { throw HistoryImportReadError() }
-                bytes = try files.read(file.url, offset: offset, maximumBytes: count)
-            }
-        } catch { throw HistoryImportReadError() }
-        guard !bytes.isEmpty else { throw HistoryImportReadError() }
-        return bytes
+        // Both hosts reject a block if a writer appends during the read.
+        // The live reader owns everything beyond the size seen at discovery.
+        for _ in 0..<3 {
+            let bytes: Data
+            do {
+                if let safe = files as? any HistoryOriginalFiles {
+                    bytes = try safe.original(file.url, under: file.home, identity: file.info.identity, offset: offset, limit: count)
+                } else {
+                    guard let meta = files.metadata(file.url), meta.identity == file.info.identity, meta.isRegularFile else { break }
+                    bytes = try files.read(file.url, offset: offset, maximumBytes: count)
+                }
+            } catch let error as CocoaError where error.code == .fileReadUnknown && !stopping() { continue }
+            catch { break }
+            guard !bytes.isEmpty, let current = files.metadata(file.url), current.isRegularFile,
+                  current.identity == file.info.identity, current.size >= file.info.size else { break }
+            return bytes
+        }
+        throw HistoryImportReadError.unavailable
     }
 
     /// Some file systems supply no creation date. Only examine the first
@@ -138,9 +144,11 @@ struct HistoryImportReader {
             } catch AntigravityStore.Failure.retrySoon {
                 // Its program is opening or closing it.
                 Thread.sleep(forTimeInterval: 0.25)
+            } catch AntigravityStore.Failure.incompatible, is AntigravityWire.Failure {
+                throw HistoryImportReadError.damaged
             } catch { break }
         }
-        throw HistoryImportReadError()
+        throw HistoryImportReadError.unavailable
     }
 
     /// `checkpoint` takes what the parser has gathered up to a position.
@@ -178,12 +186,16 @@ struct HistoryImportReader {
         func damaged() throws -> Never {
             parser.finish()
             try checkpoint(boundary)
-            throw HistoryImportReadError()
+            throw HistoryImportReadError.damaged
         }
         let stream = file.compressed ? try? ZstdStream() : nil
         while offset < file.info.size && !stopping() {
             try batch.withImportBatch {
-                guard let bytes = try? readBytes(file, offset: offset, count: min(512 << 10, Int(file.info.size - offset))) else { try damaged() }
+                guard let bytes = try? readBytes(file, offset: offset, count: min(512 << 10, Int(file.info.size - offset))) else {
+                    // A pending reply can continue in the next block.
+                    if boundary > saved { try checkpoint(boundary) }
+                    throw HistoryImportReadError.unavailable
+                }
                 report(bytes.count)
                 if file.compressed {
                     do {
@@ -195,9 +207,9 @@ struct HistoryImportReader {
                     compressed.append(bytes)
                     while !compressed.isEmpty && !stopping() {
                         guard let output = try? ZstdFrameDecoder.decode(compressed, maxFrames: 32, maxDecodedBytes: 4 << 20,
-                                                                       maxLineBytes: 256 << 10) else { throw HistoryImportReadError() }
+                                                                       maxLineBytes: 256 << 10) else { try damaged() }
                         guard output.consumed > 0 else {
-                            if compressed.count > 5 << 20 { throw HistoryImportReadError() }
+                            if compressed.count > 5 << 20 { try damaged() }
                             break
                         }
                         for item in output.lines { parser.consume(item) }
