@@ -17,8 +17,10 @@ struct HistoryTaskView: View {
     private var focused: HistoryAgent? { page.agents.first { $0.id == page.focus } }
     private var subagents: [HistoryAgent] { page.agents.filter { !$0.main } }
     private var title: String { state.live.titles[row.id] ?? row.project ?? L10n.text("activity.hidden_name") }
-    private var subtitle: String {
-        [F.day(row.start) + " " + F.times(row), row.result == .running ? nil : historyLabel(row.result.rawValue)].compactMap { $0 }.joined(separator: " · ")
+    static func subtitle(_ row: HistoryTaskRow) -> String {
+        let same = Calendar.current.isDate(F.date(row.start), inSameDayAs: F.date(row.last))
+        let times = same || row.result == .running ? F.times(row) : F.time(row.start) + "–" + F.day(row.last) + " " + F.time(row.last)
+        return [F.day(row.start) + " " + times, row.result == .running ? nil : historyLabel(row.result.rawValue)].compactMap { $0 }.joined(separator: " · ")
     }
     /// Where it ran and its model, as in the tables that lead here.
     private var place: some View {
@@ -29,7 +31,7 @@ struct HistoryTaskView: View {
         }.lineLimit(1)
     }
     var body: some View {
-        PageHeader(title: title, subtitle: subtitle, note: AnyView(place)) {
+        PageHeader(title: title, subtitle: Self.subtitle(row), note: AnyView(place)) {
             HistoryArrow { state.back() }.accessibilityLabel(historyLabel("back"))
         } trailing: { EmptyView() }
         .lineLimit(2)

@@ -293,6 +293,23 @@ final class EngineHistoryQueryTests: XCTestCase {
         }
     }
 
+    func testWindowClipsListAndDetailEvenWhenReusingTheSameTask() async throws {
+        let runtime = try await engine()
+        let ids = try await seed(runtime, count: 3)
+        let id = try XCTUnwrap(ids[thread]), at = now.historyMS - 40_000
+        var read: Object = ["id": id, "day": at, "offset": 0, "reuse": false]
+        for count in [1, 2] {
+            let range: Object = ["kind": "span", "start": at, "end": at + count]
+            let tasks = try await ask(runtime, "historyTasks", list.merging(["range": range]) { _, b in b })
+            XCTAssertEqual((tasks["interval"] as? Object)?["start"] as? Int, at)
+            XCTAssertEqual((tasks["usage"] as? Object)?["requests"] as? Int, count)
+            read["range"] = range
+            let detail = try await ask(runtime, "historyTask", read)
+            XCTAssertEqual((detail["page"] as? Object)?["count"] as? Int, count)
+            read["reuse"] = true
+        }
+    }
+
     func testListTitlesRevisionDetailReuseAndLeave() async throws {
         let runtime = try await engine()
         try transcript()

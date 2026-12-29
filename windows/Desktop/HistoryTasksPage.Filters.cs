@@ -91,6 +91,10 @@ internal sealed partial class HistoryTasksPage
         return value.Kind switch
         {
             "day" when value.Start is long at => Date(at),
+            "span" when value.Start is long start && value.End is long end &&
+                (Format.Midnight(start) != start || Format.Midnight(end) != end) =>
+                Labels.Text("range", Format.Day(start) + " " + Format.Time(start),
+                    (Format.Midnight(start) == Format.Midnight(end) ? "" : Format.Day(end) + " ") + Format.Time(end)),
             "span" when value.Start is long from && value.End is long until => Labels.Text("range", Date(from), Date(until - 1)),
             "all" => Labels.Text("all"),
             _ => Labels.Text("recentDays", value.Kind == "thirtyDays" ? "30" : "7")

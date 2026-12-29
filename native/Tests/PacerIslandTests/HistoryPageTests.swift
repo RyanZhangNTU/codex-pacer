@@ -187,13 +187,15 @@ private struct HistoryExample: Sendable {
         }, retention: { $0 ?? .year }, clear: {}, tasks: { query, offset in
             // Day rows as the recorder's rollups list them.
             let interval = query.range.interval(now: now, retention: .year, calendar: .current)
-            var rows: [HistoryTaskRow] = [], start = Calendar.current.startOfDay(for: interval.start)
+            var rollups: [HistoryDayRollup] = [], start = Calendar.current.startOfDay(for: interval.start)
             while !empty, start < interval.end {
-                let data = try HistoryAnalytics(days: [day], query: .init(.day, anchor: start), now: now, pricing: .bundled())
-                rows += data.taskRows()
+                var daily = HistoryQuery(.day, anchor: start)
+                daily.clip = interval.start.historyMS..<interval.end.historyMS
+                let data = try HistoryAnalytics(days: [day], query: daily, now: now, pricing: .bundled())
+                rollups.append(data.rollup())
                 start = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? interval.end
             }
-            return HistoryTaskIndex(rows: rows, query: query, interval: interval, now: now, offset: offset, calendar: .current)
+            return HistoryTaskIndex(rollups: rollups, query: query, interval: interval, now: now, offset: offset, calendar: .current)
         }, export: { _,_ in Data() })
         let clock = now
         actions.now = { clock }

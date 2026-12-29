@@ -20,6 +20,7 @@ package struct HistoryQuery: Sendable {
     package var hideProjectNames = false
     /// Local days a Day query covers, for a task that ran on several days.
     package var days = 1
+    var clip: Range<Int>?
     package init(_ period: HistoryPeriod, anchor: Date, provider: AgentProvider? = nil, project: String? = nil,
                  deepseekCurrency: DeepSeekCurrency = .cny) {
         self.deepseekCurrency = deepseekCurrency
@@ -29,7 +30,7 @@ package struct HistoryQuery: Sendable {
 
 struct HistoryBounds {
     let current, previous: Range<Int>
-    let end: Int
+    let end, periodEnd: Int
     let bins: [Range<Int>]
     let quarters: [Range<Int>]
     let next, back: Int
@@ -55,8 +56,10 @@ struct HistoryBounds {
         }
         let start = period.start
         let cutoff = min(period.end, now)
-        current = start.historyMS..<max(start.historyMS, cutoff.historyMS)
-        end = period.end.historyMS
+        let available = start.historyMS..<max(start.historyMS, cutoff.historyMS)
+        current = query.clip?.clamped(to: available) ?? available
+        periodEnd = period.end.historyMS
+        end = min(periodEnd, query.clip?.upperBound ?? .max)
         back = cal.date(byAdding: unit, value: -1, to: start)!.historyMS
         if query.period == .week, lastDay < cal.startOfDay(for: now), let later = cal.date(byAdding: .day, value: 7, to: lastDay) {
             // The newest seven days end today, even when fewer are left to go.

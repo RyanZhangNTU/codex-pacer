@@ -299,18 +299,24 @@ struct HistoryStatsUsage: View {
     var groups: [Part] {
         if metric == .quota {
             // Two entries a row, so the second needs no name of its own.
-            let paired = overview.quota.allSatisfy { $0.locals.contains { $0 != nil } }
+            let paired = overview.quota.allSatisfy { $0.undivided == nil && $0.local != nil }
             return overview.quota.flatMap { q -> [Part] in
                 let color = HistoryPalette.quota(q.meter), name = q.meter.name, key = q.provider.rawValue + (q.group.map { "/" + $0 } ?? "")
-                guard q.locals.contains(where: { $0 != nil }) else {
+                let divided = (q.total ?? 0) - (q.undivided ?? 0)
+                guard let local = q.local, divided > 0 else {
                     return [Part(id: key, name: name, color: color, values: q.values, total: q.total ?? 0, column: key)]
                 }
-                let rest = q.values.indices.map { i in q.values[i].map { max(0, $0 - (q.locals[i] ?? 0)) } }
-                return [Part(id: key + "/local", name: name + " · " + historyLabel("local"), color: color,
-                              values: q.locals, total: q.local ?? 0, column: key),
-                        Part(id: key + "/other", name: name + " · " + historyLabel("other"), color: color.opacity(0.42),
-                              values: rest, total: max(0, (q.total ?? 0) - (q.local ?? 0)), column: key,
-                              short: paired ? historyLabel("other") : nil)]
+                let rest = q.locals.indices.map { i in
+                    q.locals[i].map { max(0, (q.values[i] ?? 0) - (q.undividedValues?[i] ?? 0) - $0) }
+                }
+                var parts = [Part(id: key + "/local", name: name + " · " + historyLabel("local"), color: color,
+                                  values: q.locals, total: local, column: key),
+                             Part(id: key + "/other", name: name + " · " + historyLabel("other"), color: color.opacity(0.42),
+                                  values: rest, total: max(0, divided - local), column: key, short: paired ? historyLabel("other") : nil)]
+                if let amount = q.undivided, amount > 0, let values = q.undividedValues {
+                    parts.append(Part(id: key, name: name, color: color, values: values, total: amount, column: key))
+                }
+                return parts
             }
         }
         guard let series = overview.metric(metric) else { return [] }

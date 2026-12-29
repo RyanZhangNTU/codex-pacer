@@ -48,6 +48,8 @@ package struct HistoryQuotaSeries: Codable, Sendable {
     package let values, locals: [Double?]
     package let heat: [Double?]
     package let partial: Bool
+    package var undivided: Double?
+    package var undividedValues: [Double?]?
     package var meter: HistoryQuotaMeter { .init(provider, group: group) }
 
     /// What fits beside other numbers: one per service, the quota used most.
@@ -177,6 +179,8 @@ struct HistoryOverviewBuilder {
     /// When each service's tasks on this Mac were not recorded.
     let lost: [AgentProvider: [HistoryRange]]
     let rollups: [HistoryDayRollup]
+    /// The activity calendar still needs this whole day.
+    let comparisonEdge: HistoryDayRollup?
 
     private var current: HistoryRange { bounds.current }
 
@@ -197,26 +201,9 @@ struct HistoryOverviewBuilder {
         }
         return any ? total : nil
     }
-    /// The previous period stops at the same point as this one: its last day
-    /// keeps the hours before that point.
-    private func clipped(_ day: HistoryDayRollup, to range: HistoryRange) -> HistoryDayRollup {
-        guard day.day < range.lowerBound || day.end > range.upperBound else { return day }
-        var starts: [Int: Bool] = [:]
-        func inside(_ hour: Int) -> Bool {
-            if let known = starts[hour] { return known }
-            let at = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day.day.historyDate)?.historyMS ?? day.day
-            let result = range.contains(at)
-            starts[hour] = result
-            return result
-        }
-        var copy = day
-        copy.cells = day.cells.filter { inside($0.hour) }
-        copy.speeds = day.speeds.mapValues { $0.filter { inside(Int($0.hour)) } }
-        return copy
-    }
-    private var comparable: Bool {
+    private func comparable(_ days: [HistoryDayRollup]) -> Bool {
         var services = Set<AgentProvider>()
-        for day in rollups where bounds.previous.overlaps(day.day..<day.end) || current.overlaps(day.day..<day.end) {
+        for day in days {
             for cell in day.cells where cell.key.host == nil && selected(cell.key) { services.insert(cell.key.provider) }
         }
         return bounds.compares(services, since: since, lost: lost)
@@ -224,7 +211,9 @@ struct HistoryOverviewBuilder {
 
     func build() -> HistoryOverview {
         let days = rollups.filter { current.overlaps($0.day..<$0.end) }
-        let earlier = comparable ? rollups.filter { bounds.previous.overlaps($0.day..<$0.end) }.map { clipped($0, to: bounds.previous) } : []
+        var earlier = rollups.filter { bounds.previous.overlaps($0.day..<$0.end) }
+        if let comparisonEdge, !earlier.isEmpty { earlier[earlier.count - 1] = comparisonEdge }
+        if !comparable(days + earlier) { earlier = [] }
         let bins = makeBins()
         let index = binIndex(bins)
         let usage = sum(days, in: current)
@@ -298,6 +287,13 @@ struct HistoryOverviewBuilder {
 
     private func title() -> String { bounds.title(query.period, now: now, calendar: calendar) }
 
+    private func elapsedDays(_ range: HistoryRange) -> Int {
+        guard !range.isEmpty else { return 0 }
+        let first = calendar.startOfDay(for: range.lowerBound.historyDate)
+        let last = calendar.startOfDay(for: (range.upperBound - 1).historyDate)
+        return (calendar.dateComponents([.day], from: first, to: last).day ?? 0) + 1
+    }
+
     private func makeBins() -> [HistoryOverviewBin] {
         bounds.bins.map { range in
             let style: Date.FormatStyle
@@ -307,11 +303,7 @@ struct HistoryOverviewBuilder {
             case .month: style = Date.FormatStyle().day()
             case .year: style = Date.FormatStyle().month(.abbreviated)
             }
-            var elapsed = 0
-            if range.lowerBound < current.upperBound {
-                let last = calendar.startOfDay(for: (min(range.upperBound, current.upperBound) - 1).historyDate)
-                elapsed = (calendar.dateComponents([.day], from: range.lowerBound.historyDate, to: last).day ?? 0) + 1
-            }
+            let elapsed = elapsedDays(range.clamped(to: current))
             return .init(start: range.lowerBound, end: range.upperBound,
                          label: L10n.format(range.lowerBound.historyDate, style, calendar: calendar), days: elapsed)
         }
@@ -446,12 +438,13 @@ struct HistoryOverviewBuilder {
         for day in days { meters.formUnion(day.quota.keys) }
         if let p = query.provider { meters = meters.filter { $0.provider == p } }
         let weekly = query.period == .month || query.period == .year
-        let elapsed = bins.reduce(0) { $0 + $1.days }
+        let elapsed = elapsedDays(current), previousDays = elapsedDays(bounds.previous)
         return meters.sorted(by: HistoryQuotaMeter.orderedBefore).map { p in
             var values = Array(repeating: Double?.none, count: bins.count)
             var locals = Array(repeating: Double?.none, count: bins.count)
             var heat = Array(repeating: Double?.none, count: 168)
-            var total: Double?, local: Double?, partial = false
+            var undividedValues = Array(repeating: Double?.none, count: bins.count)
+            var total: Double?, local: Double?, undivided: Double?, partial = false
             for day in days {
                 guard let bars = day.quota[p], let bin = index(day.day) else { continue }
                 let w = weekday(day.day)
@@ -463,29 +456,34 @@ struct HistoryOverviewBuilder {
                     let h = calendar.component(.hour, from: bar.start.historyDate)
                     heat[w * 24 + h] = (heat[w * 24 + h] ?? 0) + observed
                     if let l = bar.local { locals[bin] = (locals[bin] ?? 0) + l; local = (local ?? 0) + l }
+                    if let unknown = bar.undivided {
+                        undividedValues[bin] = (undividedValues[bin] ?? 0) + unknown
+                        undivided = (undivided ?? 0) + unknown
+                    }
                 }
             }
             var prior: Double?
             for day in earlier {
-                for bar in day.quota[p] ?? [] where bounds.previous.contains(bar.start) {
+                for bar in day.quota[p] ?? [] {
                     if let observed = bar.observed { prior = (prior ?? 0) + observed }
                 }
             }
             if weekly {
                 let scale = elapsed > 0 ? 7 / Double(elapsed) : 0
                 total = total.map { $0 * scale }; local = local.map { $0 * scale }
+                undivided = undivided.map { $0 * scale }
                 if query.period == .year {
                     for i in bins.indices where bins[i].days > 0 {
                         values[i] = values[i].map { $0 * 7 / Double(bins[i].days) }
                         locals[i] = locals[i].map { $0 * 7 / Double(bins[i].days) }
+                        undividedValues[i] = undividedValues[i].map { $0 * 7 / Double(bins[i].days) }
                     }
                 }
-                let previousDays = calendar.dateComponents([.day], from: bounds.previous.lowerBound.historyDate,
-                                                           to: bounds.previous.upperBound.historyDate).day ?? 0
                 prior = previousDays > 0 ? prior.map { $0 * 7 / Double(previousDays) } : nil
             }
             return HistoryQuotaSeries(provider: p.provider, group: p.group, total: total, previous: total == nil ? nil : prior, local: local,
-                                      values: values, locals: locals, heat: heat, partial: partial)
+                                      values: values, locals: locals, heat: heat, partial: partial,
+                                      undivided: undivided, undividedValues: undivided == nil ? nil : undividedValues)
         }
     }
 
@@ -532,11 +530,15 @@ struct HistoryOverviewBuilder {
                 models[HistoryModelChoice(provider: cell.key.provider, model: model), default: 0] += cell.usage.tokens.total
             }
         }
-        // Speeds follow the folder filter through the rows of the same day.
-        func samples(_ list: [HistoryDayRollup], _ key: HistoryModelKey) -> [(day: Int, s: HistorySpeedSample)] {
-            list.flatMap { day in (day.speeds[key] ?? []).map { (day.day, $0) } }
-        }
         let filtered = query.project != nil || query.host != nil
+        func samples(_ list: [HistoryDayRollup], _ key: HistoryModelKey) -> [(day: Int, s: HistorySpeedSample)] {
+            list.flatMap { day in
+                (day.speeds[key] ?? []).compactMap { sample in
+                    if filtered && !selected(day.cells[sample.cell].key) { return nil }
+                    return (day.day, sample)
+                }
+            }
+        }
         let keys = Set(usage.keys).union(filtered ? [] : Set(days.flatMap { $0.speeds.keys }))
             .filter { query.provider == nil || $0.provider == query.provider }
         func values(_ list: [(day: Int, s: HistorySpeedSample)], _ pick: (HistorySpeedSample) -> Float) -> [(value: Double, weight: Double)] {
@@ -545,14 +547,14 @@ struct HistoryOverviewBuilder {
         // Live and imported responses share one speed, so every period and
         // its comparison use all of them. Only live ones carry TTFT.
         let rows: [HistoryModelStat] = keys.map { key in
-            let all = filtered ? [] : samples(days, key)
+            let all = samples(days, key)
             func byDate(_ f: (HistorySpeedSample) -> Float) -> [HistoryBand?] {
                 bins.indices.map { i in HistoryBand(values(all.filter { index($0.day) == i }, f)) }
             }
             func byHour(_ f: (HistorySpeedSample) -> Float) -> [HistoryBand?] {
                 (0..<24).map { h in HistoryBand(values(all.filter { Int($0.s.hour) == h }, f)) }
             }
-            let prior = filtered ? nil : HistoryBand(values(samples(earlier, key), \.speed))
+            let prior = HistoryBand(values(samples(earlier, key), \.speed))
             let u = usage[key] ?? HistoryUsage()
             return HistoryModelStat(provider: key.provider, model: key.model, speedMode: key.speedMode, name: ModelDisplay.name(key.model, provider: key.provider),
                                     usage: u, share: total > 0 ? Double(u.tokens.total) / Double(total) : nil,
@@ -658,6 +660,15 @@ struct HistoryOverviewBuilder {
     }
 }
 
+private extension HistoryBounds {
+    func comparisonEdge(since: Int, calendar: Calendar) -> DateInterval? {
+        guard previous.lowerBound >= since, !previous.isEmpty else { return nil }
+        let end = previous.upperBound.historyDate
+        let start = calendar.startOfDay(for: end)
+        return start < end ? DateInterval(start: start, end: end) : nil
+    }
+}
+
 extension HistoryRecorder {
     /// Stats from day rollups. The first call for a cold day reads its shards;
     /// later calls aggregate cached rollups. The activity calendar always
@@ -674,10 +685,14 @@ extension HistoryRecorder {
         let from = min(first.historyMS, bounds.previous.lowerBound, bounds.current.lowerBound)
         let interval = DateInterval(start: from.historyDate, end: max(from.historyDate, now))
         let rollups = try await rollups(in: interval, now: now, calendar: calendar, epoch: expected)
+        var edge: HistoryDayRollup?
+        if let interval = bounds.comparisonEdge(since: expected.since, calendar: calendar) {
+            edge = try await self.rollups(in: interval, now: now, calendar: calendar, epoch: expected).first
+        }
         let lost = await lostTimes(now: now)
         try Task.checkCancellation()
         return HistoryOverviewBuilder(query: query, bounds: bounds, calendar: calendar, now: now.historyMS,
-                                      since: expected.since, lost: lost, rollups: rollups).build()
+                                      since: expected.since, lost: lost, rollups: rollups, comparisonEdge: edge).build()
     }
 }
 
@@ -690,11 +705,14 @@ extension HistoryOverview {
         let first = days.flatMap { day in day.segments.values.map(\.start) + day.quota.map(\.at) }.min() ?? now.historyMS
         let from = max(first, since).historyDate
         let interval = DateInterval(start: from, end: max(from, now))
-        let rollups = HistoryRecorder.localDays(interval, calendar: calendar).map { day in
-            HistoryAnalytics(days: days, query: HistoryQuery(.day, anchor: day.start, deepseekCurrency: query.deepseekCurrency), now: now, calendar: calendar,
-                             pricing: pricing, since: since).rollup()
+        func rollup(_ day: DateInterval) -> HistoryDayRollup {
+            var daily = HistoryQuery(.day, anchor: day.start, deepseekCurrency: query.deepseekCurrency)
+            daily.clip = day.start.historyMS..<day.end.historyMS
+            return HistoryAnalytics(days: days, query: daily, now: now, calendar: calendar, pricing: pricing, since: since).rollup()
         }
+        let rollups = HistoryRecorder.localDays(interval, calendar: calendar).map(rollup)
+        let edge = bounds.comparisonEdge(since: since, calendar: calendar).map(rollup)
         return HistoryOverviewBuilder(query: query, bounds: bounds, calendar: calendar, now: now.historyMS,
-                                      since: since, lost: lost, rollups: rollups).build()
+                                      since: since, lost: lost, rollups: rollups, comparisonEdge: edge).build()
     }
 }

@@ -899,6 +899,12 @@ extension HistoryAnalyticsTests {
         let lastMonth = try await reader.taskIndex(query, now: now, calendar: calendar)
         XCTAssertEqual(lastMonth.total, 62)
         XCTAssertEqual(files.shardReads, reads)
+        query.range = .span(today + 10 * hour + 10_000, today + 10 * hour + 20_000)
+        let window = try await reader.taskIndex(query, now: now, calendar: calendar, offset: HistoryTaskIndex.pageSize)
+        XCTAssertEqual(window.total, 61)
+        XCTAssertEqual(window.rows.count, 11)
+        XCTAssertEqual(window.usage.runningMS, 610_000)
+        XCTAssertTrue(window.rows.allSatisfy { $0.usage.runningMS == 10_000 })
     }
 
     func testTaskListJoinsUTCMidnightAndFiltersSingleLocalDayAndExport() async throws {

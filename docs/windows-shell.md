@@ -93,7 +93,7 @@ Opaque WPF windows (Settings, sign-in windows, dialogs and non-layered popups) u
 - Stats keeps its metric, grouping and date or hour choice on the History client across visits. These controls redraw the last reply while any pending read continues.
 - Overview, Tasks and task details use `HistoryTaskTable.Model` for the speed mark, model and optional effort. A request shows its mode beside the speed reading. Missing and unknown `speedMode` values read as unspecified.
 - **Models and speed** shows up to ten rows. The mark follows the model name so names stay aligned. Selection and the chart use service, model and mode, while colors use service and model. The arrow opens Tasks filtered by mode only when another mode of that model is visible. The model tag names the mode, including Standard. Changing or removing the model clears the mode. CSV export keeps the displayed filters.
-- A task opens over the list, which keeps its filters and scroll position. Esc and the mouse’s back button return to it.
+- A task opens over the list, which keeps its filters and scroll position. A quota window shows both times and limits the task page and CSV to that interval. Esc and the mouse’s back button return to it.
 - `HistoryFormat` writes numbers and dates with the patterns of the engine’s `historyFormats`, so both hosts read the same. `HistoryPalette` has the colors. Quotas are keyed by service and group (`HistoryMeter`), and pages take the services from the reply instead of naming any.
 - `./scripts/windows/test-presentation.ps1 -Group history` checks the pages against the engine’s example replies in `windows/Tests/Fixtures/History`. Group `historyGallery` only saves pictures of the charts and pages in both themes.
 
