@@ -210,7 +210,7 @@ final class AlternatingQuotaView: NSView {
         let slot = AlternatingQuotaText.interval, total = slot * Double(count), fade = AlternatingQuotaText.fade
         slideHeight = bounds.height
         // A line up on screen, whichever way this layer counts.
-        let rise = max(1, bounds.height) * (layer?.contentsAreFlipped() == true ? -1 : 1), nudge = 0.001
+        let rise = max(1, bounds.height) * (isFlipped ? -1 : 1), nudge = 0.001
         for (index, text) in layers.enumerated() {
             let start = slot * Double(index), end = start + slot
             let times: [Double], values: [Double], slideTimes: [Double], offsets: [Double]
@@ -409,7 +409,7 @@ final class QuotaRingsView: NSView {
         groups.forEach { $0.removeFromSuperlayer() }; groups = []
         drawnBounds = bounds
         guard let drawing, let root = layer else { return }
-        let k = drawing.unit, flipped = root.contentsAreFlipped()
+        let k = drawing.unit, flipped = isFlipped
         // Points are laid out top-down in a 20-point square, as the other host draws them.
         let transform = flipped ? CGAffineTransform(scaleX: k, y: k)
             : CGAffineTransform(a: k, b: 0, c: 0, d: -k, tx: 0, ty: bounds.height)

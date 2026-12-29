@@ -353,7 +353,7 @@ final class TaskSegmentsView: NSView {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         let count = lanes.count, span = (1 - Self.gap * Double(count)) / Double(max(1, count))
         let center = CGPoint(x: bounds.midX, y: bounds.midY), radius = 8.6 * scale
-        let flipped = layer?.contentsAreFlipped() == true
+        let flipped = isFlipped
         for (index, lane) in lanes.enumerated() {
             // Each arc starts at its place from the top and runs clockwise on screen.
             let start = Self.gap / 2 + Double(index) * (span + Self.gap), path = CGMutablePath()
@@ -664,13 +664,13 @@ final class ActivityOrbitView: NSView {
         estimate.frame = bounds
         // The estimate starts at the top and runs clockwise on screen.
         let center = CGPoint(x: bounds.midX, y: bounds.midY), arcPath = CGMutablePath()
-        if layer?.contentsAreFlipped() == true {
+        let downward = isFlipped
+        if downward {
             arcPath.addArc(center: center, radius: radius, startAngle: -.pi / 2, endAngle: 3 * .pi / 2, clockwise: false)
         } else {
             arcPath.addArc(center: center, radius: radius, startAngle: .pi / 2, endAngle: .pi / 2 - 2 * .pi, clockwise: true)
         }
         for shape in [arcGlow, arc, step] { shape.frame = bounds; shape.path = arcPath }
-        let downward = layer?.contentsAreFlipped() == true
         flowLight.place(frame: bounds, path: arcPath, lineWidth: lineWidth, downward: downward)
         helper.place(frame: bounds, path: arcPath, lineWidth: lineWidth, downward: downward)
         // A square covering the diagonal keeps the rotating gradient under every edge of a wide capsule.
