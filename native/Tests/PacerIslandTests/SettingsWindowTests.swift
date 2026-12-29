@@ -332,6 +332,39 @@ final class SettingsWindowTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testHistoryHighlightsNameAndOpenTheirPages() async throws {
+        let releases = WhatsNew.pending(current: "5.0.0", seen: "4.11.0")
+        var destination: SettingsDestination?
+        let note = WhatsNewView(version: "5.0.0", releases: releases, launchAtLogin: .init(demo: true), onOpenPane: { destination = $0 }, onDone: {})
+        let host = NSHostingView(rootView: note.environment(\.accessibilityEnabled, true))
+        let size = host.fittingSize
+        XCTAssertLessThanOrEqual(size.height, 640)
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -3000, y: 0), size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        func press(_ title: String) async throws {
+            let button = try XCTUnwrap(accessibilityElements(in: host).first { $0.accessibilityLabel?() == title }, title)
+            XCTAssertEqual(button.accessibilityPerformPress?(), true)
+            try await Task.sleep(for: .milliseconds(200))
+            host.layoutSubtreeIfNeeded()
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        try saveGuideRender(host, "note-5.0")
+        for pane in [SettingsPane.overview, .stats, .quota] {
+            try await press(pane.title)
+            XCTAssertEqual(destination, .page(pane))
+        }
+        for item in releases.flatMap(\.items) {
+            try await press(L10n.text("main.info", L10n.text(item.titleKey)))
+            XCTAssertTrue(accessibilityValues(.staticText, in: host).contains(L10n.text(item.detailKey)))
+        }
+        XCTAssertLessThanOrEqual(host.fittingSize.height, 640)
+        try saveGuideRender(host, "note-5.0-info")
+    }
+
     func testMenuBarHighlightInHelpOnlyLinksToSettings() async throws {
         let suite = testDefaultsName("SettingsWindowTests.menuBarHistory")
         defer { removeTestDefaults(suite) }

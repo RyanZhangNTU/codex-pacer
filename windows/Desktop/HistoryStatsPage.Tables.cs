@@ -273,15 +273,18 @@ internal sealed partial class HistoryStatsPage
         projects.Visibility = Visibility.Visible;
         var all = Overview.Projects.OrderByDescending(Score).ThenBy(p => p.Project, StringComparer.Ordinal)
             .ThenBy(p => p.Host ?? "", StringComparer.Ordinal).ToArray();
-        bool shares = all.Any(p => p.Services.Any(s => s.Usage.EstimatedPoints != null));
+        // The most shares one row shows; the quota column makes room for them. Inter needs more of it than the Mac's font.
+        int shares = all.Max(p => p.Services.Count(s => s.Usage.EstimatedPoints != null));
         bool meter = projects.ActualWidth >= 640 && Metric != "hit";
+        // In a narrow window cache hits take the place of the task time, so project names stay readable.
+        bool tight = projects.ActualWidth < 640 && Metric == "hit";
         double peak = Metric == "hit" ? 100 : all.Max(Score);
-        var columns = Metrics.Where(k => k switch { "quota" => shares, "hit" => Metric == "hit", _ => true }).ToArray();
-        double WidthOf(string key) => key switch { "tokens" => 58, "quota" => 92, "time" => 84, _ => 62 };
+        var columns = Metrics.Where(k => k switch { "quota" => shares > 0, "hit" => Metric == "hit", "time" => !tight, _ => true }).ToArray();
+        double WidthOf(string key) => key switch { "tokens" => 58, "quota" => shares > 2 ? 170 : shares > 1 ? 112 : 92, "time" => 84, _ => 62 };
         string Title(string key) => key switch { "quota" => Host.Ui.Text("overview.quota_used"), "hit" => Labels.Text("column.hit"), _ => Labels.Text(key) };
-        if (!Equals(projectHeader.Tag, (Metric, shares)))
+        if (!Equals(projectHeader.Tag, (Metric, shares, tight)))
         {
-            projectHeader.Tag = (Metric, shares);
+            projectHeader.Tag = (Metric, shares, tight);
             projectHeader.Child = Row(10, -1, columns.Select(k =>
             {
                 var title = Cell(Title(k), WidthOf(k), k != Metric);
@@ -310,7 +313,7 @@ internal sealed partial class HistoryStatsPage
             rows.Add(entry.Button);
             Identify(entry.Button, Prefix + "project." + i);
             string names = string.Join(", ", p.Services.Select(s => ProviderName(s.Provider)));
-            var layout = (name, names, Metric, meter, shares, peak, p.Usage);
+            var layout = (name, names, Metric, meter, tight, shares, peak, p.Usage);
             if (entry.Button.Tag is ProjectContent previous && previous.Layout == layout && previous.Services.SequenceEqual(p.Services)) continue;
             entry.Button.Tag = new ProjectContent(layout, p.Services);
             var dots = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -385,6 +388,6 @@ internal sealed partial class HistoryStatsPage
         ArrangeRows(projectTable, rows);
     }
 
-    private sealed record ProjectContent((string, string, string, bool, bool, double, HistoryUsage) Layout,
+    private sealed record ProjectContent((string, string, string, bool, bool, int, double, HistoryUsage) Layout,
         HistoryServiceUsage[] Services);
 }

@@ -479,6 +479,28 @@ internal static class GuidePageChecks
             Capture(quietWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.10-" + language + (dark ? "-dark" : "-light") + ".png"));
         }
         finally { quietWindow.Close(); }
+        // The 5.0 highlights lead to the new pages, and each link carries its page's name.
+        var upgrade = await Query("4.11.0", current: "5.0.0"); var upgradeBody = Body(upgrade);
+        var upgradeWindow = new GuideWindow(ui, upgradeBody, upgrade, dark) { ShowActivated = false, IsHitTestVisible = false };
+        try
+        {
+            upgradeWindow.Show(); await Pump();
+            var highlights = upgrade.Releases.FirstOrDefault()?.Items ?? [];
+            var pages = new[] { ("openOverview", "overview", "main.pane.overview"), ("openStats", "stats", "main.pane.stats"), ("openQuota", "quota", "history.quota") };
+            Check(upgrade.Releases is [{ Version: "5.0.0" }] && highlights.Select(item => item.Control).SequenceEqual(pages.Select(page => page.Item1)),
+                "The 5.0 note shows its three highlights: " + string.Join(",", upgrade.Releases.Select(release => release.Version)));
+            var drawn = SelfAndDescendants(upgradeBody).OfType<IconGlyph>().Where(glyph => glyph.IsVisible && glyph.ActualWidth > 0).Select(glyph => glyph.Symbol).ToArray();
+            Check(highlights.All(item => IconGlyph.Has(item.Symbol) && drawn.Contains(item.Symbol)), "Each 5.0 highlight draws its page's icon");
+            foreach (var (control, pane, name) in pages)
+            {
+                var link = Find<Button>(upgradeBody, "guide.control." + control);
+                Check(AutomationProperties.GetName(link) == ui.Text(name) && SelfAndDescendants(link).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text(name)),
+                    "The link to " + pane + " carries the page's name");
+                Invoke(link); await Pump(); Check(settingsActions.Last() == pane, "The highlight opens " + pane);
+            }
+            Capture(upgradeWindow.ClientContent, Path.Combine(output, "pages-whats-new-5.0-" + language + (dark ? "-dark" : "-light") + ".png"));
+        }
+        finally { upgradeWindow.Close(); }
         string? copied = null;
         using var appearance = new AppearanceFixture();
         var sourceReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -538,6 +560,7 @@ internal static class GuidePageChecks
                 Check(SelfAndDescendants(folds[0]).OfType<TextBlock>().Any(text => text.Text == item.Title && text.IsVisible) && !Shown(), "A highlight's explanation waits behind its info button");
                 Invoke(info); await Pump(); settings.UpdateLayout();
                 Check(Shown() && AutomationProperties.GetItemStatus(info) == ui.Text("main.info_shown"), "The info button opens the explanation in place");
+                Invoke(info); await Pump(); Check(!Shown(), "The info button closes the explanation again");
                 folds[0].IsExpanded = false; await Pump();
             }
             Invoke(Find<Button>(settings, "guide.releaseNotes")); await Pump();

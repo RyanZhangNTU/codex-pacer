@@ -81,6 +81,16 @@ final class EngineGuidePagesTests: XCTestCase {
             }
         }
     }
+    func test500UpgradeShowsTheHistoryNoteInsteadOfTheWelcomeGuide() throws {
+        for language in AppLanguage.allCases {
+            let value = try plan("5.0.0", seen: "4.11.0", language: language.rawValue)
+            XCTAssertEqual(value.page, "whatsNew"); XCTAssertEqual(value.releases.map(\.version), ["5.0.0"])
+            let items = try XCTUnwrap(value.releases.first).items
+            XCTAssertEqual(items.map(\.control), ["openOverview", "openStats", "openQuota"])
+            XCTAssertEqual(items.map(\.title), ["overview", "history", "weekly_limit"].map { L10n.text("whats_new." + $0, language: language) })
+            XCTAssertEqual(try plan("5.0.0", seen: nil, welcomed: 0, language: language.rawValue).page, "welcome", "A fresh install starts with the guide")
+        }
+    }
     /// 4.6.1's note is the Codex setup: it opens only with the Codex module on, and
     /// with Codex off the version updates quietly and is recorded as seen at launch.
     func test461NoteOpensOnlyWithCodexOnAndCarriesItsSetup() throws {
