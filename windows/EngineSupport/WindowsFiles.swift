@@ -65,8 +65,10 @@ public struct WindowsFileSystem: CodexHookInspectionFiles {
             modified: date(info.modified), created: date(info.created), isRegularFile: info.regular != 0, isDirectory: info.directory != 0,
             changeTicks: info.changed > 0 ? info.changed - 116_444_736_000_000_000 : nil)
     }
+    /// FileManager's own listing fails altogether while another program holds
+    /// one of the files without sharing, which would hide every log beside it.
     public func entries(in directory: URL) throws -> [URL] {
-        try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        try entries(in: directory, maximum: .max)
     }
     public func entries(in directory: URL, maximum: Int) throws -> [URL] {
         var files: [URL] = []

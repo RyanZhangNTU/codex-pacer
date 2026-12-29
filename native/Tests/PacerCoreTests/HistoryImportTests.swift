@@ -8,7 +8,11 @@ final class HistoryImportTestFiles: PlatformFileSystem, @unchecked Sendable {
     var limits: [Int] = []
     var onRead: ((UInt64) throws -> Void)?
     let fs = TestFileSystem()
-    func entries(in directory: URL) throws -> [URL] { try fs.entries(in: directory) }
+    var onList: ((URL) throws -> Void)?
+    func entries(in directory: URL) throws -> [URL] {
+        try onList?(directory)
+        return try fs.entries(in: directory)
+    }
     func resolvedDirectory(_ url: URL) -> URL { fs.resolvedDirectory(url) }
     func metadata(_ url: URL, followingSymbolicLinks: Bool) -> PlatformFileMetadata? {
         guard let info = fs.metadata(url) else { return nil }
@@ -522,13 +526,135 @@ final class HistoryImportTests: XCTestCase {
         try write("projects/example/zz.jsonl", [prompt(-50)])
         let next = recorder()
         _ = next.bind(.claude, home: home)
-        files.onRead = { [files] _ in if files.reads.count == 2 { throw CocoaError(.fileReadUnknown) } }
+        files.onRead = { [files] _ in if files.reads.count >= 2 { throw CocoaError(.fileReadUnknown) } }
         let result = try await next.startImport(sources)
         files.onRead = nil
+        XCTAssertEqual(files.reads, [0, 0, 0, 0])
         XCTAssertEqual(result.requests, 1)
         XCTAssertEqual(result.skippedFiles["unreadable"], 1)
+        XCTAssertTrue(result.stopped)
+        let left = try await next.estimateImport(sources)
+        XCTAssertTrue(left.stopped)
+        XCTAssertNil(left.completed)
+        XCTAssertEqual(left.files, 1)
+        let done = try await next.startImport(sources)
+        XCTAssertFalse(done.stopped)
+        XCTAssertEqual(done.requests, 1)
+        XCTAssertTrue(done.skippedFiles.isEmpty)
         let days = await next.records(in: interval)
         XCTAssertEqual(HistoryDay.joinedSegments(days).first?.last, now.historyMS - 70000)
+    }
+
+    func testMovedClaudeLogResumesAnOpenQuestionWithoutRecountingEarlierReplies() async throws {
+        let path = "projects/a/\(thread).jsonl", old = home.appendingPathComponent("projects/a")
+        let new = home.appendingPathComponent("projects/b")
+        let ask = reply(-800, id: "ask").replacingOccurrences(of: #""name":"Read","input""#, with: #""name":"AskUserQuestion","input""#)
+            .replacingOccurrences(of: #""id":"c""#, with: #""id":"SENTINEL-question""#)
+        let answer = claude(-100, "user", #""message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"SENTINEL-question"}]}"#)
+        let prefix = [prompt(-900), reply(-850, id: "first"), ask]
+        try write(path, prefix + [String(repeating: "x", count: 600_000), answer, reply(-90, id: "final")])
+        files.onRead = { if $0 > 0 { try FileManager.default.moveItem(at: old, to: new) } }
+        let first = try await recorder().startImport(sources)
+        XCTAssertTrue(first.stopped)
+        XCTAssertEqual(first.requests, 1)
+        XCTAssertFalse(storage.files.values.contains { $0.range(of: Data("SENTINEL-question".utf8)) != nil })
+        let copy = new.appendingPathComponent("\(thread).jsonl")
+        try Data(contentsOf: copy).write(to: copy, options: .atomic)
+        files.onRead = nil; files.reads = []
+        let next = recorder()
+        let resumed = try await next.startImport(sources)
+        XCTAssertEqual(files.reads.first, UInt64(prefix.joined(separator: "\n").utf8.count + 1))
+        XCTAssertEqual([resumed.tasks, resumed.requests], [1, 3])
+        let rows = HistoryDay.joinedSegments(await next.records(in: interval))
+        XCTAssertEqual(rows.flatMap(\.requests.values).count, 3)
+        XCTAssertEqual(rows.first?.marks.map(\.state), [.running, .waitingForUser, .running])
+        XCTAssertEqual(rows.first?.partial, false)
+    }
+
+    /// The user imports while a task keeps writing its log.
+    func testALogThatGrowsWhileItIsReadIsNoFailure() async throws {
+        let path = "projects/a/\(thread).jsonl", url = home.appendingPathComponent(path)
+        let size = try write(path, [prompt(-900), reply(-850, id: "first"), String(repeating: "x", count: 600_000), reply(-800, id: "second")])
+        let more = Data((reply(-700, id: "later") + "\n").utf8)
+        files.onRead = { _ in
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.seekToEnd(); try handle.write(contentsOf: more); try handle.close()
+        }
+        let result = try await recorder().startImport(sources)
+        XCTAssertFalse(result.stopped)
+        XCTAssertEqual(result.requests, 2)
+        XCTAssertTrue(result.skippedFiles.isEmpty)
+        XCTAssertEqual(files.limits, [512 << 10, size - (512 << 10)])
+    }
+
+    func testAReplacedOrShortenedLogKeepsTheLastCompleteLine() async throws {
+        let path = "projects/a/\(thread).jsonl", url = home.appendingPathComponent(path)
+        let prefix = [prompt(-900), reply(-850, id: "first"), reply(-840, id: "second")]
+        let position = prefix.joined(separator: "\n").utf8.count + 1
+        for replace in [false, true] {
+            let reader = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [now] in now })
+            let size = try write(path, prefix + [String(repeating: "x", count: 600_000), reply(-800, id: "third")])
+            files.reads = []
+            files.onRead = { [files] offset in
+                guard offset > 0 else { return }
+                files.onRead = nil
+                if replace { try Data(contentsOf: url).write(to: url, options: .atomic) }
+                else {
+                    let handle = try FileHandle(forWritingTo: url)
+                    try handle.truncate(atOffset: UInt64(size - 1)); try handle.close()
+                }
+            }
+            let part = try await reader.startImport(sources)
+            XCTAssertTrue(part.stopped)
+            XCTAssertEqual(part.skippedFiles, ["unreadable": 1])
+            XCTAssertEqual(part.requests, 1)
+            XCTAssertEqual(files.reads, [0, 512 << 10])
+            let left = try await reader.estimateImport(sources)
+            XCTAssertEqual(left.bytes, Int64(size - (replace ? 0 : 1) - position))
+            files.reads = []
+            let done = try await reader.startImport(sources)
+            XCTAssertEqual(files.reads.first, UInt64(position))
+            XCTAssertFalse(done.stopped)
+            XCTAssertEqual(done.requests, 3)
+            let rows = HistoryDay.joinedSegments(await reader.records(in: interval))
+            XCTAssertEqual(rows.flatMap(\.requests.values).count, 3)
+        }
+    }
+
+    func testAnUnreadableDirectoryDoesNotStartAnImport() async throws {
+        let reader = recorder()
+        try write("projects/locked/other.jsonl", ["{}"])
+        files.onList = { if $0.lastPathComponent == "locked" { throw CocoaError(.fileReadNoPermission) } }
+        let hidden = try await reader.estimateImport(sources)
+        XCTAssertFalse(hidden.started || hidden.stopped || hidden.available)
+        XCTAssertNil(hidden.interrupted)
+        let bytes = try write("projects/a/\(thread).jsonl", [prompt(-90), reply(-80, id: "one")])
+        let idle = try await reader.estimateImport(sources)
+        XCTAssertFalse(idle.started || idle.stopped)
+        XCTAssertNil(idle.interrupted)
+        XCTAssertTrue(idle.available)
+        XCTAssertEqual(idle.bytes, Int64(bytes))
+        let partial = try await reader.startImport(sources)
+        XCTAssertTrue(partial.stopped)
+        let retry = try await reader.estimateImport(sources)
+        XCTAssertTrue(retry.started && retry.stopped)
+        XCTAssertEqual(retry.interrupted?.skippedFiles, ["directory": 1])
+        files.onList = nil
+        let done = try await reader.startImport(sources)
+        XCTAssertFalse(done.stopped)
+        XCTAssertEqual(done.requests, 1)
+    }
+
+    func testDamagedConversationDoesNotOfferAnotherImport() async throws {
+        let sources = HistoryImportSources(homes: [.antigravity: [home]], files: files)
+        try write("conversations/\(thread).db", ["broken database"])
+        let reader = recorder()
+        let result = try await reader.startImport(sources)
+        XCTAssertEqual(result.skippedFiles, ["unreadable": 1])
+        XCTAssertFalse(result.stopped)
+        let after = try await reader.estimateImport(sources)
+        XCTAssertNotNil(after.completed)
+        XCTAssertFalse(after.available)
     }
 
     func testCodexWindowsUseLastInputAndTokenCountInEitherAccountingOrder() async throws {
@@ -747,6 +873,7 @@ final class HistoryImportTests: XCTestCase {
                      line(-409, "turn_context", #""turn_id":"t","model":"gpt-6.3-astra""#),
                      request(-400, -1)]
         lines += Array(repeating: padding, count: 520)
+        lines.append(line(-390, "event_msg", #""type":"agent_message","message":"\#(String(repeating: "x", count: 550_000))""#))
         for i in 0...11 {
             let t = (i - 6) * 60
             lines.append(request(t - 1, i))
@@ -804,8 +931,16 @@ final class HistoryImportTests: XCTestCase {
         try await recorder.clear()
         let cleared = try await estimated()
         XCTAssertEqual(cleared, 0)
+        files.onRead = { if $0 > 0 { throw CocoaError(.fileReadUnknown) } }
+        let part = try await recorder.startImport(sources)
+        XCTAssertTrue(part.stopped)
+        XCTAssertEqual(part.requests, 1)
+        files.onRead = nil
         let again = try await recorder.startImport(sources)
         XCTAssertEqual([again.requests, again.unlinkedCycles.count], [13, 0])
+        let resumed = HistoryDay.joinedSegments(await recorder.records(in: interval)).flatMap(\.requests.values)
+        XCTAssertEqual(resumed.count, 13)
+        XCTAssertTrue(resumed.allSatisfy { $0.scope == scope && $0.origin == .delegated })
         let repeated = try await shares()
         XCTAssertEqual(repeated, imported.first)
     }
@@ -1024,6 +1159,37 @@ extension HistoryImportTests {
         try write(file, conversation + [rollout(20, "event_msg", #""type":"task_started","turn_id":"c""#)])
         let continued = try await recorder.estimateImport(sources)
         XCTAssertFalse(continued.available, "The live reader has what follows")
+    }
+
+    func testReadFailureThenArchiveAndCompressionResumeAtLastLine() async throws {
+        let file = name(-90_000)
+        files.created = { [now] _, _ in now.addingTimeInterval(-90_000) }
+        try write(file, conversation)
+        let original = recorder()
+        files.onRead = { if $0 > 0 { throw CocoaError(.fileReadNoPermission) } }
+        let part = try await original.startImport(sources)
+        XCTAssertTrue(part.stopped)
+        XCTAssertEqual(part.requests, 9)
+        XCTAssertEqual(files.reads, [0, 512 << 10])
+        files.onRead = nil
+        let suffix = try await original.estimateImport(sources)
+        XCTAssertTrue(suffix.stopped)
+        XCTAssertEqual(suffix.files, 1)
+        let total = try XCTUnwrap(files.metadata(home.appendingPathComponent(file))).size
+        XCTAssertTrue((1..<Int64(total)).contains(suffix.bytes))
+        try compress(file)
+        let archive = home.appendingPathComponent("archived_sessions")
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        let url = home.appendingPathComponent(file + ".zst")
+        try FileManager.default.moveItem(at: url, to: archive.appendingPathComponent(url.lastPathComponent))
+        let next = recorder()
+        let result = try await next.startImport(sources)
+        XCTAssertFalse(result.stopped)
+        XCTAssertEqual([result.tasks, result.requests, result.skippedFiles.count], [1, 18, 0])
+        let rows = HistoryDay.joinedSegments(await next.records(in: interval))
+        XCTAssertEqual(rows.map { [$0.requests.count, $0.tools.count, $0.marks.count] }, [[9, 9, 2], [9, 9, 2]])
+        let after = try await next.estimateImport(sources)
+        XCTAssertNotNil(after.completed)
     }
 
     func testAnImportGoesOnInAFileThatWasCompressedOrContinuedMeanwhile() async throws {

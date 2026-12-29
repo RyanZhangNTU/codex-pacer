@@ -2104,6 +2104,9 @@
 "history.importEmpty" = "No earlier records found";
 "history.importMissOne" = ", %@ file couldn’t be read";
 "history.importMiss" = ", %@ files couldn’t be read";
+"history.unsaved" = "Pacer can't save new records right now.";
+"history.newer" = "Some records were made by a newer version of Pacer and aren't shown.";
+"history.damaged" = "Some records are damaged and aren't counted.";
 "history.record" = "History";
 "history.keep" = "Keep";
 "history.export" = "Export CSV…";

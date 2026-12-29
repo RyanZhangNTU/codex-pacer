@@ -61,12 +61,20 @@ struct HistoryPane: View {
 
     var body: some View {
         HistoryScreen(state: state, model: model, openRecording: openRecording)
-            .onAppear { connect() }
+            .onAppear {
+                if state.pane == .stats, let display = model.statsDisplay {
+                    state.update { $0.metric = display.metric; $0.grouping = display.grouping; $0.axis = display.axis }
+                }
+                connect()
+            }
             .onChange(of: Sources(model)) { connect() }
             .onChange(of: windowActive) { _, active in
                 if active { state.refresh() }
             }
-            .onDisappear { state.leave() }
+            .onDisappear {
+                if state.pane == .stats { model.statsDisplay = (state.query.metric, state.query.grouping, state.query.axis) }
+                state.leave()
+            }
     }
 }
 
@@ -411,7 +419,7 @@ struct SettingsNotificationsPane: View {
         return HStack(spacing: 3) {
             Text(model.deepseekCurrency.symbol).foregroundStyle(.secondary)
             TextField(label, value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } }),
-                      format: .number.precision(.fractionLength(0...2)), prompt: Text(L10n.text("reminders.amount_auto", shown)))
+                      format: DeepSeekAmountFormat(), prompt: Text(L10n.text("reminders.amount_auto", shown)))
                 .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 76).labelsHidden().id(model.deepseekCurrency)
         }
         .font(.system(size: 12))

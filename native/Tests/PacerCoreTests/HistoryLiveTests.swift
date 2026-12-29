@@ -151,6 +151,93 @@ final class HistoryLiveTests: XCTestCase {
         return recorder
     }
 
+    func testDetailReadsOnlyWorkingDaysAndRefreshesOnlyChangedShards() async throws {
+        let span = HistoryShard.span, clock = noon.historyDate, files = HistoryMemoryFiles()
+        let first = noon - 29 * span, writer = HistoryStore(files)
+        writer.open(now: first)
+        let key = try XCTUnwrap(writer.key)
+        let root = key.digest("root"), helper = key.digest("child"), nested = key.digest("nested")
+        let host = key.digest("machine"), remote = key.digest("ssh"), delegated = key.digest("delegated")
+        let midnight = key.digest("midnight"), local = key.digest("local")
+        func add(_ session: String, at: Int, parent: String? = nil, running: Bool = false) {
+            let id = key.digest("turn", session, String(at))
+            var s = HistorySegment(id: id, session: session, provider: .codex, parent: parent, host: session == remote ? host : nil,
+                                   project: "project", model: "gpt-6.3-astra", start: at, last: at + minute, partial: false,
+                                   marks: [.init(at: at, state: .running)], transport: session == remote ? .ssh : .local)
+            if !running { s.marks.append(.init(at: s.last, state: .completed)) }
+            s.requests[id] = .init(id: id, at: at + 1000, model: s.model, tokens: .init(input: 500, read: 0, write: 0, output: 10))
+            s.tools[id] = .init(id: id, name: "Read", start: at + 2000, end: at + 4000)
+            if session == delegated { s.markDelegated() }
+            writer.edit(HistoryStore.day(at)) { $0.segments[id] = s }
+        }
+        for i in 0..<30 { add(key.digest("other", String(i)), at: first + i * span - 3 * minute) }
+        add(root, at: first)
+        add(helper, at: first + 10 * span, parent: root)
+        add(nested, at: first + 10 * span + 1000, parent: helper)
+        let start = noon - 2 * minute
+        for id in [root, remote, delegated, local] { add(id, at: start, running: true) }
+        add(midnight, at: noon - 12 * 60 * minute - 30_000)
+        writer.flush(now: noon)
+        let reader = HistoryRecorder(storage: files, clock: { clock })
+        var filter = HistoryTaskQuery()
+        filter.range = .thirtyDays
+        filter.sort = .tokens
+        let list = try await reader.taskIndex(filter, now: clock, calendar: calendar)
+        // A write after the list was shown invalidates several neighbouring rollups.
+        reader.queue.sync {
+            reader.store.edit(HistoryStore.day(start)) { $0.segments[key.digest("turn", root, String(start))]?.last += 1000 }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        func detail(_ id: String, _ query: HistoryQuery, previous: HistoryAnalytics? = nil) async throws -> HistoryAnalytics {
+            try await reader.taskAnalytics(id, query: query, now: clock, calendar: calendar, previous: previous)
+        }
+        for id in [local, midnight, remote, delegated, root] {
+            let row = try XCTUnwrap(list.rows.first { $0.id == id })
+            let query = filter.dayQuery(row.day, through: row.last, calendar: calendar)
+            let old = try await reader.analytics(query, now: clock, calendar: calendar, shared: true)
+            reader.releaseHistoryCache()
+            let reads = files.shardReads
+            let data = try await detail(id, query)
+            XCTAssertEqual(files.shardReads - reads, id == root ? 2 : id == midnight ? 1 : 0)
+            XCTAssertTrue(data.work.allSatisfy { $0.root == id })
+            let page = try XCTUnwrap(data.taskPage(id))
+            XCTAssertEqual(try encoder.encode(page), try encoder.encode(XCTUnwrap(old.taskPage(id))))
+            XCTAssertEqual(data.taskSegments(id), old.taskSegments(id))
+            if id == midnight { XCTAssertEqual(query.days, 2) }
+            if id == remote { XCTAssertEqual(page.task.transport, .ssh) }
+            if id == delegated { XCTAssertEqual(page.task.origin, .delegated) }
+            guard id == root else { continue }
+            XCTAssertEqual(query.days, 30)
+            XCTAssertEqual(page.agents.count, 3)
+            XCTAssertNotNil(page.live)
+            XCTAssertEqual(try encoder.encode(data.taskPage(id, agent: nested)), try encoder.encode(old.taskPage(id, agent: nested)))
+            let late = first + 20 * span
+            reader.queue.sync {
+                reader.store.edit(HistoryStore.day(late)) {
+                    let turn = key.digest("late")
+                    $0.segments[turn] = HistorySegment(id: turn, session: root, provider: .codex,
+                        start: late, last: late + minute, partial: false,
+                        marks: [.init(at: late, state: .running), .init(at: late + minute, state: .completed)])
+                }
+                reader.store.edit(HistoryStore.day(start)) {
+                    $0.segments[key.digest("turn", root, String(start))]?.marks.append(.init(at: start + minute, state: .completed))
+                }
+                reader.store.releaseCache()
+            }
+            let before = files.shardReads
+            let refreshed = try await detail(root, query, previous: data)
+            XCTAssertEqual(files.shardReads, before)
+            XCTAssertEqual(refreshed.taskPage(id)?.messages.map(\.at), [first, late, start])
+            XCTAssertEqual(refreshed.taskPage(id)?.task.result, .completed)
+            XCTAssertEqual(refreshed.taskPage(id)?.agents.count, 3)
+            XCTAssertNil(refreshed.taskPage(id)?.live)
+            try await reader.clear()
+            let cleared = try await detail(root, query, previous: refreshed)
+            XCTAssertNil(cleared.taskPage(id))
+        }
+    }
+
     /// Overview reads only the tasks it shows, and what ran below them.
     func testShownTasksReadWithoutTheOthers() async throws {
         var day = day()

@@ -899,6 +899,12 @@ extension HistoryAnalyticsTests {
         let lastMonth = try await reader.taskIndex(query, now: now, calendar: calendar)
         XCTAssertEqual(lastMonth.total, 62)
         XCTAssertEqual(files.shardReads, reads)
+        query.range = .span(today + 10 * hour + 10_000, today + 10 * hour + 20_000)
+        let window = try await reader.taskIndex(query, now: now, calendar: calendar, offset: HistoryTaskIndex.pageSize)
+        XCTAssertEqual(window.total, 61)
+        XCTAssertEqual(window.rows.count, 11)
+        XCTAssertEqual(window.usage.runningMS, 610_000)
+        XCTAssertTrue(window.rows.allSatisfy { $0.usage.runningMS == 10_000 })
     }
 
     func testTaskListJoinsUTCMidnightAndFiltersSingleLocalDayAndExport() async throws {
@@ -933,6 +939,13 @@ extension HistoryAnalyticsTests {
             XCTAssertEqual(part.usage.runningMS, 60_000)
             XCTAssertEqual(part.usage.requests, 1)
             XCTAssertEqual(part.day, start)
+            let query = q.dayQuery(start, calendar: utc)
+            let data = try await reader.taskAnalytics(part.id, query: query, now: now, calendar: utc)
+            let detail = try XCTUnwrap(data.taskPage(part.id))
+            XCTAssertEqual(detail.task.result, .completed)
+            XCTAssertEqual(detail.task.usage, part.usage)
+            XCTAssertEqual(detail.task.origin, .delegated)
+            XCTAssertTrue(data.work.allSatisfy { $0.root == part.id })
         }
         q.range = .day(monday)
         func ids(_ query: HistoryTaskQuery, _ expected: [String], line: UInt = #line) async throws {

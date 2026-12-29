@@ -10,6 +10,7 @@ struct HistoryRoute: Sendable {
     /// The subagent whose work the task page shows; nil for the main conversation.
     var agent: String?
     var requestOffset = 0
+    var previous: HistoryAnalytics?
 }
 
 struct HistoryDisplay: Sendable {
@@ -73,7 +74,7 @@ struct HistoryText: Sendable {
 struct HistorySourceActions: Sendable {
     var load: @Sendable (HistoryRoute) async throws -> HistoryDisplay
     var lookup: @Sendable ([HistorySegment], String?) async -> HistoryText
-    var retention: @Sendable (HistoryRetention?) async throws -> HistoryRetention
+    var retention: @Sendable (HistoryRetention?) async throws -> HistoryStatus
     var clear: @Sendable () async throws -> Void
     /// One page of the sorted task list, from this offset.
     var tasks: @Sendable (HistoryTaskQuery, Int) async throws -> HistoryTaskIndex
@@ -106,8 +107,12 @@ struct HistorySourceActions: Sendable {
                 try Task.checkCancellation()
                 return HistoryDisplay(overview: overview)
             }
-            let query = route.isQuota ? HistoryQuery(.day, anchor: clock) : route.query
-            let data = try await recorder.analytics(query, now: clock, shared: !route.isQuota)
+            let data: HistoryAnalytics
+            if let id = route.task {
+                data = try await recorder.taskAnalytics(id, query: route.query, now: clock, previous: route.previous)
+            } else {
+                data = try await recorder.analytics(.init(.day, anchor: clock), now: clock)
+            }
             try Task.checkCancellation()
             return HistoryDisplay(data, route: route)
         }, lookup: { records, id in
@@ -119,7 +124,7 @@ struct HistorySourceActions: Sendable {
             return HistoryText(titles: await lookup.titles(for: records, hideProjectNames: false))
         }, retention: { choice in
             if let choice { try await recorder.setRetention(choice) }
-            return await recorder.status().retention
+            return await recorder.status()
         }, clear: {
             try await recorder.clear()
         }, tasks: { query, offset in
@@ -176,7 +181,8 @@ final class HistoryPageState: ObservableObject {
 
     @Published private(set) var page: HistoryDisplay?
     @Published private(set) var live = HistoryText()
-    @Published private(set) var retention = HistoryRetention.year
+    @Published private(set) var recording: HistoryStatus?
+    var retention: HistoryRetention { recording?.retention ?? .year }
     @Published private(set) var busy = false
     @Published private(set) var failure: String?
     @Published var confirmsClear = false
@@ -326,10 +332,12 @@ final class HistoryPageState: ObservableObject {
             loadTasks(offset: list.offset, quietly: true)
             return true
         }
-        let ticket = generation, route = route
+        let ticket = generation
+        var request = route
+        request.previous = page?.daySnapshot
         liveTicket &+= 1
         let mine = liveTicket
-        liveWork = Task { [weak self] in
+        liveWork = Task { [weak self, route = request] in
             defer { self?.finishLive(mine) }
             let worker = Task.detached(priority: .utility) { try await actions.load(route) }
             guard var result = try? await withTaskCancellationHandler(operation: { try await worker.value },
@@ -413,7 +421,7 @@ final class HistoryPageState: ObservableObject {
                 if self?.pane == .general {
                     let keep = try await actions.retention(nil)
                     guard !Task.isCancelled, self?.generation == ticket else { return }
-                    self?.retention = keep
+                    self?.recording = keep
                     return
                 }
                 let worker = Task.detached(priority: .userInitiated) {
@@ -454,7 +462,7 @@ final class HistoryPageState: ObservableObject {
         }
         if old.provider != query.provider || old.project != query.project || old.host != query.host || old.period != query.period || old.anchor != query.anchor {
             page = nil
-        }
+        } else if pane == .stats { return }
         reload()
     }
     func binding<T>(_ key: WritableKeyPath<HistoryQuery, T>) -> Binding<T> {
@@ -605,7 +613,7 @@ final class HistoryPageState: ObservableObject {
         guard let actions, !busy else { return }
         busy = true
         defer { busy = false }
-        do { retention = try await actions.retention(value); refreshEstimate(); reload() }
+        do { recording = try await actions.retention(value); refreshEstimate(); reload() }
         catch { failure = "writeFailed" }
     }
     func clear() async {

@@ -1,7 +1,7 @@
 import Foundation
 
 package enum HistoryTaskRange: Hashable, Sendable {
-    /// `span` is a Stats period or bin: whole local days from start to end.
+    /// `span` is a Stats period, a bin or an exact quota window.
     case sevenDays, thirtyDays, all, day(Int), span(Int, Int)
 
     package func interval(now: Date, retention: HistoryRetention, calendar: Calendar) -> DateInterval {
@@ -13,7 +13,7 @@ package enum HistoryTaskRange: Hashable, Sendable {
             start = day.start
             end = min(now, day.end)
         case .span(let from, let to):
-            start = calendar.startOfDay(for: from.historyDate)
+            start = from.historyDate
             end = min(now, max(start, to.historyDate))
         case .all:
             start = floor.historyDate
@@ -48,11 +48,11 @@ package struct HistoryMachineNames: Sendable {
     private let names: [String: String]
 
     package init(_ names: [String: String] = [:]) {
-        self.names = names.compactMapValues(HistoryMetadata.machine)
+        self.names = names
     }
 
     package func name(_ host: String, transport: HistoryTransport) -> String {
-        names[host] ?? transport.fallback
+        names[host].flatMap { HistoryMetadata.machine($0, transport: transport) } ?? transport.fallback
     }
 }
 
@@ -146,6 +146,7 @@ package struct HistoryTaskQuery: Sendable {
     /// `last` is the end of the day for a task that went on past the listed days.
     package func dayQuery(_ day: Int, through last: Int? = nil, calendar: Calendar = .current) -> HistoryQuery {
         var query = HistoryQuery(.day, anchor: day.historyDate, provider: provider, project: project)
+        if case .span(let from, let to) = range { query.clip = from..<max(from, to) }
         query.host = host
         query.hideProjectNames = hideProjectNames
         if let last {
@@ -244,7 +245,8 @@ package struct HistoryTaskIndex: Sendable {
     package var pages: Int { max(1, (total + Self.pageSize - 1) / Self.pageSize) }
 
     /// One row per task: the day parts of a task that ran past midnight.
-    static func merged(_ rows: [HistoryTaskRow]) -> [HistoryTaskRow] {
+    static func merged(_ rows: [HistoryTaskRow], rollups: [HistoryDayRollup]) -> [HistoryTaskRow] {
+        let replies = Dictionary(rollups.map { ($0.day, $0.replies) }, uniquingKeysWith: { first, _ in first })
         var order: [String] = [], parts: [String: [HistoryTaskRow]] = [:]
         for row in rows {
             if parts[row.id] == nil { order.append(row.id) }
@@ -256,21 +258,34 @@ package struct HistoryTaskIndex: Sendable {
             var usage = HistoryUsage()
             for part in list { usage.add(part.usage) }
             usage.tasks = 1
-            // Day medians weighted by their samples.
-            func mean(_ rates: [HistoryRate], _ value: (HistoryRate) -> Double?, _ weight: (HistoryRate) -> Int) -> (Double?, Int) {
-                let known = rates.compactMap { rate in value(rate).map { ($0, weight(rate)) } }.filter { $0.1 > 0 }
-                let n = known.reduce(0) { $0 + $1.1 }
-                guard n > 0 else { return (nil, 0) }
-                return (known.reduce(0) { $0 + $1.0 * Double($1.1) } / Double(n), n)
+            let answered = list.filter { $0.usage.requests > 0 }
+            let main = answered.filter { replies[$0.day]?[id]?.main != false }
+            let own = main.isEmpty ? answered : main
+            let mode = own.last?.speedMode ?? last.speedMode
+            let model = (own.isEmpty ? list : own).last { $0.model != nil }?.model
+            var speeds = [Double](), times = [Double]()
+            for part in own {
+                let sample = replies[part.day]?[id]?.samples.first { $0.mode == mode }
+                if let sample {
+                    speeds.append(contentsOf: sample.speeds.lazy.map(Double.init))
+                    times.append(contentsOf: sample.times.lazy.map(Double.init))
+                }
+                guard part.speedMode == mode else { continue }
+                if let speed = part.rate.median {
+                    speeds += repeatElement(speed, count: part.rate.samples - (sample?.speeds.count ?? 0))
+                }
+                if let ttft = part.rate.ttftMS {
+                    times += repeatElement(ttft, count: part.rate.ttftSamples - (sample?.times.count ?? 0))
+                }
             }
-            let rates = list.filter { $0.speedMode == first.speedMode }.map(\.rate)
-            let (median, samples) = mean(rates, \.median, \.samples)
-            let (ttft, ttftSamples) = mean(rates, \.ttftMS, \.ttftSamples)
+            // Averaging two cached speeds in Double can move an exact half just past the display rounding boundary.
+            let median = historyMedian(speeds).map { Double(Float($0)) }
             return HistoryTaskRow(day: first.day, id: id, provider: first.provider, project: first.project, host: first.host,
-                                  model: first.model, speedMode: first.speedMode, origin: first.origin, transport: first.transport,
+                                  model: model, speedMode: mode, origin: first.origin, transport: first.transport,
                                   start: list.map(\.start).min() ?? first.start, last: list.map(\.last).max() ?? last.last,
                                   result: last.result, usage: usage,
-                                  rate: HistoryRate(median: median, samples: samples, ttftMS: ttft, ttftSamples: ttftSamples),
+                                  rate: HistoryRate(median: median, samples: speeds.count,
+                                                    ttftMS: historyMedian(times), ttftSamples: times.count),
                                   // A subagent can run on both days; the larger day is the nearest count.
                                   agents: list.map(\.agents).max() ?? 0)
         }
@@ -291,15 +306,18 @@ package struct HistoryTaskIndex: Sendable {
         case .value: return rows.sorted { larger($0.usage.api.total > 0 ? $0.usage.api.total : nil, $1.usage.api.total > 0 ? $1.usage.api.total : nil, $0, $1) }
         case .tokens: return rows.sorted { larger(Double($0.usage.tokens.total), Double($1.usage.tokens.total), $0, $1) }
         case .duration: return rows.sorted { larger(Double($0.usage.runningMS), Double($1.usage.runningMS), $0, $1) }
-        case .slowest: return rows.sorted { larger($0.rate.median.map { -$0 }, $1.rate.median.map { -$0 }, $0, $1) }
+        case .slowest:
+            // Match a single day's precision to cached replies so equal rates still tie.
+            func speed(_ row: HistoryTaskRow) -> Double? { row.rate.median.map { -Double(Float($0)) } }
+            return rows.sorted { larger(speed($0), speed($1), $0, $1) }
         }
     }
 
-    init(rows all: [HistoryTaskRow], query: HistoryTaskQuery, interval: DateInterval, now: Date,
+    init(rollups: [HistoryDayRollup], query: HistoryTaskQuery, interval: DateInterval, now: Date,
          offset: Int, calendar: Calendar) {
         self.now = now; self.interval = interval
         let range = interval.start.historyMS..<interval.end.historyMS
-        let inRange = all.filter { range.contains($0.day) }
+        let inRange = rollups.filter { range.overlaps($0.day..<$0.end) }.flatMap(\.tasks)
         var providers = Set<AgentProvider>(), folders = Set<HistoryFolder>(), models = Set<HistoryModelChoice>()
         var machines: [String: HistoryTransport] = [:]
         for row in inRange {
@@ -315,7 +333,7 @@ package struct HistoryTaskIndex: Sendable {
         var usage = HistoryUsage()
         for row in parts { usage.add(row.usage) }
         self.usage = usage
-        let matching = Self.sorted(query.sort == .newest ? parts : Self.merged(parts), by: query.sort)
+        let matching = Self.sorted(query.sort == .newest ? parts : Self.merged(parts, rollups: rollups), by: query.sort)
         total = matching.count
         count = Set(parts.map(\.id)).count
         self.offset = max(0, min(offset, max(0, total - 1)) / Self.pageSize * Self.pageSize)
@@ -341,7 +359,7 @@ extension HistoryRecorder {
         let expected = await currentEpoch()
         let interval = query.range.interval(now: now, retention: expected.retention, calendar: calendar)
         let rollups = try await rollups(in: interval, now: now, calendar: calendar, epoch: expected)
-        return HistoryTaskIndex(rows: rollups.flatMap(\.tasks), query: query, interval: interval, now: now,
+        return HistoryTaskIndex(rollups: rollups, query: query, interval: interval, now: now,
                                 offset: offset, calendar: calendar)
     }
 }

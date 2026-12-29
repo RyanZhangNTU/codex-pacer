@@ -69,6 +69,7 @@ private final class MissingTranscripts: HistoryOriginalFiles, @unchecked Sendabl
 private extension EngineRuntime {
     func showHistoryIsland(_ island: EngineHistoryIsland) { historyQueries.island = island }
     var observingHistory: Bool { historyQueries.observer != nil }
+    var detailRoots: Set<String> { Set(historyQueries.cache.detail?.analytics.work.map(\.root) ?? []) }
     var holdsHistory: Bool {
         !historyQueries.active.isEmpty || historyQueries.cache.detail != nil || !historyQueries.cache.list.titles.isEmpty
             || historyQueries.cache.overview.today != nil
@@ -292,6 +293,23 @@ final class EngineHistoryQueryTests: XCTestCase {
         }
     }
 
+    func testWindowClipsListAndDetailEvenWhenReusingTheSameTask() async throws {
+        let runtime = try await engine()
+        let ids = try await seed(runtime, count: 3)
+        let id = try XCTUnwrap(ids[thread]), at = now.historyMS - 40_000
+        var read: Object = ["id": id, "day": at, "offset": 0, "reuse": false]
+        for count in [1, 2] {
+            let range: Object = ["kind": "span", "start": at, "end": at + count]
+            let tasks = try await ask(runtime, "historyTasks", list.merging(["range": range]) { _, b in b })
+            XCTAssertEqual((tasks["interval"] as? Object)?["start"] as? Int, at)
+            XCTAssertEqual((tasks["usage"] as? Object)?["requests"] as? Int, count)
+            read["range"] = range
+            let detail = try await ask(runtime, "historyTask", read)
+            XCTAssertEqual((detail["page"] as? Object)?["count"] as? Int, count)
+            read["reuse"] = true
+        }
+    }
+
     func testListTitlesRevisionDetailReuseAndLeave() async throws {
         let runtime = try await engine()
         try transcript()
@@ -326,7 +344,7 @@ final class EngineHistoryQueryTests: XCTestCase {
         let text = try await ask(runtime, "historyTaskText", ["refreshNames": true])
         XCTAssertTrue((text["commands"] as? [String: String])?.values.contains("echo PrivateCommand") == true)
         XCTAssertTrue((text["agents"] as? [String: Object])?[agent]?["title"] as? String == "PrivateAgent")
-        try await seed(runtime, agents: true, count: 258)
+        try await seed(runtime, agents: true, delegation: .task, count: 258)
         let focused = try await ask(runtime, "historyTask", task.merging(["agent": agent, "reuse": true]) { _, b in b })
         XCTAssertTrue((focused["page"] as? Object)?["focus"] as? String == agent)
         let paged = try await ask(runtime, "historyTask", task.merging(["offset": 256, "reuse": true]) { _, b in b })
@@ -334,6 +352,8 @@ final class EngineHistoryQueryTests: XCTestCase {
         XCTAssertEqual(paged["revision"] as? String, taskRevision)
         let changed = try await ask(runtime, "historyTask", taskPoll)
         XCTAssertEqual((changed["page"] as? Object)?["count"] as? Int, 258)
+        let roots = await runtime.detailRoots
+        XCTAssertEqual(roots, [id])
         XCTAssertNotEqual(changed["revision"] as? String, taskRevision)
         let later = try await ask(runtime, "historyTasks", poll)
         XCTAssertNotEqual(later["revision"] as? String, revision)
@@ -743,6 +763,26 @@ final class EngineHistoryQueryTests: XCTestCase {
         let fresh = try await ask(runtime, "historyTasks", list.merging(["since": revision]) { _, b in b })
         XCTAssertNotNil(fresh["rows"])
         XCTAssertNil(replies.take(id: "late"))
+    }
+
+    func testRecordsReportOnlyTheCurrentIssue() async throws {
+        let runtime = try await engine()
+        let recorder = try await recorder(runtime)
+        let day = HistoryStore.day(now.historyMS)
+        for (issue, bytes) in [("damaged", Data("{".utf8)), ("newer", Data(#"{"version":42}"#.utf8))] {
+            try recorder.queue.sync {
+                let store = recorder.store
+                try store.publishImport(bytes, day: day, name: "import.\(store.generation).\(day).\(issue)")
+                _ = store.snapshots(from: day, until: day + 1)
+            }
+            let records = try await ask(runtime, "historyRecords")
+            XCTAssertEqual(records["issue"] as? String, issue)
+        }
+        let changed = try await ask(runtime, "historyRetention", ["days": 90])
+        XCTAssertEqual(changed["issue"] as? String, "newer")
+        try await ask(runtime, "historyClear")
+        let cleared = try await ask(runtime, "historyRecords")
+        XCTAssertNil(cleared["issue"])
     }
 
     func testFixtureIsolationRetentionImportProgressStopAndResume() async throws {

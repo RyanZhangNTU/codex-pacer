@@ -766,6 +766,21 @@ final class ClaudeActivityTests: XCTestCase {
 }
 
 extension ClaudeActivityTests {
+
+    /// macOS asks its automounter about anything below /home, where servers keep projects.
+    func testRecordsOfARemoteFolderAreNotLookedUpOnDisk() throws {
+        let fields = try XCTUnwrap(ClaudeTranscriptFields(JSONSerialization.data(withJSONObject: [
+            "sessionId": "11111111-1111-4111-8111-111111111111", "timestamp": "2027-01-15T08:00:01Z", "type": "user",
+            "cwd": "/home/nobody/website", "message": ["role": "user", "content": "PRIVATE"]
+        ] as [String: Any])))
+        let start = ContinuousClock.now
+        for _ in 0..<500 {
+            let rows = ClaudeActivityRecord.transcriptRows(fields, sessionID: "11111111-1111-4111-8111-111111111111", history: false)
+            XCTAssertEqual(rows.compactMap { $0["project"] as? String }.first, "website")
+        }
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1.5))
+    }
+
     func testHistoryProjectionParityOwnershipAndWireBudget() throws {
         let message: [String: Any] = ["id": "m", "model": "claude-haiku-5-5", "role": "assistant",
             "usage": ["input_tokens": 11, "output_tokens": 31, "cache_read_input_tokens": 20,

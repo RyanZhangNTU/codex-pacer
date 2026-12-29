@@ -28,6 +28,77 @@ final class HistoryChartTests: XCTestCase {
         }
     }
 
+    func testTaskWindowLabelShowsBothTimes() {
+        let midnight = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14))!.historyMS
+        for start in [midnight - 3_600_000, midnight, midnight + 3_600_000] {
+            let end = start + 5 * 3_600_000
+            let label = HistoryScreen.label(.span(start, end))
+            XCTAssertTrue(label.contains(HistoryFormat.time(start)))
+            XCTAssertTrue(label.contains(HistoryFormat.time(end)))
+        }
+        XCTAssertFalse(HistoryScreen.label(.span(midnight, midnight + HistoryShard.span)).contains(":"))
+    }
+
+    func testOvernightTaskSubtitleIncludesBothDates() throws {
+        let midnight = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14))!.historyMS
+        var task = HistorySegment(id: "t", session: "t", provider: .claude, start: midnight - 60_000, last: midnight + 60_000,
+                                  partial: false, marks: [.init(at: midnight - 60_000, state: .running),
+                                                          .init(at: midnight + 60_000, state: .completed)])
+        // The two middle replies average exactly 46.5 t/s.
+        for (i, output) in [10, 35, 244, 500].enumerated() {
+            let start = midnight + (i - 2) * 10_000
+            task.requests[String(i)] = .init(id: String(i), at: start + 3000, tokens: .init(output: output),
+                                             start: start, end: start + 3000, timing: .reported)
+        }
+        var query = HistoryQuery(.day, anchor: task.start.historyDate)
+        query.days = 2
+        let data = try HistoryAnalytics(days: [.init(segments: [task.id: task])], query: query,
+                                        now: (task.last + 1000).historyDate, pricing: .bundled())
+        let row = try XCTUnwrap(data.taskPage(task.id)?.task)
+        let subtitle = HistoryTaskView.subtitle(row)
+        XCTAssertTrue(subtitle.contains(HistoryFormat.day(task.start) + " " + HistoryFormat.time(task.start)))
+        XCTAssertTrue(subtitle.contains(HistoryFormat.day(task.last) + " " + HistoryFormat.time(task.last)))
+        let rollups = try [task.start, task.last].map { at in
+            try HistoryAnalytics(days: [.init(segments: [task.id: task])], query: .init(.day, anchor: at.historyDate),
+                                 now: (task.last + 1000).historyDate, pricing: .bundled()).rollup()
+        }
+        let listed = try XCTUnwrap(HistoryTaskIndex.merged(rollups.flatMap(\.tasks), rollups: rollups).first)
+        XCTAssertEqual(row.rate.median, 46.5)
+        XCTAssertEqual(HistoryFormat.rate(listed.rate.median), HistoryFormat.rate(row.rate.median))
+    }
+
+    func testQuotaLegendKeepsUnsplittableRisesUnderTheServiceName() throws {
+        let midnight = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14))!.historyMS
+        let now = (midnight + 3_600_000).historyDate
+        var task = HistorySegment(id: "t", session: "t", provider: .claude, start: midnight, last: midnight + 3_000_000, partial: false)
+        var readings: [HistoryQuota] = []
+        for i in 0...10 {
+            let at = midnight + i * 300_000
+            readings.append(.init(provider: .claude, scope: "s", window: "w", minutes: 10080,
+                                  reset: midnight + HistoryShard.span, at: at, used: Double(i), rollout: true))
+            if i > 1 {
+                task.requests[String(i)] = .init(id: String(i), at: at, model: i == 10 ? "unpriced" : "claude-opus-5-5",
+                                                  tokens: .init(input: 250_000, read: 0, write: 0, output: 0), scope: "s")
+            }
+        }
+        let data = try HistoryOverview.make(days: [.init(segments: ["t": task], quota: readings)],
+                                            query: .init(.week, anchor: now), now: now, pricing: .bundled())
+        let parts = HistoryStatsUsage(state: HistoryPageState(), overview: data, metric: .quota).groups
+        let name = HistoryQuotaMeter.claude.name
+        XCTAssertEqual(parts.map(\.name), [name + " · " + historyLabel("local"), name + " · " + historyLabel("other"), name])
+        XCTAssertEqual(parts.map(\.total), [8, 1, 1])
+        XCTAssertEqual(parts.compactMap { $0.values.last ?? nil }, [8, 1, 1])
+        let known = try HistoryOverview.make(days: [.init(segments: ["t": task], quota: Array(readings.dropLast()))],
+                                             query: .init(.week, anchor: now), now: now, pricing: .bundled())
+        let divided = HistoryStatsUsage(state: HistoryPageState(), overview: known, metric: .quota).groups
+        XCTAssertEqual(divided.map(\.total), [8, 1])
+        let unknown = try HistoryOverview.make(days: [.init(quota: readings)], query: .init(.week, anchor: now),
+                                               now: now, pricing: .bundled())
+        let single = HistoryStatsUsage(state: HistoryPageState(), overview: unknown, metric: .quota).groups
+        XCTAssertEqual(single.map(\.name), [name])
+        XCTAssertEqual(single.map(\.total), [10])
+    }
+
     func testTimeMarksAreRoundAndShowSecondsOnlyWhenClose() {
         let nine = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 9))!.historyMS
         let long = HistoryScale.times(from: nine + 7 * 60_000, to: nine + 97 * 60_000, limit: 8)
@@ -91,6 +162,76 @@ final class HistoryChartTests: XCTestCase {
         XCTAssertEqual(HistoryFormat.amount(usage), "<$0.001")
         usage.usd = 8.4
         XCTAssertEqual(HistoryFormat.amount(usage), "$8.40")
+    }
+
+    func testCreditsFitTheTaskTableAtMinimumWidth() {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .medium)
+        var usage = HistoryUsage()
+        usage.credits = 18.59
+        let credits = TaskColumn.quota(for: [.workbuddy, .workbuddyAI])
+        XCTAssertEqual(credits.name, historyLabel("credits"))
+        XCTAssertEqual(credits.text(usage), HistoryFormat.number(18.59, 2))
+        let mixed = TaskColumn.quota(for: [.workbuddy, .deepseek, .codex])
+        XCTAssertEqual(TaskColumn.quota(for: [.deepseek, .codex]), .quota)
+        XCTAssertEqual(TaskColumn.running(575, quota: mixed).dropFirst().dropLast(),
+                       TaskColumn.endings(575, quota: mixed).dropFirst().dropLast())
+        XCTAssertEqual(mixed.text(usage), HistoryFormat.amount(usage))
+        for language in AppLanguage.allCases {
+            let amount = "1,234.56 " + L10n.text("history.credits", language: language)
+            XCTAssertLessThanOrEqual((amount as NSString).size(withAttributes: [.font: font]).width, mixed.width)
+        }
+        for sort in HistoryTaskSort.allCases {
+            let columns = TaskColumn.all(575, sorted: sort.column, quota: mixed)
+            XCTAssertTrue(columns.contains(mixed))
+            let measures = columns.reduce(CGFloat.zero) { $0 + $1.width } + CGFloat(columns.count - 1) * 10
+            let margins = TaskTable.inset * 2 + TaskTable.dot + TaskTable.dotGap + 14
+            XCTAssertGreaterThan(575 - margins - measures, 160)
+        }
+    }
+
+    func testWeeklyQuotasFitAtMinimumWidth() throws {
+        _ = NSApplication.shared
+        let now = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 20)))
+        var day = HistoryDay()
+        for (provider, points) in [(AgentProvider.codex, 93.4), (.claude, 77.7)] {
+            for (minutes, used) in [(120, 0.0), (60, points)] {
+                day.quota.append(.init(provider: provider, scope: "demo", window: "w", minutes: 10080,
+                                       reset: now.historyMS + 86400000, at: now.historyMS - minutes * 60000, used: used))
+            }
+        }
+        let overview = try HistoryOverview.make(days: [day], query: .init(.month, anchor: now), now: now, pricing: .bundled())
+        XCTAssertEqual(overview.quota.count, 2)
+        let state = HistoryPageState()
+        func usage(_ overview: HistoryOverview) -> some View {
+            HistoryStatsUsage(state: state, overview: overview, metric: .quota).frame(width: 575).environment(\.accessibilityEnabled, true)
+        }
+        let host = NSHostingView(rootView: usage(overview))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        func labels(_ node: AnyObject) -> [String] {
+            if node.accessibilityRole?() == .button, let label = node.accessibilityLabel?() { return [label] }
+            return (node.accessibilityChildren?() ?? []).flatMap { labels($0 as AnyObject) }
+        }
+        let buttons = labels(host)
+        let tile = try XCTUnwrap(buttons.first { $0.contains(HistoryFormat.percent(93)) && $0.contains(HistoryFormat.percent(78)) },
+                                 "\(buttons)")
+        let shortTitle = historyLabel("oneWeek", historyLabel("quota"))
+        XCTAssertTrue(tile.contains(shortTitle) || (L10n.language == .simplifiedChinese && tile.contains(historyLabel("quotaWeekly"))), tile)
+
+        // Three no longer fit in one line, so the last moves to a second one.
+        for (minutes, used) in [(120, 0.0), (60, 45.0)] {
+            day.quota.append(.init(provider: .antigravity, scope: "demo", window: "g", minutes: 10080, reset: now.historyMS + 86400000,
+                                   at: now.historyMS - minutes * 60000, used: used, group: "gemini"))
+        }
+        let three = try HistoryOverview.make(days: [day], query: .init(.month, anchor: now), now: now, pricing: .bundled())
+        host.rootView = usage(three)
+        host.layoutSubtreeIfNeeded()
+        let last = HistoryFormat.percent(45)
+        let wrapped = try XCTUnwrap(labels(host).first { $0.contains(HistoryFormat.percent(93)) && $0.contains(last) })
+        XCTAssertFalse(wrapped.contains(HistoryFormat.percent(78) + "  "), wrapped)
     }
 
     func testSubagentsAtWorkComeFirstThenTheCostliest() {

@@ -100,7 +100,8 @@ internal sealed record HistoryOverviewBin(long Start, long End, string Label, in
 internal sealed record HistoryMetricSeries(string Metric, double? Total, double? Previous, double?[] Values,
     IReadOnlyDictionary<string, HistorySeries[]> Groups, double?[] Heat, bool Partial);
 internal sealed record HistoryQuotaSeries(string Provider, double? Total, double? Previous, double? Local,
-    double?[] Values, double?[] Locals, double?[] Heat, bool Partial, string? Group = null)
+    double?[] Values, double?[] Locals, double?[] Heat, bool Partial, string? Group = null,
+    double? Undivided = null, double?[]? UndividedValues = null)
 {
     internal HistoryMeter Meter => new(Provider, Group);
     /// <summary>What fits beside other numbers: one per service, the quota used
@@ -305,7 +306,7 @@ internal sealed record HistoryOverviewReply(string Tag)
     public HistoryToday? Today { get; init; }
 }
 
-internal sealed record HistoryRecordsReply(int Retention, int[] RetentionChoices);
+internal sealed record HistoryRecordsReply(int Retention, int[] RetentionChoices, string? Issue = null);
 internal sealed record HistoryEstimateReply(HistoryImport? Import);
 internal sealed record HistoryImportProvider([property: JsonRequired] string Id, [property: JsonRequired] string Name);
 internal sealed record HistoryImport([property: JsonRequired] string State, [property: JsonRequired] long Bytes,

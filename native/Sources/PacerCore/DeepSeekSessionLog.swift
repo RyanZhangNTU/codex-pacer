@@ -122,7 +122,7 @@ enum DeepSeekSessionLog {
         if type == "session" {
             guard object["version"] as? Int == 4, let session = sessionID(object["id"]),
                   let created = milliseconds(object["createdAt"]) else { return nil }
-            let cwd = (object["cwd"] as? String).flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0).lastPathComponent : nil }
+            let cwd = (object["cwd"] as? String).flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true).lastPathComponent : nil }
             return DeepSeekLogRecord(seq: nil, at: created, event: .header(.init(session: session, createdAt: created,
                 project: cwd.map { String($0.prefix(240)) }, parent: sessionID(object["parentSession"]))))
         }

@@ -205,20 +205,24 @@ internal sealed partial class HistoryStatsPage
     {
         if (Metric == "quota")
         {
-            bool paired = Overview.Quota.All(q => q.Locals.Any(v => v.HasValue));
+            bool paired = Overview.Quota.All(q => q.Undivided == null && q.Local.HasValue);
             foreach (var q in Overview.Quota)
             {
                 string name = data!.MeterName(q.Meter), column = Column(q.Meter);
                 var ink = HistoryPalette.Quota(data!, q.Meter);
-                if (!q.Locals.Any(v => v.HasValue))
+                double divided = (q.Total ?? 0) - (q.Undivided ?? 0);
+                if (q.Local is not double local || divided <= 0)
                 {
                     yield return new(name, ink, q.Values, q.Total ?? 0, column);
                     continue;
                 }
-                var rest = q.Values.Select((v, i) => v == null ? (double?)null : Math.Max(0, v.Value - (q.Locals.ElementAtOrDefault(i) ?? 0))).ToArray();
-                yield return new(name + " · " + Labels.Text("local"), ink, q.Locals, q.Local ?? 0, column);
+                var rest = q.Locals.Select((v, i) => v == null ? (double?)null :
+                    Math.Max(0, (q.Values.ElementAtOrDefault(i) ?? 0) - (q.UndividedValues?.ElementAtOrDefault(i) ?? 0) - v.Value)).ToArray();
+                yield return new(name + " · " + Labels.Text("local"), ink, q.Locals, local, column);
                 yield return new(name + " · " + Labels.Text("other"), p => HistoryPalette.Fade(ink(p), .42),
-                    rest, Math.Max(0, (q.Total ?? 0) - (q.Local ?? 0)), column, Short: paired ? Labels.Text("other") : null);
+                    rest, Math.Max(0, divided - local), column, Short: paired ? Labels.Text("other") : null);
+                if (q.Undivided is double amount && amount > 0 && q.UndividedValues is { } values)
+                    yield return new(name, ink, values, amount, column);
             }
             yield break;
         }

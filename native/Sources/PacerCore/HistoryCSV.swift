@@ -124,14 +124,17 @@ extension HistoryRecorder {
         let pricing = try HistoryPricing.current()
         let expected = await currentEpoch()
         var bytes = Data()
+        let now = clock()
         var start = interval.start
         repeat {
             try Task.checkCancellation()
-            let end = min(interval.end, calendar.dateInterval(of: .day, for: start)!.end)
+            let localDay = calendar.dateInterval(of: .day, for: start)!
+            let end = min(interval.end, localDay.end)
             let slice = DateInterval(start: start, end: end)
-            let parts = try await taskParts(in: slice, calendar: calendar, revision: pricing.revision, epoch: expected)
-            let data = HistoryAnalytics(days: parts, query: query.dayQuery(start.historyMS),
-                                        now: interval.end, calendar: calendar, pricing: pricing)
+            let parts = try await taskParts(in: localDay, calendar: calendar, revision: pricing.revision, epoch: expected)
+            var dayQuery = query.dayQuery(start.historyMS, calendar: calendar)
+            dayQuery.clip = start.historyMS..<end.historyMS
+            let data = HistoryAnalytics(days: parts, query: dayQuery, now: now, calendar: calendar, pricing: pricing)
             let matches = Set(data.taskRows().filter { query.matches($0, calendar: calendar) }.map(\.id))
             var day = HistoryDay()
             for item in data.work where !item.accounting && matches.contains(item.root) && item.intersects(data.current) {

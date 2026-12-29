@@ -268,7 +268,13 @@ private struct RemoteHistoryHost {
         provisional = !wsl && known == nil
         digest = wsl ? key.digest("history-host", "wsl", String(target.id.dropFirst(ConnectionSource.wslPrefix.count))) :
             known ?? key.digest("history-host", "ssh", "configured:" + target.id)
-        self.name = HistoryMetadata.machine(target.name) ?? HistoryMetadata.machine(target.alias) ?? (wsl ? "WSL" : "SSH")
+        if wsl {
+            let prefix = "WSL · "
+            let distro = target.name.hasPrefix(prefix) ? String(target.name.dropFirst(prefix.count)) : target.name
+            self.name = HistoryMetadata.machine(distro, transport: .wsl) ?? "WSL"
+        } else {
+            self.name = HistoryMetadata.machine(target.name) ?? HistoryMetadata.machine(target.alias) ?? "SSH"
+        }
     }
 }
 

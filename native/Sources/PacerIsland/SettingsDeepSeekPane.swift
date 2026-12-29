@@ -152,7 +152,7 @@ struct SettingsDeepSeekSections: View {
         HStack(spacing: 4) {
             if let reference { Text(reference).font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.trailing, 6) }
             Text(budgets.currency.symbol).foregroundStyle(.secondary)
-            TextField(label, value: value, format: .number.precision(.fractionLength(0...2)), prompt: Text(L10n.text("deepseek.budget.off")))
+            TextField(label, value: value, format: DeepSeekAmountFormat(), prompt: Text(L10n.text("deepseek.budget.off")))
                 .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 72).labelsHidden().id(budgets.currency)
         }
         .font(.system(size: 12.5))

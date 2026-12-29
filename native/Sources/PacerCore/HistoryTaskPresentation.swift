@@ -259,15 +259,15 @@ extension HistoryAnalytics {
         case .interrupted: return .interrupted
         case .waitingForUser, .paused: return .waiting
         case .running, .waitingForBackground:
-            // Recording broke after the task was last seen, or a past range
+            // Recording broke after the task was last seen, or a past day
             // has no later sighting: the ending was not observed.
             let seen = segment.lastSeen
             let lost = segment.host == nil && breaks[segment.provider]?.contains { $0 > seen && $0 <= clock } == true
-            return lost || bounds.end <= clock && seen < bounds.end ? .unconfirmed : .running
+            return lost || bounds.periodEnd <= clock && seen < bounds.periodEnd ? .unconfirmed : .running
         default: return .unconfirmed
         }
     }
-    private func row(_ items: [HistoryWork]) -> HistoryTaskRow? {
+    private func row(_ items: [HistoryWork], replies: (HistoryTaskRow, Bool, [HistoryRequest]) -> Void = { _, _, _ in }) -> HistoryTaskRow? {
         guard let first = items.first, let latest = items.last(where: { !$0.child }) ?? items.last else { return nil }
         let segment = latest.segment
         let requests = items.flatMap { $0.segment.requests.values }.filter { current.contains($0.at) }
@@ -287,12 +287,13 @@ extension HistoryAnalytics {
                                  result: result(segment), usage: usage(items, in: current),
                                  rate: HistoryRate(requests: own.filter { $0.speed.known == mode }))
         row.agents = Set(items.lazy.filter { $0.segment.session != first.root }.map(\.segment.session)).count
+        if !own.isEmpty { replies(row, !main.isEmpty, own) }
         return row
     }
 
-    func taskRows() -> [HistoryTaskRow] {
+    func taskRows(replies: (HistoryTaskRow, Bool, [HistoryRequest]) -> Void = { _, _, _ in }) -> [HistoryTaskRow] {
         let tasks = Dictionary(grouping: work.filter { !$0.accounting && $0.intersects(current) }, by: \.root)
-        return tasks.values.compactMap(row).sorted { ($0.start, $0.id) > ($1.start, $1.id) }
+        return tasks.values.compactMap { row($0, replies: replies) }.sorted { ($0.start, $0.id) > ($1.start, $1.id) }
     }
 }
 

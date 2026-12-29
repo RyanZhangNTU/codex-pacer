@@ -24,14 +24,17 @@ struct HistoryRollupCell: Sendable {
 
 /// One response's speed and first-token time. Missing values are NaN to keep the sample small.
 struct HistorySpeedSample: Sendable {
-    let hour: UInt8
+    // The start hour can differ from the accounting hour of the usage cell.
+    private let slot: UInt32
+    var hour: UInt8 { UInt8(slot & 31) }
+    var cell: Int { Int(slot >> 5) }
     let speed, ttft: Float
     /// How many responses this one stands for on a thinned day.
     var weight: Float = 1
 
-    init?(_ r: HistoryRequest, hour: Int) {
+    init?(_ r: HistoryRequest, hour: Int, cell: Int) {
         guard let sample = HistoryRate.Sample(r) else { return nil }
-        self.hour = UInt8(clamping: hour)
+        slot = UInt32(cell << 5 | hour)
         speed = sample.speed.map(Float.init) ?? .nan
         ttft = sample.ttft.map(Float.init) ?? .nan
     }
@@ -71,12 +74,19 @@ struct HistoryDayRollup: Sendable {
     /// unconfirmed once it ends, so it is rebuilt then.
     let complete: Bool
     var tasks: [HistoryTaskRow] = []
+    /// Task medians need every reply, even on a day whose Stats curve was thinned.
+    struct Replies: Sendable {
+        let main: Bool
+        var samples: [(mode: HistorySpeed, speeds: [Float], times: [Float])] = []
+    }
+    var replies: [String: Replies] = [:]
     var cells: [HistoryRollupCell] = []
     var speeds: [HistoryModelKey: [HistorySpeedSample]] = [:]
     /// Observed weekly quota rise per local hour, for each quota with readings.
     var quota: [HistoryQuotaMeter: [HistoryQuotaBar]] = [:]
     /// What a point of each weekly quota was worth at the end of the day.
     var points: [HistoryQuotaMeter: HistoryQuotaPoint] = [:]
+    var taskPrices = HistoryPrices()
     /// When each quota window first reached 100% this day, by quota and
     /// window length in minutes.
     var exhausted: [HistoryQuotaMeter: [Int: [Int]]] = [:]
@@ -94,18 +104,49 @@ extension HistoryAnalytics {
     /// names: presentation applies Hide Project Names later.
     func rollup() -> HistoryDayRollup {
         let range = current
-        var result = HistoryDayRollup(day: range.lowerBound, end: bounds.end, complete: bounds.end <= clock)
+        let day = calendar.startOfDay(for: range.lowerBound.historyDate).historyMS
+        var result = HistoryDayRollup(day: day, end: bounds.end, complete: bounds.end <= clock)
         guard !range.isEmpty else { return result }
-        let rows = taskRows()
+        let rows = taskRows { row, main, requests in
+            var replies = HistoryDayRollup.Replies(main: main)
+            // The row's counts tell us how many copies of its medians to put back.
+            if requests.count > 1 {
+                for request in requests {
+                    guard let sample = HistoryRate.Sample(request) else { continue }
+                    let mode = request.speed.known
+                    let speed = mode == row.speedMode && sample.speed == row.rate.median ? nil : sample.speed
+                    let time = mode == row.speedMode && sample.ttft == row.rate.ttftMS ? nil : sample.ttft
+                    guard speed != nil || time != nil else { continue }
+                    let index = replies.samples.firstIndex { $0.mode == mode } ?? replies.samples.count
+                    if index == replies.samples.count {
+                        replies.samples.append((mode, [], []))
+                        if mode == row.speedMode {
+                            if speed != nil { replies.samples[index].speeds.reserveCapacity(row.rate.samples) }
+                            if time != nil { replies.samples[index].times.reserveCapacity(row.rate.ttftSamples) }
+                        }
+                    }
+                    if let speed { replies.samples[index].speeds.append(Float(speed)) }
+                    if let time { replies.samples[index].times.append(Float(time)) }
+                }
+            }
+            if !main || !replies.samples.isEmpty { result.replies[row.id] = replies }
+        }
         result.tasks = rows
         result.providers = Set(providers)
         let byRoot = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         struct Slot: Hashable { let key: HistoryGroupKey; let hour: Int }
-        var cells: [Slot: HistoryRollupCell] = [:]
+        var indices: [Slot: Int] = [:]
         func hour(_ at: Int) -> Int { calendar.component(.hour, from: at.historyDate) }
-        func add(_ key: HistoryGroupKey, at: Int, _ change: (inout HistoryRollupCell) -> Void) {
+        @discardableResult
+        func add(_ key: HistoryGroupKey, at: Int, _ change: (inout HistoryRollupCell) -> Void) -> Int {
             let slot = Slot(key: key, hour: hour(at))
-            change(&cells[slot, default: HistoryRollupCell(key: key, hour: slot.hour)])
+            let index = indices[slot] ?? result.cells.count
+            if index == result.cells.count {
+                indices[slot] = index
+                result.cells.append(HistoryRollupCell(key: key, hour: slot.hour))
+            }
+            change(&result.cells[index])
+            return index
         }
         func rowKey(_ row: HistoryTaskRow) -> HistoryGroupKey {
             .init(provider: row.provider, model: row.model, speedMode: row.speedMode, project: row.project, host: row.host,
@@ -124,7 +165,7 @@ extension HistoryAnalytics {
             let cycles = weeklies(s.provider)
             for r in s.requests.values where range.contains(r.at) {
                 let model = r.model ?? s.model
-                add(key(model, r.speed.known), at: r.at) { cell in
+                let index = add(key(model, r.speed.known), at: r.at) { cell in
                     cell.usage.requests += 1
                     cell.usage.tokens.add(r.tokens)
                     cell.usage.api.add(pricing.value(r, provider: s.provider))
@@ -138,7 +179,7 @@ extension HistoryAnalytics {
                         cell.usage.share.add(pricing.share(r, provider: s.provider, point: point))
                     }
                 }
-                if let model, let sample = HistorySpeedSample(r, hour: hour(r.start ?? r.at)) {
+                if let model, let sample = HistorySpeedSample(r, hour: hour(r.start ?? r.at), cell: index) {
                     samples[HistoryModelKey(provider: s.provider, model: model, speedMode: r.speed.known), default: []].append(sample)
                 }
             }
@@ -173,16 +214,29 @@ extension HistoryAnalytics {
         }
         var active = 0
         for (_, delta) in edges.sorted(by: <) { active += delta; result.peak = max(result.peak, active) }
-        result.cells = Array(cells.values)
         for (key, unordered) in samples {
             let list = unordered.sorted { $0.order < $1.order }
             guard list.count > HistoryDayRollup.speedCap else { result.speeds[key] = list; continue }
-            // An even stride keeps the day's shape when a busy model is thinned.
-            let step = Double(list.count) / Double(HistoryDayRollup.speedCap)
-            result.speeds[key] = (0..<HistoryDayRollup.speedCap).map {
-                var sample = list[Int((Double($0) + 0.5) * step)]
-                sample.weight = Float(step)
-                return sample
+            // Give small projects a sample before distributing the remaining
+            // slots by volume, so filtering never drops a project's only reply.
+            let folders = Dictionary(grouping: list) { sample in
+                let key = result.cells[sample.cell].key
+                return HistoryFolder(name: key.project ?? "", host: key.host)
+            }
+            var available = max(folders.count, HistoryDayRollup.speedCap), remaining = list.count
+            result.speeds[key, default: []].reserveCapacity(available)
+            for (_, replies) in folders.sorted(by: {
+                ($0.value.count, $0.key.name, $0.key.host ?? "") < ($1.value.count, $1.key.name, $1.key.host ?? "")
+            }) {
+                let count = max(1, replies.count * available / remaining)
+                let step = Double(replies.count) / Double(count)
+                for i in 0..<count {
+                    var sample = replies[Int((Double(i) + 0.5) * step)]
+                    sample.weight = Float(step)
+                    result.speeds[key, default: []].append(sample)
+                }
+                available -= count
+                remaining -= replies.count
             }
         }
         var hours: [HistoryRange] = []
@@ -193,9 +247,10 @@ extension HistoryAnalytics {
             hours.append(from..<to)
             from = to
         }
+        result.taskPrices = HistoryPrices(allowances).during(range)
         for allowance in allowances {
             if allowance.minutes == 10080 {
-                result.quota[allowance.meter] = allowance.bars(hours.map { $0.clamped(to: range) })
+                result.quota[allowance.meter] = allowance.bars(hours.map { $0.clamped(to: range) }, keepingKnownShares: true)
                 result.points[allowance.meter] = allowance.latest
             }
             // Only a rise to 100% counts, so a window that is still full from an earlier day is not counted again.
@@ -223,7 +278,7 @@ final class HistoryRollupCache: @unchecked Sendable {
             self.calendar = calendar; self.pricing = pricing.revision; scopes = epoch.scopes; generation = epoch.generation
         }
     }
-    private struct Entry {
+    struct Entry {
         let context: Context
         let revisions: [Int: UInt64]
         let prices: HistoryPrices
@@ -245,9 +300,11 @@ final class HistoryRollupCache: @unchecked Sendable {
         lock.withLock { shared = (context, at, backfills, prices) }
     }
 
+    func entry(_ day: Int, context: Context) -> Entry? {
+        lock.withLock { entries[day].flatMap { $0.context == context ? $0 : nil } }
+    }
     func lookup(_ day: Int, context: Context, now: Int, prices: HistoryPrices, revision: (Int) -> UInt64) -> HistoryDayRollup? {
-        lock.lock(); defer { lock.unlock() }
-        guard let entry = entries[day], entry.context == context, entry.prices == prices,
+        guard let entry = entry(day, context: context), entry.prices == prices,
               entry.rollup.complete || now < entry.rollup.end,
               entry.revisions.allSatisfy({ revision($0.key) == $0.value }) else { return nil }
         return entry.rollup
@@ -269,7 +326,7 @@ final class HistoryRollupCache: @unchecked Sendable {
 }
 
 extension HistoryRecorder {
-    /// The local days of an interval, oldest first, each clipped to it.
+    /// The whole local days overlapping an interval, oldest first.
     static func localDays(_ interval: DateInterval, calendar: Calendar) -> [DateInterval] {
         var days: [DateInterval] = []
         var start = calendar.startOfDay(for: interval.start)
@@ -281,7 +338,7 @@ extension HistoryRecorder {
         return days
     }
 
-    /// Rollups for whole local days overlapping the interval, oldest first.
+    /// Only whole days and today so far can reuse the day cache.
     /// A cold day reads its UTC shards, the quota readings and usage beside
     /// them, and adjacent shards for a turn across midnight.
     func rollups(in interval: DateInterval, now: Date, calendar: Calendar,
@@ -299,18 +356,22 @@ extension HistoryRecorder {
             let first = HistoryStore.day(start), last = HistoryStore.day(end - 1), span = HistoryShard.span
             let prices = shared.during(start..<end)
             let revisions = await dayRevisions(Array(stride(from: first - Self.quotaReach * span, through: last + Self.quotaReach * span, by: span)))
-            if let cached = rollupCache.lookup(start, context: context, now: now.historyMS, prices: prices,
-                                               revision: { revisions[$0] ?? self.unknownRevision }) {
+            let whole = interval.start <= day.start && interval.end >= min(day.end, now)
+            if whole, let cached = rollupCache.lookup(start, context: context, now: now.historyMS, prices: prices,
+                                                      revision: { revisions[$0] ?? self.unknownRevision }) {
                 result.append(cached)
                 continue
             }
             let loaded = try await rollupParts(day, calendar: calendar, pricing: pricing, epoch: expected)
-            let query = HistoryQuery(.day, anchor: day.start, deepseekCurrency: expected.deepseekCurrency)
+            var query = HistoryQuery(.day, anchor: day.start, deepseekCurrency: expected.deepseekCurrency)
+            if !whole { query.clip = max(start, interval.start.historyMS)..<min(end, interval.end.historyMS) }
             let data = HistoryAnalytics(days: loaded.days, query: query, now: now,
                                         calendar: calendar, pricing: pricing, since: expected.since, earlier: loaded.earlier, prices: prices)
             let rollup = data.rollup()
-            let beside = first - span...last + span
-            rollupCache.store(rollup, context: context, prices: prices, revisions: revisions.filter { beside.contains($0.key) || loaded.keys.contains($0.key) })
+            if whole {
+                let beside = first - span...last + span
+                rollupCache.store(rollup, context: context, prices: prices, revisions: revisions.filter { beside.contains($0.key) || loaded.keys.contains($0.key) })
+            }
             result.append(rollup)
         }
         try await checkEpoch(expected)

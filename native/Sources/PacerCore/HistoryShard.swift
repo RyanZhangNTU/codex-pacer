@@ -110,7 +110,10 @@ struct HistoryShard {
             }
             for r in s.requests.values {
                 if r.imported, s.host == nil { wire.importWindows = true }
-                else if r.imported { wire.recovered = (wire.recovered ?? []) + [r.id] }
+                else if r.imported {
+                    if wire.recovered == nil { wire.recovered = [] }
+                    wire.recovered?.append(r.id)
+                }
                 if let n = r.tokens.reasoning {
                     if wire.reasoning == nil { wire.reasoning = [:] }
                     wire.reasoning?[r.id] = n

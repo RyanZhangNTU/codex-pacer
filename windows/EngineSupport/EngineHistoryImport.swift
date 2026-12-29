@@ -44,7 +44,7 @@ struct EngineHistoryImport: Encodable, Sendable {
         else if estimate.stopped { state = .stopped }
         else if estimate.available { state = .idle }
         else { return nil }
-        self.init(state, bytes: estimate.bytes, providers: estimate.providers, started: estimate.started, result: estimate.completed)
+        self.init(state, bytes: estimate.bytes, providers: estimate.providers, started: estimate.started, result: estimate.completed ?? estimate.interrupted)
     }
 
     struct Estimate: Encodable {

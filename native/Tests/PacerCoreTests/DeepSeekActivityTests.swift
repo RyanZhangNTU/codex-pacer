@@ -633,6 +633,39 @@ final class DeepSeekActivityTests: XCTestCase {
         XCTAssertEqual(task.requests.values.first?.timing, .unavailable)
     }
 
+    func testMonitorRebindsHistoryWithoutReplayingTheOpenSession() async throws {
+        struct NoEvents: ActivityFileEvents {
+            func watch(_ url: URL, isDirectory: Bool, changed: @escaping @Sendable (ActivityFileEvent) -> Void) -> (any ActivityFileWatch)? { nil }
+        }
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = home.appendingPathComponent("sessions/work/session-" + session)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(DeepSeekSessionReader.logName)
+        try opening.write(to: file)
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [peak] in peak })
+        let monitor = DeepSeekActivityMonitor(files: TestFileSystem(), fileEvents: NoEvents(),
+            liveSessions: { Set($0.keys) }, clock: { [peak] in peak.addingTimeInterval(3) })
+        await monitor.start(home: home, history: recorder.bind(.deepseek, home: home)) { rows, _, _, _, _ in
+            XCTAssertEqual(rows.first?.phase, .running)
+        }
+        recorder.invalidate(.deepseek)
+        let writer = try FileHandle(forWritingTo: file)
+        try writer.seekToEnd(); try writer.write(contentsOf: closing); try writer.close()
+        await monitor.start(home: home, history: recorder.bind(.deepseek, home: home)) { [key] rows, _, _, _, _ in
+            XCTAssertEqual(rows.map(\.id), [key])
+            XCTAssertEqual(rows.first?.isHistoricalCompletion, false)
+        }
+        await monitor.refresh()
+        await monitor.refresh()
+        await monitor.shutdown()
+        let days = await recorder.records(in: .init(start: peak, duration: 60))
+        let segments = HistoryDay.joinedSegments(days)
+        XCTAssertEqual(segments.count, 1)
+        XCTAssertEqual(segments.first?.requests.count, 1)
+        XCTAssertEqual(segments.first?.marks.last?.state, .completed)
+    }
+
     func testReaderAttachesExistingLogAndReadsLaterFramesLive() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-dsh-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: home) }

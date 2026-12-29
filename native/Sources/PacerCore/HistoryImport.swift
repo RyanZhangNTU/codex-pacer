@@ -23,6 +23,7 @@ package struct HistoryImportEstimate: Codable, Sendable {
     package var started = false
     package var stopped = false
     package var completed: HistoryImportResult?
+    package var interrupted: HistoryImportResult?
     package var available: Bool { files > 0 || stopped }
 }
 
@@ -164,6 +165,16 @@ struct HistoryImportFile {
         default: [home.appendingPathComponent("projects")]
         }
     }
+    /// A service need not have created every log root (such as archived_sessions).
+    static func entries(_ directory: URL, root: Bool, files: any PlatformFileSystem) throws -> [URL] {
+        if let info = files.metadata(directory) {
+            guard info.isDirectory else { return [] }
+            return try files.entries(in: directory)
+        }
+        guard root else { throw HistoryImportReadError.unavailable }
+        do { return try files.entries(in: directory) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return [] }
+    }
     /// Whose log this is, by its place and name. Nil for any other file.
     static func conversation(_ url: URL, provider: AgentProvider, sources: HistoryImportSources) -> (thread: String, parent: String?)? {
         let log = provider == .codex && url.pathExtension == "zst" ? url.deletingPathExtension() : url
@@ -240,6 +251,13 @@ struct HistoryImportCheckpoint: Codable {
 private struct HistoryImportJournal: Codable {
     var files: [String: HistoryImportCheckpoint] = [:]
     var result = HistoryImportResult()
+    // A log can move to another project folder between attempts.
+    var unreadable: [String: String]? // rollout or session digest -> file digest
+    var summary: HistoryImportResult {
+        var summary = result
+        if let unreadable { summary.skippedFiles["unreadable", default: 0] += unreadable.count }
+        return summary
+    }
     var finished = false
     var boundaries: [String: Int] = [:]
     var stages: [String: String] = [:] // part -> HMAC of rollout
@@ -280,6 +298,7 @@ final class HistoryImportJob {
         now = recorder.clock().historyMS
         floor = HistoryStore.day(now) - (retention.rawValue - 1) * HistoryShard.span
         journal = try data.map { try JSONDecoder().decode(HistoryImportJournal.self, from: $0) } ?? .init()
+        journal.result.skippedFiles["directory"] = nil
         for provider in HistoryImportFile.providers {
             let homes = sources.homes[provider] ?? []
             guard !homes.isEmpty else { continue }
@@ -293,16 +312,18 @@ final class HistoryImportJob {
                 }
             }
         }
+        if starting { journal.unreadable = nil }
         estimate.started = data != nil
-        estimate.stopped = estimate.started && !journal.finished
-        if journal.finished && candidates.isEmpty { estimate.completed = journal.result }
+        estimate.stopped = estimate.started && (!journal.finished || journal.result.skippedFiles["directory"] != nil)
+        if estimate.stopped { estimate.interrupted = journal.summary }
+        else if journal.finished && candidates.isEmpty { estimate.completed = journal.result }
         progress = .init(total: estimate.bytes, fileCount: estimate.files)
     }
 
     private func discover(_ directory: URL, home: URL, provider: AgentProvider, depth: Int, starting: Bool) {
         let fs = sources.files
-        guard depth < 32, fs.metadata(directory)?.isDirectory == true else { return }
-        guard let children = try? fs.entries(in: directory) else {
+        guard depth < 32 else { return }
+        guard let children = try? HistoryImportFile.entries(directory, root: depth == 0, files: fs) else {
             journal.result.skippedFiles["directory", default: 0] += 1
             return
         }
@@ -318,7 +339,10 @@ final class HistoryImportJob {
     }
 
     private func inspect(_ url: URL, home: URL, provider: AgentProvider, depth: Int, starting: Bool) {
-        guard let info = sources.files.metadata(url) else { return }
+        guard let info = sources.files.metadata(url) else {
+            journal.result.skippedFiles["directory", default: 0] += 1
+            return
+        }
         if info.isDirectory {
             discover(url, home: home, provider: provider, depth: depth + 1, starting: starting)
             return
@@ -330,6 +354,12 @@ final class HistoryImportJob {
         let id = HistoryImportFile.id(url, home: home, provider: provider, key: key)
         guard seen.insert(id).inserted else { return }
         let identity = key.digest("import-inode", info.identity)
+        let prior = journal.unreadable?[provider == .codex ? id : key.session(provider, home: home, thread: thread)]
+        if let prior, prior != id, journal.files[id] == nil {
+            guard seen.insert(prior).inserted else { return }
+            journal.files[id] = journal.files.removeValue(forKey: prior)
+        }
+        let retry = prior != nil && journal.files[id] != nil
         var cp = HistoryImportCheckpoint(identity: identity, size: info.size, modified: info.modified,
                                          text: compressed ? 0 : nil, speedOnlyThrough: provider == .codex ? 0 : nil)
         if let old = journal.files[id], provider == .codex, old.speedOnlyThrough == nil {
@@ -339,10 +369,11 @@ final class HistoryImportJob {
         } else if let old = journal.files[id] {
             // The same text in another file: compressed since, or continued and no longer compressed.
             let converted = compressed || old.text != nil
-            if old.identity == identity && old.size <= info.size || converted {
+            if old.identity == identity && old.size <= info.size || converted || retry {
                 // Appends after a completed scan are the live reader's responsibility.
                 if old.offset == old.size { return }
-                if old.size < info.size || old.modified == info.modified || converted {
+                if compressed || (old.text ?? old.offset) <= info.size,
+                   old.size < info.size || old.modified == info.modified || converted || retry {
                     cp = old.moved(to: identity, info, compressed: compressed)
                 }
             }
@@ -352,7 +383,7 @@ final class HistoryImportJob {
         // A completed checkpoint wins even on hosts without birth times.
         // Keep an unreadable or undated prefix eligible for the normal reader.
         let boundary = journal.boundaries[provider.rawValue] ?? now
-        if (cp.speedOnlyThrough ?? 0) == 0, let first = began(file, near: boundary), first.historyMS >= boundary { return }
+        if !retry, (cp.speedOnlyThrough ?? 0) == 0, let first = began(file, near: boundary), first.historyMS >= boundary { return }
         candidates.append(file)
         estimate.bytes += file.remaining; estimate.files += 1; estimate.providers.insert(provider)
     }
@@ -469,7 +500,12 @@ final class HistoryImportJob {
                     try recorder.store.files.withImportBatch {
                         try reader.read(file, parser: parser) { try checkpoint(file, parser: parser, offset: $0) }
                     }
-                } catch is HistoryImportReadError {
+                } catch HistoryImportReadError.unavailable {
+                    if journal.unreadable == nil { journal.unreadable = [:] }
+                    let log = file.provider == .codex ? file.id : key.session(file.provider, home: file.home, thread: file.thread)
+                    journal.unreadable?[log] = file.id
+                    continue
+                } catch HistoryImportReadError.damaged {
                     journal.result.skippedFiles["unreadable", default: 0] += 1
                 }
                 if recorder.imports.stopping { break }
@@ -483,11 +519,11 @@ final class HistoryImportJob {
                 try recorder.store.files.withImportBatch { try linkQuota() }
                 try consolidateImports()
             }
-            journal.finished = !recorder.imports.stopping
+            journal.finished = !recorder.imports.stopping && journal.unreadable == nil && journal.result.skippedFiles["directory"] == nil
             journal.result.stopped = !journal.finished
             journal.result.duration += Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9
             try save(force: true)
-            return journal.result
+            return journal.summary
         } catch is CancellationError {
             var result = journal.result
             result.stopped = true
@@ -661,11 +697,16 @@ extension HistoryImportJob {
             let bytes = try ordered { try $0.files.read("stage." + name) }
             return (day, try HistoryShard.decode(bytes, base: day))
         }
+        // A later block of the same rollout can identify the account for all its requests.
+        let ready = journal.unreadable.map { unreadable in
+            let pending = Set(unreadable.values)
+            return journal.stages.filter { !pending.contains($0.value) }
+        } ?? journal.stages
         // Read v2 stages too. Finished files in an interrupted old job
         // already dropped their cursors, so the shard may be the only source.
         var sessions = [String: String]()
         var reviews = Set<String>(), guardians = Set<String>(), legacyCounted = Set<String>()
-        for (name, file) in journal.stages {
+        for (name, file) in ready {
             if recorder.imports.stopping { return }
             report()
             try recorder.store.files.withImportBatch {
@@ -683,7 +724,7 @@ extension HistoryImportJob {
             }
         }
         owners.resolve()
-        let stagedFiles = Set(journal.stages.values)
+        let stagedFiles = Set(ready.values)
         var excluded = Set<String>(), counted = Set<String>(), roots = Set<String>()
         var dropped = 0
         for file in stagedFiles {
@@ -706,7 +747,7 @@ extension HistoryImportJob {
         }
         graph.cycles = graph.files.values.reduce(into: []) { $0.formUnion($1) }
         if let account { graph.resolve(scope: account.scope) { recorder.imports.stopping } }
-        for (name, file) in journal.stages {
+        for (name, file) in ready {
             if recorder.imports.stopping { return }
             report()
             try recorder.store.files.withImportBatch {
@@ -748,9 +789,9 @@ extension HistoryImportJob {
             journal.result.unlinkedCycles[reason, default: 0] += 1
         }
         // Make the completed checkpoint durable before dropping staging data.
-        let parts = Array(journal.stages.keys)
-        journal.stages.removeAll()
+        if ready.count == journal.stages.count { journal.stages.removeAll() }
+        else { for name in ready.keys { journal.stages[name] = nil } }
         try save(force: true)
-        for name in parts { try ordered { try? $0.files.remove("stage." + name) } }
+        for name in ready.keys { try ordered { try? $0.files.remove("stage." + name) } }
     }
 }

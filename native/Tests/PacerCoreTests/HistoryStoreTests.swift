@@ -237,6 +237,10 @@ final class HistoryStoreTests: XCTestCase {
         let path = try XCTUnwrap(files.files.keys.first { $0.contains("-0.json") })
         files.files["manifest.json"] = nil
         let rebuilt = HistoryStore(files); rebuilt.open(now: base)
+        let bytes = files.files.removeValue(forKey: path)
+        XCTAssertTrue(rebuilt.snapshots(from: base, until: base + 1).isEmpty)
+        XCTAssertFalse(rebuilt.status.unsaved)
+        files.files[path] = bytes
         XCTAssertEqual(rebuilt.snapshots(from: base, until: base + 1).count, 1)
         files.files[path] = Data("broken".utf8)
         XCTAssertTrue(rebuilt.snapshots(from: base, until: base + 1).isEmpty)
@@ -245,11 +249,14 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(files.files[path], Data("broken".utf8))
         try rebuilt.setRetention(.month, now: base + 30 * HistoryShard.span)
         XCTAssertFalse(files.files.keys.contains(path))
+        XCTAssertNil(rebuilt.status.issue)
         let future = Data(#"{"version":42}"#.utf8)
         files.files[path] = future
         let next = HistoryStore(files); next.open(now: base)
         next.edit(base) { $0.gaps[.codex] = [base] }; next.flush(now: base)
         XCTAssertTrue(next.status.newer); XCTAssertEqual(files.files[path], future)
+        try next.clear(now: base)
+        XCTAssertFalse(next.status.newer)
         files.files["manifest.json"] = future
         let blocked = HistoryStore(files); blocked.open(now: base)
         XCTAssertTrue(blocked.status.newer); XCTAssertThrowsError(try blocked.clear(now: base))
@@ -273,6 +280,14 @@ final class HistoryStoreTests: XCTestCase {
         s.start = next; s.last = next + 1000
         s.tools[tool] = .init(id: tool, end: next + 1000)
         store.edit(next) { $0.segments[id] = s }; store.flush(now: next)
+        XCTAssertFalse(store.status.unsaved)
+        store.positions = { _ in .init(local: ["claude": .init(home: "test", at: next)]) }
+        files.failWrites = true
+        store.flush(now: next)
+        XCTAssertTrue(store.status.unsaved)
+        files.failWrites = false
+        store.flush(now: next)
+        XCTAssertFalse(store.status.unsaved)
         let reader = HistoryStore(files); reader.open(now: next)
         let days = reader.snapshots(from: base, until: next + 2000)
         XCTAssertEqual(days.first?.gaps[.claude], [base])
@@ -311,6 +326,62 @@ final class HistoryStoreTests: XCTestCase {
             let column = try XCTUnwrap(lines.first?.firstIndex(of: "speed"))
             XCTAssertEqual(lines[1][column], "\"\(label)\"")
         }
+    }
+
+    func testRemoteRecoveryEncodesAtTheSameScaleAsLiveRequests() throws {
+        let base = HistoryStore.day(now.historyMS), key = HistoryKey(secret: Data(repeating: 42, count: 32))
+        let id = key.digest("segment")
+        var segment = HistorySegment(id: id, session: key.digest("session"), provider: .claude, host: key.digest("host"),
+                                     start: base, last: base + 12_000, partial: false, transport: .ssh)
+        for i in 0..<12_000 {
+            let request = key.digest("request", String(i))
+            segment.requests[request] = .init(id: request, at: base + i, tokens: .init(output: 1))
+        }
+        func fastestEncoding(_ segment: HistorySegment) throws -> (Data, Duration) {
+            let samples = try (0..<3).map { _ in
+                let start = ContinuousClock.now
+                let data = try HistoryShard.encode(.init(segments: [id: segment]), base: base)
+                return (data, start.duration(to: .now))
+            }
+            return try XCTUnwrap(samples.min { $0.1 < $1.1 })
+        }
+        let (_, live) = try fastestEncoding(segment)
+        for request in segment.requests.keys { segment.requests[request]?.imported = true }
+        let (bytes, recovered) = try fastestEncoding(segment)
+        XCTAssertEqual(try HistoryShard.decode(bytes, base: base).segments[id], segment)
+        XCTAssertLessThan(recovered, live * 5)
+    }
+
+    func testColdStatsWalkDecodesEachAdjacentShardOnce() async throws {
+        let files = HistoryMemoryFiles(), store = HistoryStore(files), span = HistoryShard.span
+        let last = HistoryStore.day(now.historyMS), first = last - 364 * span
+        store.open(now: first)
+        let key = try XCTUnwrap(store.key)
+        for base in stride(from: first, through: last, by: span) {
+            store.edit(base) { part in
+                for provider in [AgentProvider.claude, .codex] {
+                    let scope = key.digest("quota", provider.rawValue, home.standardizedFileURL.path, "demo")
+                    part.quota.append(.init(provider: provider, scope: scope, window: key.digest("week"), minutes: 10080,
+                                            reset: base + 7 * span, at: base, used: 10))
+                }
+            }
+        }
+        store.flush(now: last)
+        let clock = (last + 4 * 3_600_000).historyDate
+        let reader = HistoryRecorder(storage: files, clock: { clock })
+        for provider in [AgentProvider.claude, .codex] {
+            reader.bind(provider, home: home).quota(.init(buckets: [], capturedAt: clock, accountScope: "demo", resetCredits: nil))
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let context = HistoryRollupCache.Context(await reader.currentEpoch(), calendar: calendar, pricing: try .current())
+        _ = try await reader.prices(now: clock, calendar: calendar, context: context)
+        reader.releaseHistoryCache()
+        let before = files.shardReads
+        _ = try await reader.overview(.init(.week, anchor: clock), now: clock, calendar: calendar)
+        // The current day is already open for writing. The day a week ago is read
+        // once more, up to this time of day, with the shards beside it.
+        XCTAssertEqual(files.shardReads - before, 364 + 4)
     }
 
     func testLegacyRequestFlagsAndCreditRoundTrip() throws {
@@ -723,6 +794,28 @@ extension HistoryStoreTests {
         let bounded = await recorder.remoteDisplayNames()
         XCTAssertEqual(bounded.count, 64)
         XCTAssertTrue(bounded.values.allSatisfy { ["one", "SSH", "WSL"].contains($0) })
+    }
+
+    func testWSLHistoryUsesTheDistributionAcrossReconnectsAndKeepsSSHNamesPrivate() async throws {
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [now] in now })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+        let alias = "wsl-codex-" + String(repeating: "a", count: 32)
+        for (name, expected) in [("WSL · /unsafe", "WSL"), ("WSL · Ubuntu", "Ubuntu"), ("WSL · Ubuntu-22.04", "Ubuntu-22.04")] {
+            let target = RemoteActivityTarget(id: "wsl:one", name: name, alias: alias, home: "")
+            let profile = try await factory.connect(target, id: UUID()).ticket()
+            if expected == "WSL" { profile.submit(.init(rows: [usage(1, "w")])) }
+            let days = await recorder.records(in: interval)
+            let host = try XCTUnwrap(days.first?.segments.values.first?.host)
+            let names = await recorder.remoteDisplayNames()
+            XCTAssertEqual(names[host], expected)
+            XCTAssertEqual(HistoryMachineNames(names).name(host, transport: .wsl), expected)
+        }
+        XCTAssertEqual(HistoryMachineNames(["old": alias]).name("old", transport: .wsl), "WSL")
+        let ssh = RemoteActivityTarget(id: "ssh:one", name: "host.example.com", alias: "192.0.2.1", home: "")
+        let ticket = try await factory.connect(ssh, id: UUID()).ticket()
+        let names = await recorder.remoteDisplayNames()
+        XCTAssertEqual(names[ticket.host], "SSH")
+        XCTAssertEqual(HistoryMachineNames(["ssh": "Ubuntu-22.04"]).name("ssh", transport: .ssh), "SSH")
     }
 
     func testRemoteReconnectClearAndResetRevokeQueuedCallbacks() async throws {

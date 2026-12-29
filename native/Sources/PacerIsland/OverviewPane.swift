@@ -77,7 +77,8 @@ struct OverviewScreen: View {
                     OverviewTodayCard(usage: state.day.today?.usage, quotas: state.day.today?.quota ?? [:]) { open(.stats) }
                 }
             }
-            running(listing, TaskColumn.running(width))
+            let quota = TaskColumn.quota(for: Set(listing.cards.map(\.task.provider) + listing.endings.map(\.provider)))
+            running(listing, TaskColumn.running(width, quota: quota))
             if !model.enabledProviders.isEmpty {
                 MainSection(title: SettingsPane.quota.title, open: { open(.quota) }) {
                     OverviewQuotaCard(model: model) { provider in
@@ -86,10 +87,11 @@ struct OverviewScreen: View {
                 }
             }
             if !listing.endings.isEmpty {
+                let columns = TaskColumn.endings(width, quota: quota)
                 MainSection(title: L10n.text("overview.ended"), open: state.connected ? { open(.tasks) } : nil, help: L10n.text("overview.all_tasks")) {
-                    TaskColumnNames(columns: TaskColumn.endings(width))
+                    TaskColumnNames(columns: columns)
                 } content: {
-                    OverviewEndingsCard(items: listing.endings, columns: TaskColumn.endings(width), now: model.now,
+                    OverviewEndingsCard(items: listing.endings, columns: columns, now: model.now,
                                         openTask: { openTask(HistoryTaskLink($0)) }, chat: chat)
                 }
             }

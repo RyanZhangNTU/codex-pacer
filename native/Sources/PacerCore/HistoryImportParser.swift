@@ -48,6 +48,9 @@ struct HistoryImportCursor: Codable {
     var workBuddy: WorkBuddyHistory?
     /// The turn waits for the user, so nothing is missing from a long silence.
     var waiting: Bool?
+    /// Keyed question or approval to its enclosing DeepSeek program, if any.
+    var questions: [String: String]?
+    var programs: [String: Int]?
     var official = true
     var harnessHeader = false
     var failed = false
@@ -135,7 +138,6 @@ final class HistoryImportParser {
             begin(id, at: row.started ?? row.at, continuation: row.continuation)
             if case .state(.running) = row.fact, state.ended { state.ended = false }
             let began: Int? = switch row.fact {
-            case _ where state.waiting == true: state.last
             case .tool(let tool): tool.start
             case .request(let request): request.start
             default: nil
@@ -195,6 +197,7 @@ final class HistoryImportParser {
         finishResponse()
         close()
         state.boundary = nil; state.codexWindow = nil; state.prompt = nil; state.handback = nil
+        state.waiting = nil; state.questions = nil; state.programs = nil
         state.partial = false; state.continuation = continuation ? true : nil
         state.segment = id; state.start = at; state.last = nil; state.ended = false; state.failed = false
         evidence(at)
@@ -218,6 +221,27 @@ final class HistoryImportParser {
         begin(prompt.id, at: prompt.at, continuation: prompt.wakes)
         state.boundary = boundary
     }
+    private func question(_ item: String, opening: Bool, at: Int, program: String = "") {
+        guard state.segment != nil, !state.ended else { return }
+        let id = key.digest("import-item", session, item)
+        if opening {
+            guard state.questions?[id] == nil, (state.questions?.count ?? 0) < 256 else { return }
+            if state.questions == nil {
+                state.questions = [:]
+                emit(.state(.waitingForUser), at: at)
+                state.waiting = true
+            }
+            state.questions?[id] = program
+        } else if state.questions?[id] == program {
+            state.questions?[id] = nil
+            resumeIfAnswered(at)
+        }
+    }
+    private func resumeIfAnswered(_ at: Int) {
+        guard state.questions?.isEmpty == true else { return }
+        state.questions = nil; state.waiting = nil
+        emit(.state(.running), at: at)
+    }
     private func stopEvidence(_ last: Int) {
         guard !accounting else { return }
         change(last) { segment in
@@ -230,13 +254,13 @@ final class HistoryImportParser {
         state.closing = nil
         let first = first(id), last = state.last.flatMap { $0 >= first ? $0 : nil }
         if let last {
-            if (toolStart ?? at) - last > 600_000 {
+            if state.waiting != true, (toolStart ?? at) - last > 600_000 {
                 stopEvidence(last)
                 emit(.state(.running), at: max(last, toolStart ?? at))
             }
         } else if at >= first, followed.map({ at < $0.bind || (state.start ?? 0) >= $0.bind }) ?? true {
             // What runs on after the readers are back is theirs to say.
-            emit(.state(.running), at: at)
+            emit(.state(state.waiting == true ? .waitingForUser : .running), at: at)
         }
         state.last = at
         if !accounting { change(at) { $0.last = max(at, $0.last) } }
@@ -280,7 +304,7 @@ final class HistoryImportParser {
         // Claude can still be thinking about its first words.
         if let prompt = state.prompt, prompt.sent, until - prompt.at <= 600_000 { answer(nil) }
         if let at = state.closing, followed.map({ at < $0.bind }) ?? true { close() }
-        guard !state.ended, let id = state.segment, let last = state.last, last >= first(id), until - last > 600_000,
+        guard !state.ended, state.waiting != true, let id = state.segment, let last = state.last, last >= first(id), until - last > 600_000,
               followed?.again.contains(id) != true else { return }
         stopEvidence(last)
     }
@@ -346,10 +370,14 @@ final class HistoryImportParser {
                 evidence(at)
                 if kind == "toolEnd" {
                     emit(.tool(.init(id: id, end: at)), at: at)
+                    if state.waiting == true { question(id, opening: false, at: at) }
                     if id == state.handback, row["failed"] as? Bool != true { state.closing = at; close() }
                 } else {
                     let mode: HistoryToolMode = row["isBackground"] as? Bool == true ? .background : .foreground
                     emit(.tool(.init(id: id, name: row["historyTool"] as? String, start: at, mode: mode)), at: at)
+                    if let attention = row["attention"] as? String, PendingAttentionRequest.Kind(rawValue: attention) != nil {
+                        question(id, opening: true, at: at)
+                    }
                     if row["handback"] as? Bool == true { state.handback = id }
                 }
             case "compactBoundary":
@@ -477,6 +505,14 @@ final class HistoryImportParser {
         if outer == "event_msg" || outer == "response_item" || outer == "compacted" || outer == "token_usage_record" {
             evidence(at, toolStart: toolStart)
         }
+        if outer == "response_item", let call = CodexProgressEvidence.identifier(payload["call_id"]) {
+            if kind == "function_call" || kind == "custom_tool_call", let name = payload["name"] as? String,
+               name == "request_user_input" || name.hasSuffix(".request_user_input") {
+                question(call, opening: true, at: at)
+            } else if state.waiting == true, kind == "function_call_output" || kind == "custom_tool_call_output" {
+                question(call, opening: false, at: at)
+            }
+        }
         // A quota-only token_count may follow the exact usage record without
         // repeating its counters. Close only the pending response from this
         // input, paired as the accounting cursor pairs them.
@@ -530,7 +566,7 @@ final class HistoryImportParser {
         case .header(let header):
             state.harnessHeader = header.session == file.thread
             state.parent = header.parent.map { key.session(.deepseek, home: file.home, thread: $0) }
-            if let path = header.project { state.project = HistoryMetadata.project(URL(fileURLWithPath: path).lastPathComponent) }
+            if let path = header.project { state.project = HistoryMetadata.project(URL(fileURLWithPath: path, isDirectory: true).lastPathComponent) }
         case .model(let model, _, _, let provider):
             state.model = HistoryMetadata.identifier(model)
             if let provider { state.official = DeepSeekPricing.isOfficial(provider: provider) }
@@ -554,6 +590,22 @@ final class HistoryImportParser {
                 state.deepSearches?.start(key.digest("import-item", session, call), queries: queries)
             }
             emit(.tool(.init(id: call, name: record.toolName, start: at, mode: .foreground)), at: at)
+            if kind == .question { question(call, opening: true, at: at) }
+            if kind == .program, (state.programs?.count ?? 0) < 128 {
+                if state.programs == nil { state.programs = [:] }
+                state.programs?[key.digest("import-item", session, call)] = record.seq ?? -1
+            }
+        case .nestedQuestion(let root, let call, let opening):
+            let id = key.digest("import-item", session, root)
+            guard let start = state.programs?[id], let seq = record.seq, seq > start else { return }
+            evidence(at)
+            question(call, opening: opening, at: at, program: id)
+        case .approvalAsked(let id, _):
+            evidence(at)
+            question("approval-" + id, opening: true, at: at)
+        case .approvalDecided(let id):
+            evidence(at)
+            question("approval-" + id, opening: false, at: at)
         case .serverSearch:
             state.deepSearches?.serverRequest()
         case .toolResult(let call, let isError):
@@ -563,6 +615,14 @@ final class HistoryImportParser {
                 tool.costNanoCNY = Int((cost.cny * 1e9).rounded())
             }
             emit(.tool(tool), at: at)
+            if state.waiting == true { question(call, opening: false, at: at) }
+            if state.programs != nil {
+                let id = key.digest("import-item", session, call)
+                if state.programs?.removeValue(forKey: id) != nil {
+                    state.questions = state.questions?.filter { $0.value != id }
+                    resumeIfAnswered(at)
+                }
+            }
         case .stepStart: evidence(at)
         case .turnEnd(let turn, let outcome) where turn == state.deepTurn:
             state.deepSearches = nil

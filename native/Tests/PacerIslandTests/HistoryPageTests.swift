@@ -184,16 +184,18 @@ private struct HistoryExample: Sendable {
                 }
             }
             return live
-        }, retention: { $0 ?? .year }, clear: {}, tasks: { query, offset in
+        }, retention: { .init(retention: $0 ?? .year) }, clear: {}, tasks: { query, offset in
             // Day rows as the recorder's rollups list them.
             let interval = query.range.interval(now: now, retention: .year, calendar: .current)
-            var rows: [HistoryTaskRow] = [], start = Calendar.current.startOfDay(for: interval.start)
+            var rollups: [HistoryDayRollup] = [], start = Calendar.current.startOfDay(for: interval.start)
             while !empty, start < interval.end {
-                let data = try HistoryAnalytics(days: [day], query: .init(.day, anchor: start), now: now, pricing: .bundled())
-                rows += data.taskRows()
+                var daily = HistoryQuery(.day, anchor: start)
+                daily.clip = interval.start.historyMS..<interval.end.historyMS
+                let data = try HistoryAnalytics(days: [day], query: daily, now: now, pricing: .bundled())
+                rollups.append(data.rollup())
                 start = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? interval.end
             }
-            return HistoryTaskIndex(rows: rows, query: query, interval: interval, now: now, offset: offset, calendar: .current)
+            return HistoryTaskIndex(rollups: rollups, query: query, interval: interval, now: now, offset: offset, calendar: .current)
         }, export: { _,_ in Data() })
         let clock = now
         actions.now = { clock }
@@ -393,7 +395,7 @@ final class HistoryPageTests: XCTestCase {
         let recorder = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { start })
         model.historyRecorder = recorder
         let source = recorder.bind(.codex, home: root)
-        let state = HistoryPageState()
+        var state = HistoryPageState()
         let size = CGSize(width: 759, height: 660)
         func pane(active: Bool, visible: Bool = true) -> some View {
             VStack {
@@ -425,14 +427,19 @@ final class HistoryPageTests: XCTestCase {
         let refreshed = try await loaded()
         XCTAssertEqual(refreshed.usage?.tasks, 1)
 
+        state.update { $0.metric = .tokens; $0.grouping = .model; $0.axis = .hour }
         host.rootView = pane(active: true, visible: false)
         host.layoutSubtreeIfNeeded()
         await Task.yield()
         XCTAssertNil(state.page)
         try await recorder.clear()
+        state = HistoryPageState()
         host.rootView = pane(active: true)
         let reopened = try await loaded()
         XCTAssertNil(reopened.usage)
+        XCTAssertEqual(state.query.metric, .tokens)
+        XCTAssertEqual(state.query.grouping, .model)
+        XCTAssertEqual(state.query.axis, .hour)
     }
 
     func testActivatingTheWindowKeepsTheTaskListPage() async throws {
@@ -631,6 +638,56 @@ final class HistoryPageTests: XCTestCase {
         XCTAssertTrue(elements(host).contains { $0.accessibilityLabel?() == week.accessibilityLabel })
     }
 
+    func testStatsDisplayChoicesSurvivePendingReadsAndReopening() async throws {
+        actor Reads {
+            var count = 0
+            func record() { count += 1 }
+        }
+        let reads = Reads(), sample = HistoryExample(), state = HistoryPageState()
+        var actions = sample.actions()
+        let load = actions.load
+        actions.load = { route in
+            await reads.record()
+            return try await load(route)
+        }
+        func check(_ expected: Int, line: UInt = #line) async {
+            await state.work?.value
+            let count = await reads.count
+            XCTAssertEqual(count, expected, line: line)
+            XCTAssertNotNil(state.page?.overview, line: line)
+        }
+        state.connect(actions, hidden: false)
+        defer { state.leave() }
+        await check(1)
+        state.update { $0.metric = .tokens }
+        await check(1)
+        state.update { $0.grouping = .model }
+        await check(1)
+        state.update { $0.axis = .hour }
+        await check(1)
+        state.update { $0.period = .month }
+        let pending = state.work
+        state.update { $0.metric = .value }
+        XCTAssertFalse(try XCTUnwrap(pending).isCancelled)
+        await check(2)
+        state.update { $0.provider = .claude }
+        await check(3)
+        state.update { $0.project = "landing-page" }
+        await check(4)
+        state.update { $0.host = "machine" }
+        await check(5)
+        state.jump(try XCTUnwrap(state.page?.overview?.back))
+        await check(6)
+        state.refresh()
+        await check(7)
+        state.leave()
+        state.connect(actions, hidden: false)
+        await check(8)
+        XCTAssertEqual(state.query.metric, .value)
+        XCTAssertEqual(state.query.grouping, .model)
+        XCTAssertEqual(state.query.axis, .hour)
+    }
+
     func testNavigationLookupLifetimeAndPrivacy() async throws {
         let sample = HistoryExample(), stats = HistoryPageState()
         stats.connect(sample.actions(), hidden: false)
@@ -735,7 +792,7 @@ final class HistoryPageTests: XCTestCase {
         let changed = expectation(description: "retention")
         actions.retention = { value in
             if value == .quarter { changed.fulfill() }
-            return .quarter
+            return .init(retention: .quarter)
         }
         actions.clear = { cleared.fulfill() }
         actions.export = { q, interval in
@@ -826,6 +883,27 @@ extension HistoryPageTests {
         XCTAssertTrue(empty.rows.isEmpty)
     }
 
+    func testRecordingCardShowsOnlyTheHighestPriorityIssueAndClearsOnRefresh() async {
+        let general = HistoryPageState(pane: .general)
+        defer { general.leave() }
+        var actions = HistoryExample().actions()
+        let messages = ["unsaved", "newer", "damaged"].map { historyLabel($0) }
+        let host = NSHostingView(rootView: HistoryScreen(state: general).records.frame(width: 695, height: 320)
+            .environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host
+        defer { window.close() }
+        for (status, issue) in [(HistoryStatus(damaged: 1, newer: true, unsaved: true), "unsaved"),
+                                (.init(damaged: 1, newer: true), "newer"), (.init(damaged: 1), "damaged"), (.init(), nil)] {
+            actions.retention = { _ in status }
+            general.connect(actions, hidden: false)
+            await general.work?.value
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(labels(host).filter(messages.contains), issue.map { [historyLabel($0)] } ?? [])
+        }
+    }
+
     func testHistoryImportRowStates() throws {
         XCTAssertNil(HistoryImportRow(.init()))
         var estimate = HistoryImportEstimate()
@@ -849,6 +927,10 @@ extension HistoryPageTests {
         var result = HistoryImportResult()
         result.first = 1800000000000; result.last = 1800100000000
         result.skippedFiles = ["unreadable": 3]
+        estimate.interrupted = result
+        let interrupted = try XCTUnwrap(HistoryImportRow(estimate))
+        XCTAssertEqual(interrupted.action, "importResume")
+        XCTAssertTrue(interrupted.detail.hasSuffix(historyLabel("importMiss", "3")))
         let done = HistoryImportRow.done(result)
         XCTAssertNil(done.action); XCTAssertNil(done.fraction)
         XCTAssertTrue(done.detail.contains("3"))
@@ -1423,6 +1505,7 @@ extension HistoryPageTests {
             state.openTask(row)
             await state.work?.value
             let page = try XCTUnwrap(state.page?.task)
+            XCTAssertEqual(state.page?.daySnapshot?.work.map(\.root), [row.id])
             XCTAssertEqual(page.requests.count, 1)
             XCTAssertEqual(page.tools.first?.name, "Read")
             if row.host != nil {

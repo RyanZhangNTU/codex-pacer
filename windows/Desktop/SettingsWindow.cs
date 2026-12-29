@@ -156,7 +156,7 @@ internal sealed partial class SettingsWindow : Window
         Activated += async (_, _) =>
         {
             RefreshSystemState();
-            if (historyActivated && CurrentHistoryPage is { Reading: false } current) current.Refresh();
+            if (historyActivated && HistoryPresent && CurrentHistoryPage is { Reading: false } current) current.Refresh();
             historyActivated = true;
             await RefreshHarnessProgressConnectionAsync();
             if (notifications != null) await notifications.RefreshAsync();
@@ -171,7 +171,11 @@ internal sealed partial class SettingsWindow : Window
         appearance.Changed += OnAppearanceChanged;
         session.Changed += OnPreferencesChanged;
         if (notifications != null) notifications.Changed += OnNotificationsChanged;
-        if (surfaceWindow != null) surfaceWindow.SurfaceChanged += RefreshSurfaceStatus;
+        if (surfaceWindow != null)
+        {
+            surfaceWindow.SurfaceChanged += RefreshSurfaceStatus;
+            surfaceWindow.Presence.Changed += HistoryVisibilityChanged;
+        }
         if (updater != null) updater.Changed += OnUpdateStatus;
         appearanceDisplays.Changed += OnAppearanceDisplaysChanged;
         if (engine != null) { engine.Snapshot += OnProviderSnapshot; engine.Status += OnProviderStatus; }
@@ -182,7 +186,11 @@ internal sealed partial class SettingsWindow : Window
             sourceClosed = true; LeaveHistory(); inlineDownload?.Cancel(); IsEnabled = false; sourceInspectionRevision++; ClearProviderHome(); ClearCollapseExpand();
             appearance.Changed -= OnAppearanceChanged; semanticPaint.Dispose(); if (ownsAppearance) appearance.Dispose(); session.Changed -= OnPreferencesChanged;
             if (notifications != null) notifications.Changed -= OnNotificationsChanged;
-            if (surfaceWindow != null) surfaceWindow.SurfaceChanged -= RefreshSurfaceStatus;
+            if (surfaceWindow != null)
+            {
+                surfaceWindow.SurfaceChanged -= RefreshSurfaceStatus;
+                surfaceWindow.Presence.Changed -= HistoryVisibilityChanged;
+            }
             if (updater != null) updater.Changed -= OnUpdateStatus;
             appearanceDisplays.Changed -= OnAppearanceDisplaysChanged;
             if (ownsAppearanceDisplays) appearanceDisplays.Dispose();

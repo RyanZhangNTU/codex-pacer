@@ -65,6 +65,7 @@ internal static class HistoryTaskDetailChecks
         {
             var data = new HistorySamples(language);
             await Details(data);
+            await OvernightWindow(data);
             await DollarCost(data);
             await Privacy(data);
             await Live(data);
@@ -73,6 +74,30 @@ internal static class HistoryTaskDetailChecks
         await Paging();
         await Expanded();
         await DelayedText();
+    }
+
+    private static async Task OvernightWindow(HistorySamples data)
+    {
+        var page = data.Finished.Page!;
+        long start = data.Format.Midnight(data.Now) - 3_600_000, end = page.Task.Last;
+        var task = page.Task with { Day = data.Format.Midnight(start), Start = start };
+        var sample = data.Finished with { Page = page with { Task = task } };
+        var host = new TaskHistoryFixture(data, new((method, body, _) =>
+        {
+            if (method != "historyTask") return Result(method == "historyTaskText" ? Text(data) : new HistoryEmpty());
+            var span = body.GetProperty("range");
+            Check(span.GetProperty("start").GetInt64() == start && span.GetProperty("end").GetInt64() == end,
+                "task detail keeps the quota window");
+            return Result(sample);
+        }));
+        var detail = new HistoryTaskDetail(host, LinkFor(sample), new(HistoryTaskRange.Span(start, end), "duration"));
+        var view = host.Mount(detail);
+        await detail.Work;
+        Layout(view);
+        var subtitle = Find<TextBlock>(view, "task.subtitle").Text;
+        Check(subtitle.Contains(data.Format.Day(start) + " " + data.Format.Time(start)) &&
+            subtitle.Contains(data.Format.Day(end) + " " + data.Format.Time(end)), "an overnight task shows both dates");
+        detail.Leave();
     }
 
     private static async Task Details(HistorySamples data)

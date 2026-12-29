@@ -130,10 +130,11 @@ internal static class HistoryStatsChecks
             Check(host.Find<HistoryColumns>(Id + "days") == tasks && host.Find<ComboBox>(Id + "grouping") == menu, "refresh keeps controls");
             host.Click(Id + "provider.claude");
             host.Find<ComboBox>(Id + "project").SelectedIndex = 2;
+            Check(requests.Count == 4, "activation, service and project each read again");
             host.Click(Id + "metric.tokens");
             Check(menu.Items.Count == 6, "all token groupings");
             menu.SelectedIndex = 2;
-            Check(requests[^1].GetProperty("grouping").GetString() == "model", "model grouping");
+            Check(menu.SelectedIndex == 2 && requests.Count == 4, "metric and model grouping use the current week");
             var bar = host.Find<HistoryColumns>(Id + "days");
             bar.HandleKey(Key.End);
             bar.HandleKey(Key.Space);
@@ -145,6 +146,7 @@ internal static class HistoryStatsChecks
             host.Click(Id + "project.0");
             Check(host.Selection is { Project: "sample-app", Host: null, Provider: "claude" }, "local project replaces remote host");
             host.Find<RadioButton>(Id + "axis.hour").IsChecked = true;
+            Check(requests.Count == 4, "hour view uses the current week");
             var heat = host.Find<HistoryHeatMap>(Id + "hours.all");
             Check(host.Says(f.Labels.Text("busiestHour")), "busiest hour at rest");
             host.Selection = null;
@@ -163,6 +165,9 @@ internal static class HistoryStatsChecks
             range.SetFocus(3);
             Check(host.Says(f.Labels.Text("noSpeed")), "bands keep gaps");
             host.Click(Id + "provider.codex");
+            Check(requests.Count == 5 && requests[^1].GetProperty("grouping").GetString() == "model" &&
+                requests[^1].GetProperty("metric").GetString() == "tokens" && requests[^1].GetProperty("axis").GetString() == "hour",
+                "the next read keeps the metric, model grouping and hour view");
             Check(!requests[^1].TryGetProperty("host", out _) && !requests[^1].TryGetProperty("project", out _), "service clears project");
             host.Find<RadioButton>(Id + "axis.date").IsChecked = true;
             host.Find<RadioButton>(Id + "period.year").IsChecked = true;
@@ -285,6 +290,7 @@ internal static class HistoryStatsChecks
         var quotas = reply.Overview.Quota;
         host.Client = Reply(reply with { Overview = reply.Overview with { Quota = [quotas[0], quotas[1] with { Total = .3 }, .. quotas[2..]] } });
         host.Find<RadioButton>(Id + "axis.date").IsChecked = true;
+        page.Refresh();
         await page.Work;
         host.Layout();
         Check(Amounts(13).SequenceEqual(["62%", "<1%", "29%"]) && AutomationProperties.GetName(tile).Contains(" <1%"),
@@ -296,6 +302,20 @@ internal static class HistoryStatsChecks
         host.Layout();
         Check(Amounts(16).SequenceEqual(["12.3%", "28.5%"]) && host.Says(third + " · " + other) &&
             host.Says(gemini), "one service shows both quotas and unpaired legends keep the name");
+        var mixed = own[0] with { Total = 10, Local = 5, Undivided = 3,
+            Values = [7, 3, null, null, null, null, null], Locals = [4, 1, null, null, null, null, null],
+            UndividedValues = [3, null, null, null, null, null, null] };
+        host.Client = Reply(reply with { Overview = reply.Overview with { Quota = [mixed] } });
+        page.Refresh();
+        await page.Work;
+        chart = host.Find<HistoryColumns>(Id + "days");
+        chart.SetFocus(0);
+        Check(chart.AccessibleValue.Contains(gemini + " · " + f.Labels.Text("local") + " 4%") &&
+            chart.AccessibleValue.Contains(gemini + " 3%") && !chart.AccessibleValue.Contains(other) && host.Says(gemini),
+            "a rise without a split uses only the meter name");
+        chart.SetFocus(1);
+        Check(chart.AccessibleValue.Contains(gemini + " · " + other + " 2%") &&
+            !chart.AccessibleValue.Contains(gemini + " 0%"), "only known shares count as other devices");
         host.Client = Reply(reply with { Overview = reply.Overview with { Quota = [own[0] with { Previous = null }] } });
         page.Refresh();
         await page.Work;
@@ -486,8 +506,17 @@ internal static class HistoryStatsChecks
         var slow = page.Work;
         host.Find<RadioButton>(Id + "period.year").IsChecked = true;
         Check(pending[3].Token.IsCancellationRequested, "superseded read cancelled");
+        host.Click(Id + "metric.tokens");
+        host.Find<ComboBox>(Id + "grouping").SelectedIndex = 2;
+        host.Find<RadioButton>(Id + "axis.hour").IsChecked = true;
+        Check(pending.Count == 5 && !pending[4].Token.IsCancellationRequested, "display choices keep the pending year read");
         pending[4].Reply.SetResult(sample.Year);
         await page.Work;
+        Check(host.Find<HistoryHeatMap>(Id + "hours.all").Visibility == Visibility.Visible && host.Find<ComboBox>(Id + "grouping").Visibility == Visibility.Collapsed,
+            "the reply keeps the hour view");
+        host.Find<RadioButton>(Id + "axis.date").IsChecked = true;
+        var grouping = host.Find<ComboBox>(Id + "grouping");
+        Check(grouping.Items.Count == 6 && grouping.SelectedIndex == 2 && pending.Count == 5, "the reply keeps tokens by model");
         pending[3].Reply.SetResult(sample.Month);
         await slow;
         Check(host.Find<TextBlock>(Id + "subtitle").Text == sample.Year.Overview.Title, "late month cannot replace year");
@@ -499,7 +528,17 @@ internal static class HistoryStatsChecks
         pending[6].Reply.SetResult(sample.Week);
         await page.Work;
         Check(host.Find<FrameworkElement>(Id + "usage").Visibility == Visibility.Visible, "reload after a write");
+        host.Find<RadioButton>(Id + "axis.hour").IsChecked = true;
         page.Leave();
+        var reopened = new HistoryStatsPage(new HistoryPageSampleHost(sample) { Client = host.Client });
+        reopened.Open();
+        var request = pending[7].Request;
+        Check(request.GetProperty("metric").GetString() == "tokens" && request.GetProperty("grouping").GetString() == "model" &&
+            request.GetProperty("axis").GetString() == "hour" && request.GetProperty("period").GetString() == "week" &&
+            !request.TryGetProperty("anchor", out _), "reopening remembers only the display choices");
+        pending[7].Reply.SetResult(sample.Week);
+        await reopened.Work;
+        reopened.Leave();
     }
 
     private static HistoryClient Reply(HistoryStatsReply response) => new((method, _, _) =>
