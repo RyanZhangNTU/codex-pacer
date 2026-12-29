@@ -371,6 +371,7 @@
 "settings.liquid_glass" = "深色液态玻璃";
 "settings.liquid_glass_light" = "浅色液态玻璃";
 "settings.main_display" = "主显示器";
+"settings.follow_pointer" = "跟随鼠标";
 "settings.monitor_ssh" = "监测 SSH 主机上的任务";
 "settings.monitor_remote_control" = "统计 Codex Remote Control 任务";
 "settings.remote_control_help" = "通过已连接的 Codex 桌面端获取数据。请保持 Codex 开启并连接远程主机。";

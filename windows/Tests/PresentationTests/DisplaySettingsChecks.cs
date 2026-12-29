@@ -29,7 +29,9 @@ internal static class DisplaySettingsChecks
         {
             window.Show(); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             var picker = Find<ComboBox>(window, "settings.position.display"); var fullscreen = Find<CheckBox>(window, "settings.position.fullscreen");
-            Check(picker.IsEnabled && fullscreen.IsEnabled && picker.Items.Count == 3, "One Main Display choice, both monitors and fullscreen are accessible choices");
+            Check(picker.IsEnabled && fullscreen.IsEnabled && picker.Items.Count == 4, "Main Display, Follow Pointer, both monitors and fullscreen are accessible choices");
+            Check(AutomationProperties.GetName((ComboBoxItem)picker.Items[1]) == ui.Text("settings.follow_pointer"),
+                "Follow Pointer appears immediately after Main Display in both languages");
             Check(picker.Items.Cast<ComboBoxItem>().Count(item => AutomationProperties.GetName(item) == ui.Text("settings.main_display")) == 1,
                 "The localized Main Display choice appears exactly once");
             Check(AutomationProperties.GetName(picker) == ui.Text("settings.display_picker") && AutomationProperties.GetName(fullscreen) == ui.Text("settings.fullscreen"),
@@ -48,7 +50,10 @@ internal static class DisplaySettingsChecks
             await SetMemory(true);
             Check(current.IsVisible && current.Text == ui.Text("appearance.position_display").Replace("%@", main.Name),
                 "The card names the primary display while per-display memory is on");
-            picker.SelectedIndex = 2;
+            picker.SelectedIndex = 1;
+            await Until(() => session.Current.DisplaySelection == "followPointer" && picker.IsEnabled);
+            Check(session.Current.DisplayID == "" && picker.SelectedIndex == 1, "Following leaves the fixed monitor unset");
+            picker.SelectedIndex = 3;
             await Until(() => session.Current.DisplayID == left.DevicePath && picker.IsEnabled);
             Check(session.Current.DisplaySelection == "specified" && session.Current.DisplayX == -1920 && session.Current.DisplayName == left.Name, "Selection stores stable identity and fallback position");
             Check(current.Text == ui.Text("appearance.position_display").Replace("%@", left.Name), "The card follows the selected display");
@@ -57,7 +62,7 @@ internal static class DisplaySettingsChecks
             ((IToggleProvider)new CheckBoxAutomationPeer(fullscreen).GetPattern(PatternInterface.Toggle)).Toggle();
             await Until(() => session.Current.ShowInFullscreen && fullscreen.IsEnabled);
             reject = true; picker.SelectedIndex = 0;
-            await Until(() => !reject && picker.IsEnabled && picker.SelectedIndex == 2);
+            await Until(() => !reject && picker.IsEnabled && picker.SelectedIndex == 3);
             Check(session.Current.DisplayID == left.DevicePath && fullscreen.IsChecked == true, "Failed saves restore the acknowledged display and leave fullscreen unchanged");
             string before = JsonSerializer.Serialize(session.Current);
             topology.Set(main); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
@@ -65,8 +70,13 @@ internal static class DisplaySettingsChecks
             Check(JsonSerializer.Serialize(session.Current) == before && picker.SelectedItem is ComboBoxItem { IsEnabled: false }, "Disconnect retains the selection and shows a disabled saved item");
             Check(Find<TextBlock>(window, "settings.position.display.status").Text == ui.Text("windows.appearance.display_fallback"), "The fallback explanation is localized");
             topology.Set(main, left with { DeviceName = "DISPLAY8" }); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
-            Check(picker.SelectedItem is ComboBoxItem { IsEnabled: true } && picker.SelectedIndex == 2
+            Check(picker.SelectedItem is ComboBoxItem { IsEnabled: true } && picker.SelectedIndex == 3
                 && Find<TextBlock>(window, "settings.position.display.status").Visibility == Visibility.Collapsed, "Reconnect restores the saved choice without writing preferences");
+            picker.SelectedIndex = 1; await Until(() => session.Current.DisplaySelection == "followPointer" && picker.IsEnabled);
+            topology.Set(main); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(picker.SelectedIndex == 1 && session.Current.DisplayID == "" && session.Current.DisplayName == "" && !current.IsVisible,
+                "A single display retains Follow Pointer and clears the previous fixed choice");
+            topology.Set(main, left);
             picker.SelectedIndex = 0; await Until(() => session.Current.DisplaySelection == "primary" && picker.IsEnabled);
             Check(configurations == 0, "Selection, fullscreen, disconnect and reconnect never reconfigure collectors");
             window.AllowClose = true; window.Close();
@@ -82,7 +92,7 @@ internal static class DisplaySettingsChecks
                     Check(reopenedPicker.SelectedIndex == 0 && Find<CheckBox>(reopened, "settings.position.fullscreen").IsChecked == true,
                         "Reopening restores both independent choices");
                     topology.Set(main, left); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
-                    Check(reopenedPicker.Items.Count == 3 && reopenedPicker.SelectedIndex == 0 && saves == savedBeforeOpen
+                    Check(reopenedPicker.Items.Count == 4 && reopenedPicker.SelectedIndex == 0 && saves == savedBeforeOpen
                         && JsonSerializer.Serialize(session.Current) == storedBeforeOpen && configurations == 0,
                         "Opening and refreshing topology preserve either stored alias without saving or configuring collectors");
                 }

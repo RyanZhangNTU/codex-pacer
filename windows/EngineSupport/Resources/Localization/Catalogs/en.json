@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "ab35629da02144518c98e134682b158df0f7aa24dd9b622c58d6d72edc608aee",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "5d733866bc3dab7cf0fb8cb3e3289d950bcc2da700db3d06dc74a470d0264360",
     "windows/EngineSupport/Resources/Localization/en.json": "93ed15a018cac9e282b596f8f3bddd2bc6eaeaff9e3eb3bacf168d76e9b39ac9"
   },
   "strings": {
@@ -1889,6 +1889,7 @@
     "settings.durable_help": "Shows Dot tasks assigned to this computer, even when their chats are closed. Pacer checks them through the Codex desktop app, which uses more power.",
     "settings.fifteen_minutes": "15 minutes",
     "settings.five_minutes": "5 minutes",
+    "settings.follow_pointer": "Follow Pointer",
     "settings.four_hours": "4 hours",
     "settings.fullscreen": "Show in Full Screen",
     "settings.glass_requirement": "Liquid Glass requires macOS 26 or later",

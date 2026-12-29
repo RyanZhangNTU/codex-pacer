@@ -361,12 +361,19 @@ public partial class IslandWindow : Window
     {
         bool screenChanged = compactPreferences.DisplaySelection != preferences.DisplaySelection || compactPreferences.DisplayID != preferences.DisplayID
             || compactPreferences.DisplayName != preferences.DisplayName || compactPreferences.DisplayX != preferences.DisplayX || compactPreferences.DisplayY != preferences.DisplayY;
+        // A previous display's save can finish after the pointer has moved again.
+        bool arrival = FollowsPointer && !screenChanged && preferences.IslandPositionPerDisplay
+            && preferences.IslandDisplayPlaces != compactPreferences.IslandDisplayPlaces;
+        if (arrival && placeDisplay is { } shown && IslandScreenMemory.Load(preferences.IslandDisplayPlaces).TryGetValue(shown.Key, out var saved))
+            preferences = IslandScreenMemory.Apply(preferences, saved.Place);
         bool placementChanged = compactPreferences.IslandPlacement != preferences.IslandPlacement ||
             compactPreferences.Position != preferences.Position || compactPreferences.DisplayMode != preferences.DisplayMode;
         if (screenChanged || placementChanged) { CancelMove(); ClearAlertHoverArea(); }
         bool memoryTurnedOn = preferences.IslandPositionPerDisplay && !compactPreferences.IslandPositionPerDisplay;
         bool expandModeChanged = compactPreferences.IslandExpandMode != preferences.IslandExpandMode;
         bool taskbarChanged = InTaskbarMode != preferences.TaskbarMode;
+        bool hadAlert = ShowingAlert;
+        if (screenChanged && preferences.DisplaySelection == "followPointer") pointerDisplay = SelectedDisplay.Display;
         if (preferences.HideProjects && !compactPreferences.HideProjects)
         {
             DismissAlert(layoutNow: false);
@@ -377,10 +384,12 @@ public partial class IslandWindow : Window
         taskbarPreparedSize = null;
         if (taskbarChanged) SwitchTaskbarMode();
         if (!preferences.IslandAlertPopups) DismissAlert(layoutNow: false);
+        if (FollowsPointer && (screenChanged || taskbarChanged || hadAlert && !ShowingAlert))
+            screenChanged |= SelectPointerDisplay();
         if (expandModeChanged || placementChanged || screenChanged) CancelHiddenHover();
         UpdateCollapsedVisibility();
         if (expandModeChanged) { foregroundBeforeBarClick = null; UpdateMainAction(); }
-        if (!InTaskbarMode) RememberDisplayPlace(preferences, leavingTaskbar: taskbarChanged);
+        if (!InTaskbarMode && !arrival) RememberDisplayPlace(preferences, leavingTaskbar: taskbarChanged);
         // Light Liquid Glass turns the whole island light before its surface changes.
         bool toneChanged = PacerPalette.ApplyTone(preferences.IslandAppearance == "liquidGlassLight");
         PreferSurface(preferences.IslandAppearance);
@@ -404,7 +413,7 @@ public partial class IslandWindow : Window
         if (!MoreButton.ContextMenu.IsOpen) BuildMoreMenu();
         // Turning the memory on records the current display's place.
         if (!taskbarChanged && (screenChanged || memoryTurnedOn) && PresentationSource.FromVisual(this) != null && screenGeometry == null) QueueDisplayRefresh(force: true);
-        else Relayout(snap: placementChanged || taskbarChanged);
+        else Relayout(snap: placementChanged || taskbarChanged || screenChanged);
         if (taskbarChanged && !InTaskbarMode) QueueDisplayRefresh(force: true);
         ApplyFullscreenVisibility(); occlusion?.Request();
     }
@@ -610,6 +619,7 @@ public partial class IslandWindow : Window
             value ? ExpandCollapseState.Collapsed : ExpandCollapseState.Expanded,
             value ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed);
         Relayout(snap); _ = Send("setExpanded", new { expanded = value });
+        if (!value) FollowPointer();
     }
     private (MotionBounds Screen, MotionBounds Work) LayoutBounds(TaskbarAnchor? taskbarAnchor = null)
     {
@@ -664,6 +674,7 @@ public partial class IslandWindow : Window
             panelAnchor = anchor;
         }
         var bounds = LayoutBounds(panelAnchor);
+        if (FollowsPointer && currentDisplay is { } previous && previous.Screen != bounds.Screen) snap = true;
         if (alertHoverBounds != null && bounds.Work != alertWorkArea) ClearAlertHoverArea();
         // Never reuse a constrained lane's measured size as its natural width.
         var size = compactSize ?? (InTaskbarMode ? (Header: 0.0, Strip: 0.0) : MeasureCompactBar());

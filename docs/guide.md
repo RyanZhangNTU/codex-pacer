@@ -62,6 +62,8 @@ Use the **+** on **Quota** to add one or more quota components. Each can track o
 
 To move the island, choose **Free Move** in **Position & Expand**, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header. Open **Layout → Expanded Panel**, select **Buttons**, and turn on **Return to Top Center**. With several displays, each one remembers its own place.
 
+Choose **Position & Expand → Display → Follow Pointer** to open alerts on the display with the pointer. The island also moves when you click or switch apps or Spaces on Mac, or switch windows on Windows. It waits while the panel or an alert is open and while you drag it.
+
 ### Menu bar and taskbar
 
 In **Settings → Position & Expand**, choose **Menu Bar** on Mac or **Taskbar** on Windows. Click any Pacer icon to open the panel and click again to close it. Right-click for **Mark All as Read**, **Refresh** and **Settings**. To bring the island back, choose **Island** or **Free Move** in **Position & Expand**.

@@ -92,7 +92,7 @@ final class MainWindowPreferenceTests: XCTestCase {
             (.page(.tasks), ["history.tasks"]), (.page(.stats), ["main.pane.stats"]), (.page(.quota), ["history.quota"]),
             (.page(.general), ["history.record", "history.importTitle", "history.keep"]),
             (.page(.appearance), ["appearance.glass_transparency", "appearance.accent", "appearance.bar_size"]),
-            (.page(.position), PositionRow.allCases.map(\.rawValue) + ["appearance.free_move", "appearance.menu_bar", "settings.main_display"]),
+            (.page(.position), PositionRow.allCases.map(\.rawValue) + ["appearance.free_move", "appearance.menu_bar", "settings.main_display", "settings.follow_pointer"]),
             (.page(.position), ["show_expand.hide", "main.panel.expand", "main.panel.expand.click", "show_expand.collapse_expand"]),
             (.page(.layout), ["layout.arrangement"]),
             (.editor(.collapsedBar), ["settings.pane.collapsed", "layout.option.single_core", "layout.quota_component.track",

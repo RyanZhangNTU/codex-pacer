@@ -32,6 +32,7 @@ public partial class IslandWindow
     internal bool DecorationsOccluded => decorationsOccluded;
     private DisplayPresence presence = null!;
     private bool ownsPresence;
+    private bool displayWasOff;
     /// Whether the session's desktop can be seen; the engine wiring can share it.
     internal DisplayPresence Presence => presence;
     private void InitializePresence(DisplayPresence? shared)
@@ -46,7 +47,8 @@ public partial class IslandWindow
     {
         if (presentationStopped) return;
         if (!presence.Present) { CancelTaskbarPreparation(); topmostRepairRetry.Stop(); fullscreenRaiseRetry.Stop(); DismissAlert(); FinishPageTransition(); }
-        else { ResetTopmostRepairs(); ResetFullscreenRaises(); occlusion?.Request(); QueueTaskbarPreparation(); }
+        else { ResetTopmostRepairs(); ResetFullscreenRaises(); occlusion?.Request(followPointer: displayWasOff); QueueTaskbarPreparation(); }
+        displayWasOff = presence.DisplayOff;
         UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
         Badge.SetAnimations(DecorationsAnimate); StripBadge.SetAnimations(DecorationsAnimate);
     }
@@ -78,7 +80,7 @@ public partial class IslandWindow
                 if (value.Occluded) FinishPageTransition();
                 ApplyFullscreenVisibility(); UpdateCompactBar();
                 if (!InTaskbarMode || TaskbarPanelSettled) { RefreshRowMotion(); RefreshPanelRotations(); }
-            }, () => BackdropWindowHandle, coveringGlass => { CheckFullscreenOrder(); CheckTopmost(hwnd, coveringGlass); }, Dispatcher);
+            }, () => BackdropWindowHandle, coveringGlass => { CheckFullscreenOrder(); CheckTopmost(hwnd, coveringGlass); }, Dispatcher, FollowPointer);
             occlusionSource = HwndSource.FromHwnd(hwnd); occlusionSource?.AddHook(OcclusionMessage);
         };
         Loaded += (_, _) => { if (!TaskbarPreparing) occlusion?.Request(); };
@@ -209,7 +211,7 @@ public partial class IslandWindow
     private IntPtr OcclusionMessage(IntPtr hwnd, int message, IntPtr wparam, IntPtr lparam, ref bool handled)
     {
         if (!TaskbarPreparing && message is (0x0047 or 0x02E0 or 0x007E)) occlusion?.Request();
-        if (message == 0x0218 && wparam.ToInt64() is 0x06 or 0x07 or 0x12) occlusion?.Request(); // power resume
+        if (message == 0x0218 && wparam.ToInt64() is 0x06 or 0x07 or 0x12) occlusion?.Request(followPointer: true); // power resume
         if (message is 0x007E or 0x001A) displays.Refresh();
         return IntPtr.Zero;
     }

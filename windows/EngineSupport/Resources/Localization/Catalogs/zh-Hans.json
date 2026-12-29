@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "87944074a21fb3c7c8f34a0c43e21bcb4315e652e52301597b0c085ce0f929d2",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "66c06a7077dd2e99984e90c2bfa14fc7fb594ae9e9bec7072bda26bc64df5681",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "0ea2fe115d70c0d8bbda3607b50d8d15dc909e6a4a8b7a361e24c010c586fb2d"
   },
   "strings": {
@@ -1889,6 +1889,7 @@
     "settings.durable_help": "\u663e\u793a\u5206\u914d\u7ed9\u8fd9\u53f0\u7535\u8111\u7684 Dot \u4efb\u52a1\uff0c\u5373\u4f7f\u5bf9\u8bdd\u5df2\u5173\u95ed\u3002Pacer \u901a\u8fc7 Codex \u684c\u9762\u7aef\u68c0\u67e5\u8fd9\u4e9b\u4efb\u52a1\uff0c\u4f1a\u589e\u52a0\u8017\u7535\u3002",
     "settings.fifteen_minutes": "15 \u5206\u949f",
     "settings.five_minutes": "5 \u5206\u949f",
+    "settings.follow_pointer": "\u8ddf\u968f\u9f20\u6807",
     "settings.four_hours": "4 \u5c0f\u65f6",
     "settings.fullscreen": "\u5728\u5168\u5c4f\u7a7a\u95f4\u663e\u793a",
     "settings.glass_requirement": "\u6db2\u6001\u73bb\u7483\u9700\u8981 macOS 26 \u6216\u66f4\u65b0\u7248\u672c",

@@ -40,7 +40,7 @@ struct SettingsView: View {
     @State private var quotaStyle = ExpandedQuotaStyle.load()
     @State private var fullscreen = UserDefaults.standard.bool(forKey: "showInFullscreen")
     @State private var positionPerDisplay = IslandScreenMemory.isEnabled(in: .standard)
-    @State private var displayID = UserDefaults.standard.integer(forKey: "displayID")
+    @State private var displayID = DisplayIdentity.choice(in: .standard)
     @State private var completedRetention = UserDefaults.standard.object(forKey: "completedRetentionMinutes") as? Int ?? 30
     @State private var hideProjects = UserDefaults.standard.bool(forKey: "hideProjects")
     @State private var monitorSSH = UserDefaults.standard.object(forKey: "monitorSSH") == nil || UserDefaults.standard.bool(forKey: "monitorSSH")
@@ -166,7 +166,7 @@ struct SettingsView: View {
         .onChange(of: model.placementRevision) { _, _ in
             displayMode = IslandDisplayMode.load()
             position = IslandPosition.saved()
-            displayID = UserDefaults.standard.integer(forKey: "displayID")
+            displayID = DisplayIdentity.choice(in: .standard)
         }
         .onChange(of: focusedText) { previous, _ in if let previous { commit(previous) } }
         .onChange(of: automaticUpdateChecks) { _, value in updater.setAutomaticallyChecks(value) }

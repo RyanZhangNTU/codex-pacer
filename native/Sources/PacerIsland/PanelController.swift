@@ -16,6 +16,10 @@ final class PanelController: NSObject {
     private let presentation: IslandPresentation
     private let hosting: NSHostingView<IslandView>
     private let screens: () -> [NSScreen]
+    private let pointerLocation: () -> CGPoint
+    private var currentScreenNumber: Int?
+    private var followsPointer = false
+    private var wasHeld = false
     private let hardwareCameraFrame: (NSScreen) -> CGRect
     private let mediaTime: () -> TimeInterval
     private let makeDisplayLink: (NSScreen, Any, Selector) -> CADisplayLink?
@@ -65,12 +69,14 @@ final class PanelController: NSObject {
     private var lostMouseUpCheck: DispatchWorkItem?
 
     init(model: IslandModel, screens: @escaping () -> [NSScreen] = { NSScreen.screens },
+         pointerLocation: @escaping () -> CGPoint = { NSEvent.mouseLocation },
          mediaTime: @escaping () -> TimeInterval = CACurrentMediaTime,
          makeDisplayLink: @escaping (NSScreen, Any, Selector) -> CADisplayLink? = { $0.displayLink(target: $1, selector: $2) },
          hardwareCameraFrame: ((NSScreen) -> CGRect)? = nil,
          statusBar: NSStatusBar? = .system) {
         self.model = model
         self.screens = screens
+        self.pointerLocation = pointerLocation
         self.hardwareCameraFrame = hardwareCameraFrame ?? Self.cameraFrame(on:)
         self.mediaTime = mediaTime
         self.makeDisplayLink = makeDisplayLink
@@ -94,6 +100,7 @@ final class PanelController: NSObject {
         panel.contentView = hosting
         model.onLayoutChange = { [weak self] in self?.layout() }
         model.onShowPanel = { [weak self] in self?.show() }
+        model.onWillPresentAlert = { [weak self] in self?.followPointer() }
         model.onAlertAnnouncement = { [weak panel] message in
             guard let panel else { return }
             NSAccessibility.post(element: panel, notification: .announcementRequested, userInfo: [
@@ -116,20 +123,29 @@ final class PanelController: NSObject {
         }
         model.onEndMoveGesture = { [weak self] in self?.finishMove() }
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.layout(animated: false) }
+            Task { @MainActor in self?.layout(animated: false, checkPointer: true) }
         })
         let workspace = NSWorkspace.shared.notificationCenter
         observers.append(workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
             Task { @MainActor in
-                guard let self, self.model.isMenuBar else { return }
+                guard let self else { return }
+                if !self.model.isMenuBar {
+                    if pid != ProcessInfo.processInfo.processIdentifier { self.followPointer() }
+                    return
+                }
                 if pid != ProcessInfo.processInfo.processIdentifier, self.model.expanded, !self.model.pinned { self.model.close() }
                 self.queueStatusLayout()
             }
         })
         observers.append(workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.queueStatusLayout() }
+            Task { @MainActor in self?.followPointer(); self?.queueStatusLayout() }
         })
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            observers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.followPointer() }
+            })
+        }
         observers.append(workspace.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
@@ -147,6 +163,7 @@ final class PanelController: NSObject {
             let primary = event.type == .leftMouseDown, time = event.timestamp, location = event.locationInWindow
             Task { @MainActor in
                 guard let self else { return }
+                self.followPointer()
                 if primary, self.expandedSessionClickCloses(at: location, time: time) {
                     self.model.close()
                     return
@@ -161,6 +178,7 @@ final class PanelController: NSObject {
             }
         }) { monitors.append(monitor) }
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
+            self?.followPointer()
             if let self, (self.model.expandMode == .click || self.model.isMenuBar), self.move == nil, self.model.expanded || self.model.pinned,
                !self.keepsMenuBarPanelOpen,
                Self.isOutsideIsland(event.window, panel: self.panel, preview: self.snapPreview),
@@ -209,10 +227,24 @@ final class PanelController: NSObject {
     }
 
     private static func number(_ screen: NSScreen) -> Int { DisplayIdentity.number(screen) }
+    private var displayHeld: Bool { model.expanded || model.pinned || model.islandMoving || model.alert != nil }
+
+    /// Only desktop events and the start of an alert sample the pointer here.
+    func followPointer() {
+        guard followsPointer, !displayHeld,
+              let target = selectedScreen(among: screens(), checkPointer: true),
+              Self.number(target) != currentScreenNumber else { return }
+        currentScreenNumber = Self.number(target)
+        layout(animated: false)
+    }
+
     /// The chosen display, found by its UUID, or the main one when none is
     /// chosen or it is gone. A choice saved before the UUID uses its number.
-    private var selectedScreen: NSScreen? {
-        let screens = self.screens()
+    private func selectedScreen(among screens: [NSScreen], checkPointer: Bool = false) -> NSScreen? {
+        if followsPointer {
+            let pointer = checkPointer && screens.count > 1 && !displayHeld ? pointerLocation() : nil
+            return DisplayIdentity.following(pointer, among: screens, current: currentScreenNumber, held: displayHeld)
+        }
         if model.displayID != 0, let saved = model.defaults.string(forKey: DisplayIdentity.defaultsKey) {
             return screens.first { DisplayIdentity.uuid($0) == saved } ?? screens.first
         }
@@ -243,14 +275,20 @@ final class PanelController: NSObject {
         return CGRect(x: screen.frame.midX, y: screen.frame.maxY - height, width: 0, height: height)
     }
 
-    func layout(animated: Bool = true) {
+    func layout(animated: Bool = true, checkPointer: Bool = false) {
         if move != nil, !Self.buttonHeld { checkForLostMouseUp() }
         guard move == nil else { return }
         // Ordering out resigns key after the fade. Keep the glass in its
         // current activation state while the dropdown is still on screen.
         let closingMenuBar = menuBarPopup != nil && model.displayMode == .menuBar && model.alert == nil
         if !model.expanded && !closingMenuBar { panel.resignKey() }
-        guard let screen = selectedScreen else { return }
+        // Ordinary layout changes keep the last target. Sample again on
+        // enabling Follow Pointer or releasing the panel, drag or alert.
+        let displays = screens(), wasFollowing = followsPointer
+        followsPointer = displays.count > 1 && !model.displayMode.isMenuBar && model.followsPointer
+        let samplePointer = checkPointer || !wasFollowing || (wasHeld && !displayHeld)
+        wasHeld = displayHeld
+        guard let screen = selectedScreen(among: displays, checkPointer: samplePointer) else { return }
         let forceNotch = model.isDemo && CommandLine.arguments.contains("--demo-notch")
         if !forceNotch && model.displayMode.isMenuBar {
             layoutMenuBar(fallbackScreen: screen, animated: animated)
@@ -259,8 +297,9 @@ final class PanelController: NSObject {
         let hardware = hardwareCameraFrame(screen)
         let camera = forceNotch && hardware.height == 0
             ? CGRect(x: screen.frame.midX - 90, y: screen.frame.maxY - 36, width: 180, height: 36) : hardware
-        syncDisplayChoice(screen)
-        let key = DisplayIdentity.key(screen)
+        currentScreenNumber = Self.number(screen)
+        if !followsPointer { syncDisplayChoice(screen) }
+        let key = DisplayIdentity.key(screen, among: displays)
         // Leaving Menu Bar is an explicit position choice, even on the first
         // island layout after a relaunch. A saved place must not replace it.
         if menuBarPopup != nil {
@@ -389,7 +428,7 @@ final class PanelController: NSObject {
         // bar and the open panel; that still springs like any open or close.
         let resting = [bar, expandedFrame].map { anchor.point(in: $0).y }
         let onTrack = { (y: CGFloat) in y >= resting.min()! - 1 && y <= resting.max()! + 1 }
-        let sameAnchor = moving == self.anchor && abs(from.x - to.x) < 1
+        let sameAnchor = displayKey == key && moving == self.anchor && abs(from.x - to.x) < 1
             && (abs(from.y - to.y) < 1 || (onTrack(from.y) && onTrack(to.y)))
         // A camera housing can be off center. Its anchor travels with the spring
         // on this display, just as the shell dimensions do.
@@ -938,13 +977,13 @@ final class PanelController: NSObject {
     /// Collapses the island in place and lets the pointer carry the bar until
     /// it is placed or cancelled.
     private func beginMove(grab: CGPoint) {
-        guard move == nil, model.canMoveIsland, panel.isVisible, let screen = panel.screen ?? selectedScreen else { return }
+        guard move == nil, model.canMoveIsland, panel.isVisible, let screen = panel.screen ?? selectedScreen(among: screens()) else { return }
         model.setIslandMoving(true)
         if model.expanded { model.setExpanded(false) }
         layout(animated: false)
         let bar = panel.frame
         move = Move(grab: grab, size: bar.size, screen: screen)
-        updateMove(cursor: NSEvent.mouseLocation)
+        updateMove(cursor: pointerLocation())
     }
 
     private func updateMove(cursor: CGPoint) {
@@ -979,9 +1018,10 @@ final class PanelController: NSObject {
         placement.save(to: defaults)
         // A drag that stays on the fallback display keeps the chosen one, so
         // the island returns there when it reconnects.
-        if selectedScreen != move.screen { DisplayIdentity.choose(Self.number(move.screen), in: defaults) }
+        if model.followsPointer { currentScreenNumber = Self.number(move.screen) }
+        else if selectedScreen(among: screens()) != move.screen { DisplayIdentity.choose(Self.number(move.screen), in: defaults) }
         if IslandDisplayMode.load(from: defaults) != .floating { IslandDisplayMode.floating.save(to: defaults) }
-        model.placeMoved(toDisplay: DisplayIdentity.key(move.screen), name: move.screen.localizedName)
+        model.placeMoved(toDisplay: DisplayIdentity.key(move.screen, among: screens()), name: move.screen.localizedName)
         model.islandPlacementSaved()
         if model.pinned { model.setExpanded(true) }
         layout(animated: model.alert != nil)

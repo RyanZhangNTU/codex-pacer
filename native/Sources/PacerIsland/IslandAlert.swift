@@ -17,6 +17,7 @@ extension IslandModel {
               var next = IslandAlert(arrivals: items) else { return }
         next.summary = IslandAlert.summary(rows: tasks.rows, requests: tasks.requests, excluding: next.latest.activity.id)
         let replacing = alert != nil
+        if !replacing { onWillPresentAlert?() }
         alert = next
         if !islandMoving { onAlertAnnouncement?(next.announcement) }
         if !replacing {

@@ -110,7 +110,7 @@ enum SettingsDestination: Hashable {
                     "appearance.accent", "appearance.bar_size"]
         case .page(.position):
             keys = PositionRow.allCases.map(\.rawValue) + ["main.search.position", "appearance.free_move", "appearance.free_move_detail",
-                                                          "appearance.menu_bar", "appearance.menu_bar_detail", "settings.main_display",
+                                                          "appearance.menu_bar", "appearance.menu_bar_detail", "settings.main_display", "settings.follow_pointer",
                                                           "show_expand.collapse_expand", "show_expand.hide", "main.panel.expand",
                                                           "show_expand.never", "show_expand.idle", "show_expand.always",
                                                           "main.panel.expand.hover", "main.panel.expand.click"]
