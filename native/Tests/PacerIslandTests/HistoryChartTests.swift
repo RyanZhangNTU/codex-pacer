@@ -84,7 +84,9 @@ final class HistoryChartTests: XCTestCase {
         XCTAssertEqual(TaskColumn.quota.text(usage), HistoryFormat.money(3.2))
         usage.cny = nil
         usage.usd = 0.006
-        XCTAssertEqual(TaskColumn.quota.text(usage), "≈$0.006")
+        XCTAssertEqual(TaskColumn.quota.text(usage), "$0.006")
+        usage.usd = 0
+        XCTAssertEqual(HistoryFormat.amount(usage), "$0.00")
         usage.usd = 0.00075
         XCTAssertEqual(HistoryFormat.amount(usage), "<$0.001")
         usage.usd = 8.4

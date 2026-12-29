@@ -26,7 +26,8 @@ final class DeepSeekSoloPresentationTests: XCTestCase {
         XCTAssertEqual(value.todayText, "$0.01")
         XCTAssertEqual(value.budgets.first?.whole, "$1")
         XCTAssertEqual(value.budgets.first?.spentText, "$0.01 / $2.00")
-        XCTAssertEqual(value.distribution?.parts.map(\.amountText), ["≈$0.006", "<$0.001"])
+        XCTAssertEqual(value.distribution?.parts.map(\.amountText), ["$0.006", "<$0.001"])
+        XCTAssertEqual(value.speed?.rateText, L10n.text("deepseek.rate", "<$0.001"))
         XCTAssertEqual(DeepSeekBudgets.suggested(averageDaily: wallet.averageDaily, currency: .usd), .init(daily: 1, weekly: 2))
     }
 

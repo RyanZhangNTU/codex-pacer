@@ -211,7 +211,7 @@ extension IslandModel {
         guard displayedTurnCost(activity) != nil else { return nil }
         var lines = [L10n.text("deepseek.turn_cost_row_help")]
         if let task = deepseekTaskSpend(activity) {
-            let amount = DeepSeekDialPresentation.taskAmount(task.spend.total, currency: deepseekCurrency)
+            let amount = DeepSeekDialPresentation.fineAmount(task.spend.total, currency: deepseekCurrency)
             lines.append(L10n.text("deepseek.task_help", amount))
             var parts: [String] = []
             if task.spend.total > 0, task.spend.peak >= (deepseekCurrency == .usd ? 0.0005 : 0.005) {

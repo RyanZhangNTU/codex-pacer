@@ -282,7 +282,7 @@ internal static class HistoryOverviewChecks
         page.Refresh(); await page.Work;
         Layout(900);
         Check(Texts().Contains("$84.23") && Texts().Contains(HistoryLabels.Fill(host.Ui.Text("deepseek.today"), "$4.00"))
-            && Texts().Contains("≈$0.018"), "dollar balance, today's spend and running turn cost");
+            && Texts().Contains("$0.018"), "dollar balance, today's spend and running turn cost");
         host.Snapshot = Services(data, true);
         page.SnapshotChanged(host.Snapshot);
         Layout(900);

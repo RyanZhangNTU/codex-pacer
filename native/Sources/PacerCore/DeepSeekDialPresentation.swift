@@ -55,8 +55,10 @@ public struct DeepSeekDialPresentation: Codable, Equatable, Sendable {
         peakHelp = L10n.text("deepseek.peak_hours_help")
         peakText = wallet.peakNow ? "×2" : nil
     }
-    public static func taskAmount(_ value: Double, currency: DeepSeekCurrency) -> String {
-        currency == .usd && value < 0.10 ? DeepSeekWallet.turnAmount(value, currency: currency) : amount(value, currency: currency)
+    /// Dollar costs below ten cents keep a third decimal, so they don't read as zero.
+    public static func fineAmount(_ value: Double, currency: DeepSeekCurrency) -> String {
+        guard currency == .usd, value > 0, value < 0.10 else { return amount(value, currency: currency) }
+        return value < 0.001 ? "<$0.001" : currency.symbol + String(format: "%.3f", value)
     }
     public static func amount(_ value: Double, currency: DeepSeekCurrency = .cny) -> String {
         value < 1000 ? currency.symbol + String(format: "%.2f", max(0, value)) : DeepSeekWallet.compactAmount(value, currency: currency)

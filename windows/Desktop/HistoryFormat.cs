@@ -190,8 +190,9 @@ internal sealed class HistoryFormat
     {
         if (usage.Usd is double usd)
         {
-            if (usd < 0.001) return "<$0.001";
-            return usd < 0.10 ? "≈$" + usd.ToString("F3", Invariant) : Money(usd, "$");
+            // Below ten cents a third decimal keeps the cost from reading as zero.
+            if (usd is > 0 and < 0.001) return "<$0.001";
+            return usd is > 0 and < 0.10 ? "$" + usd.ToString("F3", Invariant) : Money(usd, "$");
         }
         if (usage.Cny is double cost) return Money(cost);
         return usage.Credits is double credits ? Number(credits, 2) + " " + Labels.Text("credits") : Percent(usage.EstimatedPoints);

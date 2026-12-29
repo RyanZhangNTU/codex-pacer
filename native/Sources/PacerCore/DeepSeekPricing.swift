@@ -78,13 +78,35 @@ public enum DeepSeekPricing {
     /// reaches the next year, so add that year's State Council schedule first.
     public static let calendarYear = 2027
     static let searchBillingStart = Date(timeIntervalSince1970: 1_793_462_400)
-    static let searchTools: Set<String> = ["web_search", "web_fetch", "search", "fetch"]
+    private static let freeServerSearch = Date(timeIntervalSince1970: 1_794_974_400) // 2026-11-18 12:00 Beijing
+    static let searchTools: Set<String> = ["web_search", "search"]
     /// Harness's own DeepSeek providers; third-party channels bill differently and get no estimate.
     static let officialProviders: Set<String> = ["deepseek", "deepseek-account", "deepseek-official", "deepseek-api-key"]
     public static func isOfficial(provider: String?) -> Bool { provider.map { officialProviders.contains($0.lowercased()) } ?? true }
-    /// The price of one search or fetch call, or nil for other tools and before billing starts.
-    public static func toolCost(_ name: String, at date: Date, currency: DeepSeekCurrency = .cny) -> Double? {
-        searchTools.contains(name.lowercased()) && date >= searchBillingStart ? currency.searchCallPrice : nil
+    /// Successful web searches: always paid through the Search API, on DeepSeek's server only until `freeServerSearch`.
+    static func searchCost(_ requests: Int, serverSide: Bool, at date: Date) -> (cny: Double, usd: Double)? {
+        guard requests > 0, date >= searchBillingStart, !serverSide || date < freeServerSearch else { return nil }
+        return (Double(requests) * DeepSeekCurrency.cny.searchCallPrice, Double(requests) * DeepSeekCurrency.usd.searchCallPrice)
+    }
+
+    /// Searches waiting for their result. A server request names no call, so it marks every open one.
+    struct Searches: Codable, Sendable {
+        private struct Call: Codable, Sendable {
+            let queries: Int
+            var serverSide = false
+        }
+        private var calls: [String: Call] = [:]
+
+        mutating func start(_ id: String, queries: Int) {
+            if calls.count < 128 { calls[id] = Call(queries: queries) }
+        }
+        mutating func serverRequest() {
+            for id in calls.keys { calls[id]?.serverSide = true }
+        }
+        mutating func finish(_ id: String, isError: Bool, at date: Date) -> (cny: Double, usd: Double)? {
+            guard let call = calls.removeValue(forKey: id), !isError else { return nil }
+            return searchCost(call.queries, serverSide: call.serverSide, at: date)
+        }
     }
 
     public static func cost(model: String?, usage: DeepSeekUsage, at date: Date, currency: DeepSeekCurrency = .cny) -> Double? {

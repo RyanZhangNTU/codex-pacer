@@ -99,7 +99,7 @@ public struct DeepSeekSoloPresentation: Codable, Equatable, Sendable {
         if wallet.speed.contains(where: { $0 >= 0.005 }) {
             let largest = wallet.speed.max() ?? 0, limit = wallet.spikeLimit
             let top = max(0.01, largest * 1.3, limit > 0 && limit <= largest * 3 ? limit * 1.1 : 0)
-            let rate = L10n.text("deepseek.rate", amount(wallet.ratePerMinute))
+            let rate = L10n.text("deepseek.rate", DeepSeekDialPresentation.fineAmount(wallet.ratePerMinute, currency: wallet.currency))
             return Speed(label: L10n.text("deepseek.speed"), fractions: wallet.speed.map { $0 / top },
                 lineFraction: limit > 0 && limit <= top ? limit / top : nil, rateText: rate, spiking: wallet.spiking,
                 help: L10n.text("deepseek.speed_help", L10n.text(wallet.speedSource == .local ? localKey : "deepseek.speed_source.account"), amount(limit)),
@@ -127,7 +127,7 @@ public struct DeepSeekSoloPresentation: Codable, Equatable, Sendable {
             guard !parts.isEmpty else { return nil }
             let total = max(wallet.currency == .usd ? 0 : 0.01, parts.reduce(0) { $0 + $1.1 }), explanation = L10n.text(elsewhereHelpKey)
             return Distribution(title: L10n.text("deepseek.where"), parts: parts.map { title, value, opacity, elsewhere in
-                let text = elsewhere ? amount(value) : DeepSeekDialPresentation.taskAmount(value, currency: wallet.currency)
+                let text = elsewhere ? amount(value) : DeepSeekDialPresentation.fineAmount(value, currency: wallet.currency)
                 return Part(title: title, amountText: text, fraction: value / total, opacity: opacity, elsewhere: elsewhere,
                     help: title + " · " + text + (elsewhere ? "\n" + explanation : ""))
             }, usageTitle: L10n.text("deepseek.usage_link"), usageHelp: explanation + "\n" + L10n.text("deepseek.usage_link"))

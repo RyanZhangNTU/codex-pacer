@@ -2,8 +2,8 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "5f20f8d9d801f19180a7361b3264f69baecfcecc74f46e68d9354454463f313b",
-    "windows/EngineSupport/Resources/Localization/en.json": "8a4c46d0118479a4aa971b59086dec213c348f585d9088a5f03a49dcae5dfd71"
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "27ed23d4f136c5cf2e117fcc7264bc723cc93d9b8d22aa58d18da372a950ef0b",
+    "windows/EngineSupport/Resources/Localization/en.json": "effebbae071c1f83859f5d387328289b9e092e1a9c42b77dde20b2996b24dd97"
   },
   "strings": {
     "account.credit_balance": "Credits left: %@",
@@ -643,7 +643,7 @@
     "deepseek.peak_until": "until %@",
     "deepseek.platform_account": "Platform account",
     "deepseek.price_list": "DeepSeek pricing",
-    "deepseek.pricing_note": "Costs are estimated on this Mac from token counts and DeepSeek\u2019s published prices: doubled on Beijing weekdays 09:00\u201312:00 and 14:00\u201318:00, off-peak on weekends and Chinese public holidays (make-up working days count as weekends, so this is an estimate). Web search costs %@ per 1,000 calls from 1 Nov 2026. Only DeepSeek\u2019s own channels are estimated; your platform bill is authoritative.",
+    "deepseek.pricing_note": "Costs are estimated on this Mac from token counts and DeepSeek\u2019s published prices: doubled on Beijing weekdays 09:00\u201312:00 and 14:00\u201318:00, off-peak on weekends and Chinese public holidays (make-up working days count as weekends, so this is an estimate). Searches through the Search API cost %@ per 1,000; the model\u2019s own web search is free. Only DeepSeek\u2019s own channels are estimated; your platform bill is authoritative.",
     "deepseek.progress_cleanup.conflict": "Pacer couldn\u2019t remove its reporting tool because its entry in cordis.patch.yml was edited. Remove both Codex Pacer marker lines and everything between them, then retry.",
     "deepseek.progress_cleanup.failed": "Couldn\u2019t remove the reporting tool. Check the Harness data folder and retry.",
     "deepseek.progress_ring": "Show DeepSeek Task Progress",
@@ -2266,7 +2266,7 @@
     "windows.deepseek.demo_web_help": "Web sign-in is unavailable in the offline demo.",
     "windows.deepseek.invalid_budget": "Enter an amount. Leave it blank or enter 0 to turn this budget off.",
     "windows.deepseek.key_help": "Saved in Windows Credential Manager and used only to read your balance.",
-    "windows.deepseek.pricing_note": "Pacer estimates your usage on this PC at DeepSeek\u2019s published token prices (double on Beijing weekdays from 09:00 to 12:00 and 14:00 to 18:00, except on Chinese public holidays), plus %@ per 1,000 web searches from 1 Nov 2026.",
+    "windows.deepseek.pricing_note": "Pacer estimates your usage on this PC at DeepSeek\u2019s published token prices (double on Beijing weekdays from 09:00 to 12:00 and 14:00 to 18:00, except on Chinese public holidays). Searches through the Search API cost %@ per 1,000; the model\u2019s own web search is free.",
     "windows.deepseek.runtime_download": "Download",
     "windows.deepseek.runtime_required": "Web sign-in needs Microsoft Edge WebView2 Runtime.",
     "windows.deepseek.sessions": "Sessions on this PC",

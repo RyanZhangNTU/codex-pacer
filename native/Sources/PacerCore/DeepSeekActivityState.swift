@@ -40,6 +40,7 @@ struct DeepSeekActivityState: Sendable {
         /// The billing provider of the latest request; only official ones are priced.
         var provider: String?
         var calls: [String: DeepSeekLogEvent.ToolKind] = [:]
+        var searches = DeepSeekPricing.Searches()
         var approvals: Set<String> = []
         var costKnown = true
         var startedAt: Date?
@@ -116,6 +117,7 @@ struct DeepSeekActivityState: Sendable {
         sessions[key]?.markSourceUnavailable()
         requests = requests.filter { $0.value.threadID != session }
         progress[key]?.calls.removeAll(); progress[key]?.approvals.removeAll(); progress[key]?.turn = nil
+        progress[key]?.searches = .init()
         progress[key]?.reports.removeAll(); progress[key]?.jobs.removeAll(); progress[key]?.deferredEnding = nil
         progress[key]?.nestedQuestions.removeAll(); wakeDeadlines[key] = nil
     }
@@ -265,16 +267,18 @@ struct DeepSeekActivityState: Sendable {
             }
         case let .toolCall(turn, call, kind):
             guard turn == state.turn else { break }
-            if state.calls.count < 128 { state.calls[call] = kind }
-            var tool = HistoryTool(id: call, name: record.toolName, start: record.at.historyMS, mode: .foreground)
-            if case .search(let name) = kind, DeepSeekPricing.isOfficial(provider: state.provider),
-               let cost = DeepSeekPricing.toolCost(name, at: record.at) {
-                tool.costNanoCNY = Int((cost * 1e9).rounded())
-                charge(cost, usd: DeepSeekCurrency.usd.searchCallPrice, id: session + ":tool:" + call, session: session, turnID: state.turnID, at: record.at)
+            if state.calls.count < 128 {
+                state.calls[call] = kind
+                if case .search(let queries) = kind, DeepSeekPricing.isOfficial(provider: state.provider) {
+                    state.searches.start(call, queries: queries)
+                }
             }
-            if !attaching { history?.add(value, at: record.at, .tool(tool)) }
+            if !attaching { history?.add(value, at: record.at, .tool(.init(id: call, name: record.toolName, start: record.at.historyMS, mode: .foreground))) }
             value.applyRuntime(event("item/started", ["itemId": call, "itemType": "commandExecution"]))
             if kind == .question { ask(.input, session: session, item: call, at: record.at, isBackfill: attaching, value: &value, event: event) }
+        case .serverSearch:
+            lifecycle = false
+            state.searches.serverRequest()
         case let .progressCall(turn, step, call, percent):
             lifecycle = false
             guard turn == state.turn, let seq = record.seq, seq > (state.startSeq ?? -1), state.reports.count < 128,
@@ -295,7 +299,7 @@ struct DeepSeekActivityState: Sendable {
                 requests.removeValue(forKey: key + ":" + call)
                 settleWaiting(session: session, value: &value, event: event)
             }
-        case .toolResult(let call), .progressAccepted(_, _, let call):
+        case .toolResult(let call, _), .progressAccepted(_, _, let call):
             if let report = state.reports[call] {
                 lifecycle = false
                 guard let seq = record.seq, seq > report.seq else { break }
@@ -308,7 +312,13 @@ struct DeepSeekActivityState: Sendable {
                 break
             }
             guard state.calls.removeValue(forKey: call) != nil else { break }
-            if !attaching { history?.add(value, at: record.at, .tool(.init(id: call, end: record.at.historyMS))) }
+            var tool = HistoryTool(id: call, end: record.at.historyMS)
+            if case .toolResult(_, let isError) = record.event,
+               let cost = state.searches.finish(call, isError: isError, at: record.at) {
+                tool.costNanoCNY = Int((cost.cny * 1e9).rounded())
+                charge(cost.cny, usd: cost.usd, id: session + ":tool:" + call, session: session, turnID: state.turnID, at: record.at)
+            }
+            if !attaching { history?.add(value, at: record.at, .tool(tool)) }
             requests.removeValue(forKey: key + ":" + call)
             for nested in state.nestedQuestions.keys.filter({ state.nestedQuestions[$0] == call }) {
                 requests.removeValue(forKey: key + ":" + nested)
@@ -350,6 +360,7 @@ struct DeepSeekActivityState: Sendable {
             }
             requests = requests.filter { $0.value.threadID != session }
             state.turn = nil; state.calls.removeAll(); state.approvals.removeAll(); state.reports.removeAll(); state.nestedQuestions.removeAll(); state.requestAt = nil
+            state.searches = .init()
             state.endedAt = record.at
         }
         if !attaching, previousTurn != value.turnID || previousPhase != value.phase || previousWait != (value.currentBackgroundWait != nil) {

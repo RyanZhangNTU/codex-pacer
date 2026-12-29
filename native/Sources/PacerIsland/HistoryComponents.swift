@@ -125,7 +125,7 @@ enum HistoryFormat {
     }
     static func amount(_ u: HistoryUsage) -> String {
         if let cost = u.usd {
-            return cost < 0.10 ? DeepSeekWallet.turnAmount(cost, currency: .usd) : money(cost, currency: .usd)
+            return cost < 0.10 ? DeepSeekDialPresentation.fineAmount(cost, currency: .usd) : money(cost, currency: .usd)
         }
         if let cost = u.cny { return money(cost) }
         if let credits = u.credits { return number(credits, 2) + " " + historyLabel("credits") }

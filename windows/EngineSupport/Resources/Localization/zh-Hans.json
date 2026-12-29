@@ -121,7 +121,7 @@
   "windows.support.share_message": "Codex Pacer 在 Windows 桌面岛中显示 Codex、Claude Code 和 DeepSeek Harness 的动态。",
   "windows.support.share_unavailable": "Windows 分享当前不可用。你可以复制项目链接后分享。",
   "windows.deepseek.budget_help": "按最近 7 天的日均支出加 20% 填入；可修改或清空任一金额。预算只用于提醒，不会拦截请求。支出以账户扣费为准，包括此电脑估算和其他来源扣费；每周从周一 00:00 开始。",
-  "windows.deepseek.pricing_note": "Pacer 按 DeepSeek 公布的 token 单价估算这台电脑上的花费（北京时间工作日 09:00–12:00 和 14:00–18:00 价格翻倍，周末和法定节假日除外），自 2026 年 11 月 1 日起另计联网搜索费，每千次 %@。",
+  "windows.deepseek.pricing_note": "Pacer 按 DeepSeek 公布的 token 单价估算这台电脑上的花费（北京时间工作日 09:00–12:00 和 14:00–18:00 价格翻倍，周末和法定节假日除外）。走 Search API 的联网搜索每千次 %@，模型自带的联网搜索不另收费。",
   "windows.deepseek.sessions": "此电脑上的会话",
   "windows.platform.unsupported": "Codex Pacer 需要 Windows 10 内部版本 19041 或更高版本。",
   "windows.updates.view_notes": "查看发行说明",

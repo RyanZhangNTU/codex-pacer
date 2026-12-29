@@ -866,7 +866,7 @@
 "deepseek.progress_setup.failed" = "Couldn’t configure reporting. Check the Harness data folder and retry.";
 "deepseek.progress_cleanup.conflict" = "Pacer couldn’t remove its reporting tool because its entry in cordis.patch.yml was edited. Remove both Codex Pacer marker lines and everything between them, then retry.";
 "deepseek.progress_cleanup.failed" = "Couldn’t remove the reporting tool. Check the Harness data folder and retry.";
-"deepseek.pricing_note" = "Costs are estimated on this Mac from token counts and DeepSeek’s published prices: doubled on Beijing weekdays 09:00–12:00 and 14:00–18:00, off-peak on weekends and Chinese public holidays (make-up working days count as weekends, so this is an estimate). Web search costs %@ per 1,000 calls from 1 Nov 2026. Only DeepSeek’s own channels are estimated; your platform bill is authoritative.";
+"deepseek.pricing_note" = "Costs are estimated on this Mac from token counts and DeepSeek’s published prices: doubled on Beijing weekdays 09:00–12:00 and 14:00–18:00, off-peak on weekends and Chinese public holidays (make-up working days count as weekends, so this is an estimate). Searches through the Search API cost %@ per 1,000; the model’s own web search is free. Only DeepSeek’s own channels are estimated; your platform bill is authoritative.";
 "deepseek.login.title" = "Sign in to DeepSeek Platform";
 "deepseek.login.prompt" = "Sign in to show your DeepSeek balance";
 "deepseek.login.prompt_detail" = "This window closes by itself once you’re signed in. Pacer reads only the balance.";
