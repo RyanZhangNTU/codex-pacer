@@ -115,6 +115,13 @@ struct HistoryScreen: View {
         case .all: return historyLabel("all")
         case .day(let day): return L10n.date(HistoryFormat.date(day), time: .omitted)
         case .span(let from, let to):
+            let start = HistoryFormat.date(from), end = HistoryFormat.date(to)
+            let calendar = Calendar.current
+            if calendar.startOfDay(for: start) != start || calendar.startOfDay(for: end) != end {
+                let same = calendar.isDate(start, inSameDayAs: end)
+                return historyLabel("range", HistoryFormat.day(from) + " " + HistoryFormat.time(from),
+                                    (same ? "" : HistoryFormat.day(to) + " ") + HistoryFormat.time(to))
+            }
             return historyLabel("range", L10n.date(HistoryFormat.date(from), time: .omitted),
                                 L10n.date(HistoryFormat.date(to - 1), time: .omitted))
         }

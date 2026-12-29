@@ -28,6 +28,77 @@ final class HistoryChartTests: XCTestCase {
         }
     }
 
+    func testTaskWindowLabelShowsBothTimes() {
+        let midnight = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14))!.historyMS
+        for start in [midnight - 3_600_000, midnight, midnight + 3_600_000] {
+            let end = start + 5 * 3_600_000
+            let label = HistoryScreen.label(.span(start, end))
+            XCTAssertTrue(label.contains(HistoryFormat.time(start)))
+            XCTAssertTrue(label.contains(HistoryFormat.time(end)))
+        }
+        XCTAssertFalse(HistoryScreen.label(.span(midnight, midnight + HistoryShard.span)).contains(":"))
+    }
+
+    func testOvernightTaskSubtitleIncludesBothDates() throws {
+        let midnight = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14))!.historyMS
+        var task = HistorySegment(id: "t", session: "t", provider: .claude, start: midnight - 60_000, last: midnight + 60_000,
+                                  partial: false, marks: [.init(at: midnight - 60_000, state: .running),
+                                                          .init(at: midnight + 60_000, state: .completed)])
+        // The two middle replies average exactly 46.5 t/s.
+        for (i, output) in [10, 35, 244, 500].enumerated() {
+            let start = midnight + (i - 2) * 10_000
+            task.requests[String(i)] = .init(id: String(i), at: start + 3000, tokens: .init(output: output),
+                                             start: start, end: start + 3000, timing: .reported)
+        }
+        var query = HistoryQuery(.day, anchor: task.start.historyDate)
+        query.days = 2
+        let data = try HistoryAnalytics(days: [.init(segments: [task.id: task])], query: query,
+                                        now: (task.last + 1000).historyDate, pricing: .bundled())
+        let row = try XCTUnwrap(data.taskPage(task.id)?.task)
+        let subtitle = HistoryTaskView.subtitle(row)
+        XCTAssertTrue(subtitle.contains(HistoryFormat.day(task.start) + " " + HistoryFormat.time(task.start)))
+        XCTAssertTrue(subtitle.contains(HistoryFormat.day(task.last) + " " + HistoryFormat.time(task.last)))
+        let rollups = try [task.start, task.last].map { at in
+            try HistoryAnalytics(days: [.init(segments: [task.id: task])], query: .init(.day, anchor: at.historyDate),
+                                 now: (task.last + 1000).historyDate, pricing: .bundled()).rollup()
+        }
+        let listed = try XCTUnwrap(HistoryTaskIndex.merged(rollups.flatMap(\.tasks), rollups: rollups).first)
+        XCTAssertEqual(row.rate.median, 46.5)
+        XCTAssertEqual(HistoryFormat.rate(listed.rate.median), HistoryFormat.rate(row.rate.median))
+    }
+
+    func testQuotaLegendKeepsUnsplittableRisesUnderTheServiceName() throws {
+        let midnight = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14))!.historyMS
+        let now = (midnight + 3_600_000).historyDate
+        var task = HistorySegment(id: "t", session: "t", provider: .claude, start: midnight, last: midnight + 3_000_000, partial: false)
+        var readings: [HistoryQuota] = []
+        for i in 0...10 {
+            let at = midnight + i * 300_000
+            readings.append(.init(provider: .claude, scope: "s", window: "w", minutes: 10080,
+                                  reset: midnight + HistoryShard.span, at: at, used: Double(i), rollout: true))
+            if i > 1 {
+                task.requests[String(i)] = .init(id: String(i), at: at, model: i == 10 ? "unpriced" : "claude-opus-5-5",
+                                                  tokens: .init(input: 250_000, read: 0, write: 0, output: 0), scope: "s")
+            }
+        }
+        let data = try HistoryOverview.make(days: [.init(segments: ["t": task], quota: readings)],
+                                            query: .init(.week, anchor: now), now: now, pricing: .bundled())
+        let parts = HistoryStatsUsage(state: HistoryPageState(), overview: data, metric: .quota).groups
+        let name = HistoryQuotaMeter.claude.name
+        XCTAssertEqual(parts.map(\.name), [name + " · " + historyLabel("local"), name + " · " + historyLabel("other"), name])
+        XCTAssertEqual(parts.map(\.total), [8, 1, 1])
+        XCTAssertEqual(parts.compactMap { $0.values.last ?? nil }, [8, 1, 1])
+        let known = try HistoryOverview.make(days: [.init(segments: ["t": task], quota: Array(readings.dropLast()))],
+                                             query: .init(.week, anchor: now), now: now, pricing: .bundled())
+        let divided = HistoryStatsUsage(state: HistoryPageState(), overview: known, metric: .quota).groups
+        XCTAssertEqual(divided.map(\.total), [8, 1])
+        let unknown = try HistoryOverview.make(days: [.init(quota: readings)], query: .init(.week, anchor: now),
+                                               now: now, pricing: .bundled())
+        let single = HistoryStatsUsage(state: HistoryPageState(), overview: unknown, metric: .quota).groups
+        XCTAssertEqual(single.map(\.name), [name])
+        XCTAssertEqual(single.map(\.total), [10])
+    }
+
     func testTimeMarksAreRoundAndShowSecondsOnlyWhenClose() {
         let nine = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 9))!.historyMS
         let long = HistoryScale.times(from: nine + 7 * 60_000, to: nine + 97 * 60_000, limit: 8)

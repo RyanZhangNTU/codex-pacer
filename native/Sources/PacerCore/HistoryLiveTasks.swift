@@ -73,7 +73,7 @@ package struct HistoryToday: Sendable {
             let rises = hours.compactMap(\.observed)
             return rises.isEmpty ? nil : rises.reduce(0, +)
         }
-        let rows = HistoryTaskIndex.merged(rollups.flatMap(\.tasks)).filter { ![.running, .waiting].contains($0.result) && $0.origin == .direct }
+        let rows = HistoryTaskIndex.merged(rollups.flatMap(\.tasks), rollups: rollups).filter { ![.running, .waiting].contains($0.result) && $0.origin == .direct }
             .sorted { ($0.last, $0.id) > ($1.last, $1.id) }.prefix(limit)
         ended = rows.map { hideProjectNames ? $0.hidingProject : $0 }
         originals = hideProjectNames ? [] : rows.compactMap(\.original)

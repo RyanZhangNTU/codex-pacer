@@ -43,7 +43,8 @@ internal sealed partial class HistoryTaskDetail : HistoryPage
         kit = new(Format);
         table = new(Format);
         request = new(link.Id, link.Day, filter?.Sort == "newest" ? null : link.Last, Provider: filter?.Provider,
-            Project: host.HideProjects ? null : filter?.Project, Host: host.HideProjects ? null : filter?.Host);
+            Project: host.HideProjects ? null : filter?.Project, Host: host.HideProjects ? null : filter?.Host,
+            Range: filter?.Range is { Kind: "span" } span ? span : null);
         title = Identify(Heading(host.Ui.Text("activity.hidden_name"), 1), "task.title");
         title.TextWrapping = TextWrapping.Wrap;
         title.MaxHeight = 56;
@@ -167,7 +168,9 @@ internal sealed partial class HistoryTaskDetail : HistoryPage
         string name = Host.HideProjects ? Host.Ui.Text("activity.hidden_name") :
             (task.Origin == "delegated" ? null : resolvedTitle) ?? task.Project ?? Host.Ui.Text("activity.hidden_name");
         title.Text = name;
-        subtitle.Text = Format.Day(task.Start) + " " + Format.Times(task) + (task.Result == "running" ? "" :
+        string times = task.Result == "running" || Format.Midnight(task.Start) == Format.Midnight(task.Last) ? Format.Times(task)
+            : Format.Time(task.Start) + "–" + Format.Day(task.Last) + " " + Format.Time(task.Last);
+        subtitle.Text = Format.Day(task.Start) + " " + times + (task.Result == "running" ? "" :
             " · " + Labels.Text(Host.Ui.Has("history." + task.Result) ? task.Result : "unknown"));
         var places = Places(Host, task, data.Places, name);
         string model = task.Model == null ? data.ProviderName(task.Provider) : data.ModelName(task.Provider, task.Model);

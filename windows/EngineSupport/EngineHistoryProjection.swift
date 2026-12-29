@@ -117,6 +117,7 @@ struct EngineHistoryDetail: Sendable {
     struct Key: Equatable, Sendable {
         let id: String
         let day, last: Int
+        let range: HistoryTaskRange
         let provider: AgentProvider?
         let project, host: String?
     }
@@ -273,7 +274,7 @@ struct EngineHistoryProjection: Sendable {
         }
         guard let id = request.id, let day = request.day else { throw EngineHistoryFailure.invalidCommand }
         let filter = request.filter(hidden: hidden, names: .init(), titles: [:])
-        let key = EngineHistoryDetail.Key(id: id, day: day, last: request.last ?? day, provider: filter.provider,
+        let key = EngineHistoryDetail.Key(id: id, day: day, last: request.last ?? day, range: filter.range, provider: filter.provider,
                                           project: filter.project, host: filter.host)
         let prior = cached.flatMap { $0.key == key ? $0 : nil }
         let data: HistoryAnalytics

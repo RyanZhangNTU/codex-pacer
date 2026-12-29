@@ -296,6 +296,20 @@ internal static class HistoryStatsChecks
         host.Layout();
         Check(Amounts(16).SequenceEqual(["12.3%", "28.5%"]) && host.Says(third + " · " + other) &&
             host.Says(gemini), "one service shows both quotas and unpaired legends keep the name");
+        var mixed = own[0] with { Total = 10, Local = 5, Undivided = 3,
+            Values = [7, 3, null, null, null, null, null], Locals = [4, 1, null, null, null, null, null],
+            UndividedValues = [3, null, null, null, null, null, null] };
+        host.Client = Reply(reply with { Overview = reply.Overview with { Quota = [mixed] } });
+        page.Refresh();
+        await page.Work;
+        chart = host.Find<HistoryColumns>(Id + "days");
+        chart.SetFocus(0);
+        Check(chart.AccessibleValue.Contains(gemini + " · " + f.Labels.Text("local") + " 4%") &&
+            chart.AccessibleValue.Contains(gemini + " 3%") && !chart.AccessibleValue.Contains(other) && host.Says(gemini),
+            "a rise without a split uses only the meter name");
+        chart.SetFocus(1);
+        Check(chart.AccessibleValue.Contains(gemini + " · " + other + " 2%") &&
+            !chart.AccessibleValue.Contains(gemini + " 0%"), "only known shares count as other devices");
         host.Client = Reply(reply with { Overview = reply.Overview with { Quota = [own[0] with { Previous = null }] } });
         page.Refresh();
         await page.Work;

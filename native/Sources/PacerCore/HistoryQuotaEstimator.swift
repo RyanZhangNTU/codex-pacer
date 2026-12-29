@@ -41,6 +41,7 @@ package struct HistoryQuotaBar: Codable, Sendable {
     package let local: Double?
     package let other: Double?
     package let partial: Bool
+    var undivided: Double?
 }
 /// One five-hour window: how much it used, when it ran out, and the
 /// estimated share of this Mac's recorded requests.
@@ -531,7 +532,7 @@ struct HistoryQuotaEstimator: Sendable {
     }
     func bar(_ range: Range<Int>) -> HistoryQuotaBar { bars([range])[0] }
     /// Consecutive ranges, each with the rises inside it.
-    func bars(_ ranges: [Range<Int>]) -> [HistoryQuotaBar] {
+    func bars(_ ranges: [Range<Int>], keepingKnownShares: Bool = false) -> [HistoryQuotaBar] {
         guard let first = ranges.first, let last = ranges.last else { return [] }
         let rises = rises(in: first.lowerBound..<max(first.lowerBound, last.upperBound))
         return ranges.map { range in
@@ -550,9 +551,13 @@ struct HistoryQuotaEstimator: Sendable {
             }
             let inside = rises.filter { range.contains($0.at) }, known = inside.compactMap(\.local)
             let observed = inside.reduce(0) { $0 + $1.points }
-            let local = split && known.count == inside.count ? known.reduce(0, +) : nil
-            return .init(start: range.lowerBound, observed: observed, local: local, other: local.map { max(0, observed - $0) },
-                         partial: partial || covered < range.count || inside.contains(where: \.partial))
+            let divided = (keepingKnownShares && !known.isEmpty) || (split && known.count == inside.count)
+            let local = divided ? known.reduce(0, +) : nil
+            let unknown = keepingKnownShares && known.count < inside.count
+                ? inside.reduce(0) { $0 + ($1.local == nil ? $1.points : 0) } : 0
+            return .init(start: range.lowerBound, observed: observed, local: local, other: local.map { max(0, observed - unknown - $0) },
+                         partial: partial || covered < range.count || inside.contains(where: \.partial),
+                         undivided: unknown > 0 ? unknown : nil)
         }
     }
 

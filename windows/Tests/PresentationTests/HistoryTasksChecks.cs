@@ -143,6 +143,9 @@ internal static class HistoryTasksChecks
         var range = Find<TaskMenuButton>(root, "tasks.range");
         range.Fill();
         Check(range.ContextMenu.Items.Count == 4, "picked span precedes normal ranges");
+        string caption = AutomationProperties.GetName(range);
+        Check(caption.Contains(data.Format.Time(list.Interval.Start)) && caption.Contains(data.Format.Time(list.Interval.End)),
+            "a partial range shows both times");
         var filters = Find<TaskMenuButton>(root, "tasks.filter");
         filters.Fill();
         var groups = filters.ContextMenu.Items.Cast<MenuItem>().ToArray();

@@ -23,7 +23,8 @@ internal sealed record HistoryTaskQuery(HistoryTaskRange Range, string Sort = "n
     internal HistoryTaskQuery() : this(new HistoryTaskRange("sevenDays")) { }
 }
 internal sealed record HistoryTaskRequest(string Id, long Day, long? Last = null, string? Agent = null, int Offset = 0,
-    bool Reuse = false, string? Since = null, string? Provider = null, string? Project = null, string? Host = null);
+    bool Reuse = false, string? Since = null, string? Provider = null, string? Project = null, string? Host = null,
+    HistoryTaskRange? Range = null);
 internal enum HistorySlot { Stats, Quota, Tasks, Task, Overview, Records }
 internal enum HistoryError { Cancelled, Unavailable, TooLarge, ReadFailed, WriteFailed, ExportFailed, Invalid, Other }
 internal sealed class HistoryException(string code) : IOException("The engine rejected a history request.")
