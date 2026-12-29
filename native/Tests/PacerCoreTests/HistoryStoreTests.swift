@@ -379,8 +379,9 @@ final class HistoryStoreTests: XCTestCase {
         reader.releaseHistoryCache()
         let before = files.shardReads
         _ = try await reader.overview(.init(.week, anchor: clock), now: clock, calendar: calendar)
-        // The current day is already open for writing.
-        XCTAssertEqual(files.shardReads - before, 364)
+        // The current day is already open for writing. The day a week ago is read
+        // once more, up to this time of day, with the shards beside it.
+        XCTAssertEqual(files.shardReads - before, 364 + 4)
     }
 
     func testLegacyRequestFlagsAndCreditRoundTrip() throws {
