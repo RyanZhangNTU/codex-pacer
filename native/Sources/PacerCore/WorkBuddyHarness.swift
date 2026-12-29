@@ -709,7 +709,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
             // A task from WorkBuddy's home screen sits in a folder named by date and
             // time; its notices name the module, not "2026-11-15-22-05-19".
             task.historyThread = row.id
-            task.applyObservedTitle(row.title, project: row.playground ? nil : row.directory.map { URL(fileURLWithPath: $0).lastPathComponent })
+            task.applyObservedTitle(row.title, project: row.playground ? nil : row.directory.map { URL(fileURLWithPath: $0, isDirectory: true).lastPathComponent })
             if let turn = current {
                 let turnID = CompletionDismissalStore.digest(["workbuddy-turn", session, turn.id])
                 let live = turn.started >= (started ?? now) || witnessed[row.id] == turn.id

@@ -897,7 +897,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             reviewSubthread = reviewSubthread || rawSubagent as? String == "review" || subagent?["review"] != nil
             autoReviewThread = autoReviewThread || ["guardian", "auto_review", "autoreview"].contains(role ?? "") ||
                 ["guardian_review", "auto_review", "autoreview"].contains(threadSource ?? "")
-            if let cwd = payload["cwd"] as? String, !cwd.isEmpty { project = URL(fileURLWithPath: cwd).lastPathComponent }
+            if let cwd = payload["cwd"] as? String, !cwd.isEmpty { project = URL(fileURLWithPath: cwd, isDirectory: true).lastPathComponent }
             else if let leaf = HistoryMetadata.project(payload["project"] as? String) { project = leaf }
             return
         }
@@ -1351,7 +1351,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             // turns, not the model of the active one; they still mark a review.
             let configured = event["modelScope"] as? String == "threadConfiguration"
             if !configured { updateModel(in: event, effort: "reasoningEffort", at: date) }
-            if let cwd = event["cwd"] as? String { project = URL(fileURLWithPath: cwd).lastPathComponent }
+            if let cwd = event["cwd"] as? String { project = URL(fileURLWithPath: cwd, isDirectory: true).lastPathComponent }
             else if let leaf = HistoryMetadata.project(event["project"] as? String) { project = leaf }
             let source = (event["source"] as? String ?? "").lowercased().replacingOccurrences(of: "_", with: "")
             if provider == .codex {

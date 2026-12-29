@@ -142,7 +142,8 @@ enum ClaudeActivityRecord {
         if let parentID { base["parentId"] = parentID }
         var result: [[String: Any]] = []
         var metadata = base; metadata["kind"] = "metadata"
-        if let cwd = fields["cwd"]?.string(limit: 4096) { metadata["project"] = URL(fileURLWithPath: cwd).lastPathComponent; metadata["localDirectory"] = cwd }
+        // Without the hint, URL looks the folder up on disk. A server's /home/… takes macOS about 9 ms each time.
+        if let cwd = fields["cwd"]?.string(limit: 4096) { metadata["project"] = URL(fileURLWithPath: cwd, isDirectory: true).lastPathComponent; metadata["localDirectory"] = cwd }
         if let title = fields["sessionTitle"]?.string(limit: 240) { metadata["title"] = title }
         let message = fields["message"].flatMap { try? $0.fields(["role", "id", "model", "content", "usage", "stop_reason"]) } ?? [:]
         // `<synthetic>` marks locally generated records, not the working model.

@@ -566,7 +566,7 @@ final class HistoryImportParser {
         case .header(let header):
             state.harnessHeader = header.session == file.thread
             state.parent = header.parent.map { key.session(.deepseek, home: file.home, thread: $0) }
-            if let path = header.project { state.project = HistoryMetadata.project(URL(fileURLWithPath: path).lastPathComponent) }
+            if let path = header.project { state.project = HistoryMetadata.project(URL(fileURLWithPath: path, isDirectory: true).lastPathComponent) }
         case .model(let model, _, _, let provider):
             state.model = HistoryMetadata.identifier(model)
             if let provider { state.official = DeepSeekPricing.isOfficial(provider: provider) }
