@@ -725,6 +725,28 @@ extension HistoryStoreTests {
         XCTAssertTrue(bounded.values.allSatisfy { ["one", "SSH", "WSL"].contains($0) })
     }
 
+    func testWSLHistoryUsesTheDistributionAcrossReconnectsAndKeepsSSHNamesPrivate() async throws {
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [now] in now })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+        let alias = "wsl-codex-" + String(repeating: "a", count: 32)
+        for (name, expected) in [("WSL · /unsafe", "WSL"), ("WSL · Ubuntu", "Ubuntu"), ("WSL · Ubuntu-22.04", "Ubuntu-22.04")] {
+            let target = RemoteActivityTarget(id: "wsl:one", name: name, alias: alias, home: "")
+            let profile = try await factory.connect(target, id: UUID()).ticket()
+            if expected == "WSL" { profile.submit(.init(rows: [usage(1, "w")])) }
+            let days = await recorder.records(in: interval)
+            let host = try XCTUnwrap(days.first?.segments.values.first?.host)
+            let names = await recorder.remoteDisplayNames()
+            XCTAssertEqual(names[host], expected)
+            XCTAssertEqual(HistoryMachineNames(names).name(host, transport: .wsl), expected)
+        }
+        XCTAssertEqual(HistoryMachineNames(["old": alias]).name("old", transport: .wsl), "WSL")
+        let ssh = RemoteActivityTarget(id: "ssh:one", name: "host.example.com", alias: "192.0.2.1", home: "")
+        let ticket = try await factory.connect(ssh, id: UUID()).ticket()
+        let names = await recorder.remoteDisplayNames()
+        XCTAssertEqual(names[ticket.host], "SSH")
+        XCTAssertEqual(HistoryMachineNames(["ssh": "Ubuntu-22.04"]).name("ssh", transport: .ssh), "SSH")
+    }
+
     func testRemoteReconnectClearAndResetRevokeQueuedCallbacks() async throws {
         let clock = HookTestClock()
         let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [now] in now.addingTimeInterval(clock.now) })

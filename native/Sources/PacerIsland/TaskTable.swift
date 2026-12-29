@@ -13,16 +13,23 @@ enum TaskTable {
 /// A number of a task. Its name stands once, over the card: first the time,
 /// then what was used in it.
 enum TaskColumn: Hashable {
-    case turn, time, tokens, value, quota, speed, ended
+    case turn, time, tokens, value, quota, credits, mixedQuota, speed, ended
 
-    static func running(_ width: CGFloat) -> [Self] { [.turn] + used(width) + [.speed] }
-    static func endings(_ width: CGFloat) -> [Self] { [.time] + used(width) + [.ended] }
+    /// Choose once for all groups, even before a running task has a charge.
+    static func quota(for providers: Set<AgentProvider>) -> Self {
+        let credits = providers.filter { HarnessRegistry.descriptor(for: $0)?.reportsAccountCredits == true }
+        if credits.isEmpty { return .quota }
+        return credits == providers ? .credits : .mixedQuota
+    }
+
+    static func running(_ width: CGFloat, quota: Self = .quota) -> [Self] { [.turn] + used(width, quota) + [.speed] }
+    static func endings(_ width: CGFloat, quota: Self = .quota) -> [Self] { [.time] + used(width, quota) + [.ended] }
     /// For the task list and a task's subagents. The column they are sorted by stays.
-    static func all(_ width: CGFloat, sorted: Self? = nil) -> [Self] {
-        sorted == .tokens && width < narrow ? [.time, .tokens, .value, .quota] : [.time] + used(width) + [.speed]
+    static func all(_ width: CGFloat, sorted: Self? = nil, quota: Self = .quota) -> [Self] {
+        sorted == .tokens && width < narrow ? [.time, .tokens, .value, quota] : [.time] + used(width, quota) + [.speed]
     }
     /// The window's smallest width has no room for all of them.
-    private static func used(_ width: CGFloat) -> [Self] { width < narrow ? [.value, .quota] : [.tokens, .value, .quota] }
+    private static func used(_ width: CGFloat, _ quota: Self) -> [Self] { width < narrow ? [.value, quota] : [.tokens, .value, quota] }
     private static let narrow: CGFloat = 660
 
     var name: String {
@@ -31,7 +38,8 @@ enum TaskColumn: Hashable {
         case .time: L10n.text("overview.took")
         case .tokens: historyLabel("tokens")
         case .value: historyLabel("value")
-        case .quota: L10n.text("overview.quota_used")
+        case .credits: historyLabel("credits")
+        case .quota, .mixedQuota: L10n.text("overview.quota_used")
         case .speed: historyLabel("speed")
         case .ended: L10n.text("overview.ended_at")
         }
@@ -40,7 +48,7 @@ enum TaskColumn: Hashable {
         switch self {
         case .turn: L10n.text("overview.turn.help")
         case .value: L10n.text("overview.value.help")
-        case .quota: L10n.text("overview.quota_used.help")
+        case .quota, .mixedQuota: L10n.text("overview.quota_used.help")
         default: ""
         }
     }
@@ -50,7 +58,8 @@ enum TaskColumn: Hashable {
         case .time: 74
         case .tokens: 52
         case .value: 56
-        case .quota: 62
+        case .quota, .credits: 62
+        case .mixedQuota: 104
         case .speed, .ended: 58
         }
     }
@@ -62,7 +71,8 @@ enum TaskColumn: Hashable {
         case .time: usage.runningMS > 0 ? HistoryFormat.duration(usage.runningMS) : "—"
         case .tokens: HistoryFormat.tokensCell(Double(usage.tokens.total))
         case .value: HistoryFormat.dollars(usage.apiDollars)
-        case .quota: usage.cost == nil && usage.credits == nil ? HistoryFormat.percentCell(usage.estimatedPoints) : HistoryFormat.amount(usage)
+        case .credits: usage.credits.map { HistoryFormat.number($0, 2) } ?? "—"
+        case .quota, .mixedQuota: usage.cost == nil && usage.credits == nil ? HistoryFormat.percentCell(usage.estimatedPoints) : HistoryFormat.amount(usage)
         default: ""
         }
     }
@@ -76,7 +86,10 @@ struct TaskCells<Cell: View>: View {
     @ViewBuilder let cell: (TaskColumn) -> Cell
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            ForEach(columns, id: \.self) { column in cell(column).fixedSize().frame(width: column.width, alignment: .trailing) }
+            ForEach(columns, id: \.self) { column in
+                cell(column).fixedSize(horizontal: column != .credits && column != .mixedQuota, vertical: true)
+                    .minimumScaleFactor(0.75).frame(width: column.width, alignment: .trailing)
+            }
         }.lineLimit(1).monospacedDigit()
     }
 }

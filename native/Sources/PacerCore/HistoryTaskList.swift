@@ -48,11 +48,11 @@ package struct HistoryMachineNames: Sendable {
     private let names: [String: String]
 
     package init(_ names: [String: String] = [:]) {
-        self.names = names.compactMapValues(HistoryMetadata.machine)
+        self.names = names
     }
 
     package func name(_ host: String, transport: HistoryTransport) -> String {
-        names[host] ?? transport.fallback
+        names[host].flatMap { HistoryMetadata.machine($0, transport: transport) } ?? transport.fallback
     }
 }
 

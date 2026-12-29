@@ -453,10 +453,15 @@ struct HistoryKey: Sendable {
 }
 
 enum HistoryMetadata {
-    static func machine(_ raw: String) -> String? {
+    static func machine(_ raw: String, transport: HistoryTransport = .ssh) -> String? {
+        let separators = transport == .wsl ? " _-." : " _-"
         guard (1...64).contains(raw.utf8.count), raw == raw.trimmingCharacters(in: .whitespaces),
-              raw.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || " _-".unicodeScalars.contains($0) })
+              raw.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || separators.unicodeScalars.contains($0) })
         else { return nil }
+        if transport == .wsl {
+            guard raw.contains(where: \.isLetter) else { return nil }
+            if raw.hasPrefix("wsl-"), raw.range(of: #"^wsl-(codex|claude)-[a-f0-9]{32}$"#, options: .regularExpression) != nil { return nil }
+        }
         return raw
     }
     static func project(_ raw: String?) -> String? {

@@ -25,7 +25,14 @@ public struct AttentionPolicy: Sendable {
     private var activityBaseline: [String: SessionActivity]?
     private var quotaScope: String?
     private var lowWindows: Set<String> = []
-    private var pendingRequests: Set<String> = []
+    private struct RequestKey: Hashable, Sendable {
+        let key: String
+        let occurrence: Date?
+        init(_ request: PendingAttentionRequest) {
+            key = request.noticeKey; occurrence = request.noticeOccurrence
+        }
+    }
+    private var pendingRequests: Set<RequestKey> = []
     private struct CompletionKey: Hashable, Sendable {
         let activity: String
         let turn: String
@@ -35,11 +42,11 @@ public struct AttentionPolicy: Sendable {
 
     public mutating func requestNotices(_ requests: [PendingAttentionRequest]) -> [IslandNotice] {
         guard !requests.isEmpty else { pendingRequests.removeAll(); return [] }
-        let current = Set(requests.map(\.noticeKey))
+        let current = Set(requests.map(RequestKey.init))
         defer { pendingRequests = current }
-        var emitted: Set<String> = []
+        var emitted: Set<RequestKey> = []
         return requests.filter { request in
-            let identity = request.noticeKey
+            let identity = RequestKey(request)
             return !request.suppressesNotice && !pendingRequests.contains(identity) && emitted.insert(identity).inserted
         }.map { request in
             IslandNotice(id: "request:" + request.id, kind: .waitingForInput,

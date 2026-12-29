@@ -11,6 +11,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using CodexPacer.Windows;
+using Microsoft.Win32;
 
 internal static class HistoryShellChecks
 {
@@ -57,6 +58,7 @@ internal static class HistoryShellChecks
             await engine.StartAsync(Environment.ProcessPath!, true, "historyFixtureShell", referenceFixture: true);
             await Unavailable(engine);
             await Links(engine);
+            await Presence(engine);
         }
         await Generation();
         await Navigation();
@@ -149,6 +151,36 @@ internal static class HistoryShellChecks
                 "A reply after leaving cannot publish");
         }
         finally { window.Close(); }
+    }
+
+    private static async Task Presence(EngineClient engine)
+    {
+        using var presence = new DisplayPresence(observe: false);
+        var island = new IslandWindow(engine, true, false, presence: presence) { AllowClose = true };
+        int reads = 0;
+        var client = new HistorySamples().Client((method, _) => { if (method == "historyOverview") reads++; });
+        var window = new SettingsWindow(UiText.For(false), Session("overview"), new DemoStartupRegistration(), true,
+            surfaceWindow: island, historyClient: client) { ShowActivated = false, ShowInTaskbar = false, AllowClose = true };
+        try
+        {
+            window.Show();
+            var page = await Ready(window);
+            Check(page.Live, "Overview starts live");
+            int before = reads;
+            presence.Apply(SessionSwitchReason.SessionLock);
+            Check(!page.Live, "Lock pauses Overview");
+            presence.ApplyDisplayState(0);
+            presence.Apply(SessionSwitchReason.SessionUnlock);
+            Check(!page.Live && reads == before, "Unlock with the display off stays paused");
+            presence.ApplyDisplayState(1);
+            Check(page.Live && reads == before + 1, "Display on refreshes Overview once");
+            before = reads;
+            presence.Apply(SessionSwitchReason.RemoteDisconnect);
+            Check(!page.Live, "Disconnect pauses Overview");
+            presence.Apply(SessionSwitchReason.RemoteConnect);
+            Check(page.Live && reads == before + 1, "Reconnect refreshes Overview once");
+        }
+        finally { window.Close(); island.Close(); }
     }
 
     private static async Task Navigation()

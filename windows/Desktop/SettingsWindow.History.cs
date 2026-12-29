@@ -29,6 +29,7 @@ internal sealed partial class SettingsWindow : IHistoryHost
     private bool historyBusy;
     private FullscreenOcclusionObserver? historyOcclusion;
     private bool historyCovered, historyActivated;
+    private bool HistoryPresent => surfaceWindow?.Presence.Present != false;
     private FrameworkElement? returnHeader;
     private UIElement? returnFocus;
     private double returnOffset;
@@ -154,11 +155,11 @@ internal sealed partial class SettingsWindow : IHistoryHost
 
     private async Task OpenHistory(HistoryPage page)
     {
-        if (!IsVisible || sourceClosed) return;
+        if (!IsVisible || !HistoryPresent || sourceClosed) return;
         var ready = formats ??= ResolveFormats();
         if (!ready.IsCompleted) page.WaitForFormats();
         var resolved = await ready;
-        if (sourceClosed || page != historyPage || !IsVisible || page.IsOpen) return;
+        if (sourceClosed || page != historyPage || !IsVisible || !HistoryPresent || page.IsOpen) return;
         historyFormat = resolved;
         historySources = Sources();
         historySnapshot = Host.Snapshot;
@@ -250,7 +251,7 @@ internal sealed partial class SettingsWindow : IHistoryHost
                 UpdateHistoryVisibility();
             }, () => IntPtr.Zero, _ => { }, Dispatcher);
         }
-        bool live = visible && !historyCovered;
+        bool live = visible && !historyCovered && HistoryPresent;
         historyPage?.SetLive(live && taskDetail == null);
         taskDetail?.SetLive(live);
     }

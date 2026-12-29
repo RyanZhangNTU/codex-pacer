@@ -197,10 +197,24 @@ final class TaskAlertSoundPolicyTests: XCTestCase {
     func testSeparateApprovalPromptsInOneTurnCanReuseTheHookRoutingID() throws {
         var policy = TaskAlertSoundPolicy()
         let id = LocalActivityReader.approvalPrefix + thread + ":turn"
-        let first = try item(request(id, kind: .approval))
-        let second = try item(request(id, kind: .approval, offset: 4))
+        var attention = AttentionPolicy()
+        func approval(at offset: Double) throws -> Item {
+            let call = request(id, kind: .approval, offset: offset)
+            let notices = attention.requestNotices([call])
+            XCTAssertEqual(notices.map(\.taskRequestID), [id])
+            XCTAssertTrue(attention.requestNotices([call]).isEmpty)
+            let row = ActivityTaskRowPresentation(activity: call.activity, unread: false, at: call.detectedAt)
+            let notice = try XCTUnwrap(notices.first)
+            return try XCTUnwrap(Item(notice: notice, rows: [row], requests: [call]))
+        }
+        let first = try approval(at: 0)
+        let second = try approval(at: 4)
         XCTAssertNotNil(policy.consume([first], enabled: true, uptime: 0))
         XCTAssertNil(policy.consume([first], enabled: true, uptime: 2))
         XCTAssertNotNil(policy.consume([second], enabled: true, uptime: 4))
+        XCTAssertNil(policy.consume([second], enabled: true, uptime: 6))
+        let restored = request(id, kind: .approval, offset: 8)
+        XCTAssertTrue(attention.requestNotices([restored.suppressingNotice()]).isEmpty)
+        XCTAssertTrue(attention.requestNotices([restored]).isEmpty)
     }
 }

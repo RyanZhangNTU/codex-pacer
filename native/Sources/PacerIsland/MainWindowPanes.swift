@@ -411,7 +411,7 @@ struct SettingsNotificationsPane: View {
         return HStack(spacing: 3) {
             Text(model.deepseekCurrency.symbol).foregroundStyle(.secondary)
             TextField(label, value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } }),
-                      format: .number.precision(.fractionLength(0...2)), prompt: Text(L10n.text("reminders.amount_auto", shown)))
+                      format: DeepSeekAmountFormat(), prompt: Text(L10n.text("reminders.amount_auto", shown)))
                 .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 76).labelsHidden().id(model.deepseekCurrency)
         }
         .font(.system(size: 12))

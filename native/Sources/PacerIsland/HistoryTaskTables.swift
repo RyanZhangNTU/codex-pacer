@@ -25,7 +25,8 @@ struct HistoryTaskTables: View {
     var body: some View {
         let sort = state.taskQuery.sort
         let running = list.offset == 0 ? list.running : []
-        let columns = TaskColumn.all(width, sorted: sort.column)
+        let quota = TaskColumn.quota(for: Set(running.map(\.provider) + list.rows.map(\.provider)))
+        let columns = TaskColumn.all(width, sorted: sort.column, quota: quota)
         LazyVStack(alignment: .leading, spacing: 22) {
             // Running tasks stay on top whatever the sort, and refresh as they work.
             if !running.isEmpty { HistoryTasks(state: state, title: historyLabel("runningNow"), tasks: running, columns: columns) }
