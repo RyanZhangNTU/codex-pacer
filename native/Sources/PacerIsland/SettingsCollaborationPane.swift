@@ -260,7 +260,9 @@ struct SettingsCollaborationPane: View {
             }
             MainCard(title: L10n.text("collab.section.limits")) {
                 CardRow(title: L10n.text("collab.concurrency"), detail: L10n.text("collab.concurrency.hint")) {
-                    menu("collab.concurrency", binding(\.maxConcurrent), Settings.concurrencyChoices.map { ($0, String($0)) })
+                    menu("collab.concurrency", binding(\.maxConcurrent), Settings.concurrencyChoices.map {
+                        ($0, $0 == 0 ? L10n.text("collab.concurrency.unlimited") : String($0))
+                    })
                 }
                 CardRow(title: L10n.text("collab.quota_floor"), detail: L10n.text("collab.quota_floor.hint")) {
                     menu("collab.quota_floor", binding(\.quotaFloor),

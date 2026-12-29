@@ -66,6 +66,8 @@ internal static class PreferencesCodec
         foreach (string key in new[] { "islandHideMode", "settingsLayoutTab" })
             if (root[key] != null && (root[key] is not JsonValue choice || !choice.TryGetValue<string>(out _))) root.Remove(key);
         if (root["taskbarMode"] is not JsonValue taskbar || !taskbar.TryGetValue<bool>(out _)) root.Remove("taskbarMode");
+        string concurrencyKey = version == 1 ? "codexDelegationConcurrency" : DelegationPair + "concurrency";
+        if (root[concurrencyKey] is not JsonValue concurrency || !concurrency.TryGetValue<int>(out _)) root.Remove(concurrencyKey);
         DesktopPreferences value;
         if (version == 1)
         {

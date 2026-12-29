@@ -2411,7 +2411,7 @@ actor EngineRuntime {
             value.runsFolder = ClaudeCodexDelegation.root(home: claudeHome).path
             codexDelegationStatusCache = (date, value)
         }
-        value.limit = codexDelegationSettings.maxConcurrent ?? 3
+        value.limit = ClaudeCodexDelegation.Settings.concurrencyLimit(codexDelegationSettings.maxConcurrent)
         value.login = codexDelegationCheck.login; value.version = codexDelegationCheck.version
         value.checking = codexDelegationCheck.checking ? true : nil
         value.models = codexDelegationCheck.models; value.defaultModel = codexDelegationCheck.defaultModel

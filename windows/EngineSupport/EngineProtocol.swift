@@ -452,6 +452,7 @@ struct EngineCodexDelegationSettings: Codable, Equatable, Sendable {
     var worktree: Bool?
     var instructions: String?
     var memory: Bool?
+    /// 1–4 runs, 0 for No Limit. Missing or unknown values use 3.
     var maxConcurrent: Int?
     /// 10 or 20 percent; absent never holds runs back.
     var quotaFloor: Int?

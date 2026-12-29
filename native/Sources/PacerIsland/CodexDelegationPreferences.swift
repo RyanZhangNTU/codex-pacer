@@ -81,7 +81,9 @@ struct CodexDelegationPreferences: Equatable {
         worktree = defaults.bool(forKey: Self.worktreeKey)
         instructions = String((defaults.string(forKey: Self.instructionsKey) ?? "").prefix(Settings.instructionsLimit))
         memory = defaults.bool(forKey: Self.memoryKey)
-        maxConcurrent = (defaults.object(forKey: Self.concurrencyKey) as? Int).filter { Settings.concurrencyChoices.contains($0) } ?? 3
+        // UserDefaults also bridges false to Int(0).
+        let limit = defaults.object(forKey: Self.concurrencyKey) as? NSNumber
+        maxConcurrent = Settings.concurrencyLimit(limit.flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0 as? Int })
         quotaFloor = (defaults.object(forKey: Self.quotaFloorKey) as? Int).filter { Settings.quotaFloorChoices.contains($0) } ?? 0
         introDone = defaults.bool(forKey: Self.introDoneKey)
         introRan = defaults.bool(forKey: Self.introRanKey)

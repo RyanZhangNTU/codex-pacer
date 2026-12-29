@@ -109,6 +109,33 @@ internal static class DelegationRowChecks
             Check(stops[0].IsEnabled && stopPeer.IsEnabled() && stopPeer.GetName() == "Stop this Codex run", "Stop stays available without a task link");
             ((IInvokeProvider)stopPeer.GetPattern(PatternInterface.Invoke)!).Invoke();
             await PresentationWait.UntilAsync(() => stopped == running.Id, "Stop must reach the running job without opening the task");
+
+            var live = Enumerable.Range(1, 20).Select(i => running with { Id = $"run-{i}", Title = $"Run {i}" }).ToArray();
+            void CheckRuns(EngineTaskRow value, string[] expected)
+            {
+                row.Update(value, null);
+                var children = row.Delegations.Children.OfType<Grid>();
+                Check(children.Select(line => line.Tag).OfType<EngineTaskRow>().Select(run => run.Id).SequenceEqual(expected),
+                    "The longest-running jobs keep their Stop buttons");
+                var summary = children.SingleOrDefault(line => line.Tag as string == TaskRow.FoldedTag);
+                Check(summary?.Children.OfType<TextBlock>().Single().Text == value.DelegationsFolded
+                    && row.Height == TaskRow.TwoLineHeight + expected.Length * TaskRow.DelegationHeight
+                        + (summary == null ? 0 : TaskRow.FoldedHeight) + TaskRow.DelegationRailBottom,
+                    "The row measures just its visible runs and summary");
+            }
+            CheckRuns(parent with { DelegatedText = "Codex 4", Delegations = live[..4], DelegationsFolded = null },
+                ["run-1", "run-2", "run-3", "run-4"]);
+            var five = parent with { DelegatedText = "Codex 5", Delegations = live[..5], IslandDelegationCount = 3, DelegationsFolded = "2 more running" };
+            CheckRuns(five, ["run-1", "run-2", "run-3"]);
+            var many = five with { DelegatedText = "Codex 20", Delegations = live, DelegationsFolded = "17 more running" };
+            CheckRuns(many, ["run-1", "run-2", "run-3"]);
+            double width = row.IdealWidth();
+            var wide = live.Select(run => run.Id == "run-4" ? run with { Title = new string('W', 60) } : run).ToArray();
+            row.Update(many with { Delegations = wide }, null);
+            Check(row.IdealWidth() == width, "A folded run cannot widen the panel");
+            CheckRuns(many with { DelegatedText = "Codex 19", Delegations = wide.Where(run => run.Id != "run-2").ToArray(),
+                DelegationsFolded = "16 more running · 1 more finished" }, ["run-1", "run-3", "run-4"]);
+            Check(row.IdealWidth() > width, "The fourth run contributes to width once it moves up");
             Console.WriteLine("PASS Codex for Claude rows: on-line readings, final speed and time, hover-only Stop, details for screen readers, folded older runs, no hover popups");
         }
         finally { window.Close(); }

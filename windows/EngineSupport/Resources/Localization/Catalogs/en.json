@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "a6128f1be79bad5686a61f2b2454f3550137a71fae5fcd7fb9e6c6edceb7f99d",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "edd1aa5196084fdaf8daca13e60ab8ddc982e6bacc020607a2f9ec4d2bfd9c12",
     "windows/EngineSupport/Resources/Localization/en.json": "effebbae071c1f83859f5d387328289b9e092e1a9c42b77dde20b2996b24dd97"
   },
   "strings": {
@@ -326,6 +326,7 @@
     "collab.codex_default": "Codex default: %@",
     "collab.concurrency": "Most runs at once",
     "collab.concurrency.hint": "Across all Claude sessions",
+    "collab.concurrency.unlimited": "No Limit",
     "collab.day": "1 day",
     "collab.days": "%d days",
     "collab.done": "Done",
@@ -733,6 +734,8 @@
     "delegation.mode.review": "Review",
     "delegation.mode.task": "Task",
     "delegation.read_only": "Read only",
+    "delegation.running_ended": "%1$d more running \u00b7 %2$d more ended",
+    "delegation.running_finished": "%1$d more running \u00b7 %2$d more finished",
     "delegation.status.failed": "Failed",
     "delegation.status.ok": "Done",
     "delegation.status.stopped": "Stopped",

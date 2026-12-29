@@ -275,7 +275,7 @@ internal sealed record EngineTaskRow(string Id, string Provider, string Title, s
     IReadOnlyList<EngineSubagentLine>? SubagentLines = null, string? SubagentsFolded = null,
     // On a Codex for Claude run's row: its mode as a tag (task, review, follow-up).
     string? ModeTag = null, EngineContextLevel? ContextLevel = null, double? CompactingSince = null,
-    HistorySpeed SpeedMode = HistorySpeed.Unspecified);
+    HistorySpeed SpeedMode = HistorySpeed.Unspecified, int? IslandDelegationCount = null);
 /// One subagent under its task: its own row for the icon and ring, its state
 /// (running, approval, input, completed, failed, stopped, unknown), its speed while it writes,
 /// and its time or how it ended. Its line shows its type and name as tags, its title,

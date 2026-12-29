@@ -55,13 +55,19 @@ public enum ClaudeCodexDelegation {
         public var instructions: String?
         /// Codex's memories are read and written.
         public var memory: Bool
+        /// Across Claude sessions. Zero removes only the run count limit.
         public var maxConcurrent: Int
         /// Percent of Codex quota left below which runs don't start; nil never holds them back.
         public var quotaFloor: Int?
         public static let recordsHourChoices = [2, 6, 12, 24, 48, 72, 168]
-        public static let concurrencyChoices = [1, 2, 3, 4]
+        public static let concurrencyChoices = [1, 2, 3, 4, 0]
         public static let quotaFloorChoices = [10, 20]
         public static let instructionsLimit = 4000
+
+        public static func concurrencyLimit(_ value: Int?) -> Int {
+            guard let value, concurrencyChoices.contains(value) else { return 3 }
+            return value
+        }
 
         public init(codex: String? = nil, model: String? = nil, effort: String? = nil, fast: Bool? = nil, trigger: Trigger = .ask,
                     records: Records = .turn, recordsHours: Int = 24, sandbox: Sandbox = .workspaceWriteNetwork, worktree: Bool = false,
@@ -71,7 +77,7 @@ public enum ClaudeCodexDelegation {
             self.sandbox = sandbox; self.worktree = worktree; self.memory = memory
             let text = instructions?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             self.instructions = text.isEmpty ? nil : String(text.prefix(Self.instructionsLimit))
-            self.maxConcurrent = Self.concurrencyChoices.contains(maxConcurrent) ? maxConcurrent : 3
+            self.maxConcurrent = Self.concurrencyLimit(maxConcurrent)
             self.quotaFloor = quotaFloor.flatMap { Self.quotaFloorChoices.contains($0) ? $0 : nil }
         }
 

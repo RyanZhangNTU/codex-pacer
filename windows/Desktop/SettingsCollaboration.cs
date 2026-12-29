@@ -281,7 +281,8 @@ internal sealed partial class SettingsWindow
                 id: "settings.collaboration.instructions_row"), memory));
 
         delegationConcurrency = DelegationMenu("concurrency", ui.Text("collab.concurrency"),
-            DesktopPreferences.DelegationConcurrency.Select(value => (value.ToString(), value.ToString())), (p, value) => p with { CodexDelegationConcurrency = int.Parse(value) }, 70);
+            DesktopPreferences.DelegationConcurrency.Select(value => (value.ToString(), value == 0 ? ui.Text("collab.concurrency.unlimited") : value.ToString())),
+            (p, value) => p with { CodexDelegationConcurrency = int.Parse(value) }, 90);
         delegationQuotaFloor = DelegationMenu("quota_floor", ui.Text("collab.quota_floor"),
             DesktopPreferences.DelegationQuotaFloors.Select(value => (value.ToString(), value == 0 ? ui.Text("collab.quota_floor.none") : value + "%")),
             (p, value) => p with { CodexDelegationQuotaFloor = int.Parse(value) }, 90);

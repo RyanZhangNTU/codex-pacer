@@ -25,7 +25,7 @@ struct TaskPagerView: View {
         return max(full, rows.map(height).reduce(0, +) + CGFloat(max(0, rows.count - 1)) * rowSpacing)
     }
     private func height(_ row: ActivityTaskRowPresentation) -> CGFloat {
-        rowHeight + subagentHeight(row) + DelegationList.height(row.delegations.count, folded: row.foldedDelegations != nil)
+        rowHeight + subagentHeight(row) + DelegationList.height(row.islandDelegations.count, folded: row.islandDelegationsFolded != nil)
     }
     /// A task's subagent lines show with its subagents field.
     private func subagentHeight(_ row: ActivityTaskRowPresentation) -> CGFloat {
@@ -76,8 +76,8 @@ struct TaskPagerView: View {
                                 SubagentList(lines: row.subagentLines, folded: row.foldedSubagents, enabled: model.canOpen(activity),
                                              open: { model.open(activity) })
                             }
-                            if !row.delegations.isEmpty || row.foldedDelegations != nil {
-                                DelegationList(rows: row.delegations, folded: row.foldedDelegations, enabled: model.canOpen(activity),
+                            if !row.islandDelegations.isEmpty || row.islandDelegationsFolded != nil {
+                                DelegationList(rows: row.islandDelegations, folded: row.islandDelegationsFolded, enabled: model.canOpen(activity),
                                                open: { model.open(activity) }, stop: { run in Task { await model.stopDelegation(run) } })
                             }
                         }

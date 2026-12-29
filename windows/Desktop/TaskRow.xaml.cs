@@ -27,13 +27,18 @@ public partial class TaskRow : Button
     /// Rows with one line are 38 points tall, two lines 54.
     internal const double TwoLineHeight = 54, OneLineHeight = 38;
     /// Each Codex for Claude run under a Claude task takes one 30-point line, the
-    /// older ended runs folded together a 22-point one; the rail ends 4 points below the last.
+    /// folded runs share a 22-point one; the rail ends 4 points below the last.
     internal const double DelegationHeight = 30, FoldedHeight = 22, DelegationRailBottom = 4;
+    private static IEnumerable<EngineTaskRow> IslandDelegations(EngineTaskRow row)
+    {
+        var runs = row.Delegations ?? [];
+        return row.IslandDelegationCount is int count ? runs.Take(count) : runs;
+    }
     internal static double RowHeight(PanelOptions? options) => options?.OneLine == true ? OneLineHeight : TwoLineHeight;
     /// The row with the runs listed under it.
     internal static double RowHeight(EngineTaskRow value, PanelOptions? options)
     {
-        int runs = value.Delegations?.Count ?? 0; bool folded = value.DelegationsFolded != null;
+        int runs = IslandDelegations(value).Count(); bool folded = value.DelegationsFolded != null;
         return RowHeight(options) + SubagentHeight(value, options)
             + (runs == 0 && !folded ? 0 : runs * DelegationHeight + (folded ? FoldedHeight : 0) + DelegationRailBottom);
     }
@@ -284,17 +289,15 @@ public partial class TaskRow : Button
     }
     /// One line per run: its mode as a tag, Claude's label, then speed, time and
     /// model with effort; no hover card. Screen readers get the run's details as
-    /// help text. Clicking the line opens the Claude task, like the row. Every
-    /// running run and the most recent ended ones show; the older ended runs fold
-    /// into one short line above them that says how many, and how many failed.
+    /// help text. Clicking the line opens the Claude task, like the row.
     private void BuildDelegations(EngineTaskRow value, PanelOptions? options)
     {
         int index = 0;
-        var runs = showsDelegations ? value.Delegations : null;
+        IEnumerable<EngineTaskRow> runs = showsDelegations ? IslandDelegations(value) : [];
         string? folded = showsDelegations ? value.DelegationsFolded : null;
-        Runs.Visibility = runs is { Count: > 0 } || folded != null ? Visibility.Visible : Visibility.Collapsed;
+        Runs.Visibility = runs.Any() || folded != null ? Visibility.Visible : Visibility.Collapsed;
         if (folded != null) PlaceLine(Delegations, index++, FoldedLine(folded));
-        foreach (var run in runs ?? [])
+        foreach (var run in runs)
         {
             var state = new TaskRowState(run, options, ui);
             var line = ChildLine(Delegations, index, state, run, run.ModeTag, null, run.Title, RunActive(run), run.RateText, run.RateIsFresh, null, null, run.TurnTime,
@@ -407,8 +410,7 @@ public partial class TaskRow : Button
     }
     /// Marks the folded line among the run lines; read by the presentation checks.
     internal const string FoldedTag = "folded";
-    /// The older ended runs as one quiet line: an ellipsis in the icon column and
-    /// how many, and how many failed. Clicking it opens the Claude task, like a run line.
+    /// The other runs share one summary. Clicking it opens the Claude task, like a run line.
     private Grid FoldedLine(string text)
     {
         var line = new Grid { Height = FoldedHeight, Tag = FoldedTag, Background = Brushes.Transparent };
@@ -566,7 +568,7 @@ public partial class TaskRow : Button
             + (typeTag != null || nameTag != null ? TaskLinePanel.TagGap : 0) + Math.Clamp(Text(title, 12, FontWeights.SemiBold), TaskLinePanel.TitleMinimum, 220)
             + (readings.Length > 0 ? TaskLinePanel.Gap + Text(readings, 11, FontWeights.Medium) : 0) + SpeedMark.Advance(mode, 11) + 4 + 6;
         double runs = showsDelegations && row.DelegationsFolded != null ? 22 + 12 + 20 + 8 + Text(row.DelegationsFolded, 11, FontWeights.Medium) + 6 : 0;
-        foreach (var run in showsDelegations ? row.Delegations ?? [] : [])
+        foreach (var run in showsDelegations ? IslandDelegations(row) : [])
             runs = Math.Max(runs, Child(run.ModeTag, null, run.Title,
                 ChildReadings(run.RateText, run.CompactingSince != null ? run.Status : null, run.TurnTime, run.Model + (run.Effort == null ? "" : " " + run.Effort)),
                 run.SpeedMode));

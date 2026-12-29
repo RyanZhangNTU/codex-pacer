@@ -8,6 +8,7 @@
 - Mac and Windows: **History** is now **Quota**. It adds the last 24 hours, the last week's 5-hour windows and past cycles, and estimates what the weekly limits of Codex, Claude and Antigravity are worth at API prices and how many tokens they cover.
 - Mac and Windows: In **General → History**, import earlier records, choose how long to keep them (one year by default) or clear them. Records stay on this computer and hold no conversation text, titles or commands.
 - Mac and Windows: The model list and API prices stay current without an app update while automatic update checks are on.
+- Mac and Windows: Choose **No Limit** in **Settings → Collaboration** to let Claude start more than four Codex runs at once.
 - Mac and Windows: When Codex asks to use an app, Pacer reminds you like it does for other approvals. A second approval in the same turn gets its own reminder, and Codex tasks on SSH hosts that wait for you are recognized sooner.
 - Mac and Windows: **Position & Expand → Display → Follow Pointer** moves the island to the display you're using ([#389](https://github.com/RyanZhangNTU/codex-pacer/issues/389)).
 - Mac and Windows: DeepSeek accounts billed in US dollars show their balance, spend, budgets and reminders in dollars ([#369](https://github.com/RyanZhangNTU/codex-pacer/issues/369)).

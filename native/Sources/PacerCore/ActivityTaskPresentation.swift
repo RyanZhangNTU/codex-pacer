@@ -224,8 +224,7 @@ public struct ActivityTaskRowPresentation: Sendable {
     public var modeTag: String? { delegation.map { Self.modeText($0.mode) } }
     /// The Codex for Claude runs of this Claude task still running.
     public let delegatedCount: Int
-    /// Its run lines, oldest first, when `TaskPresentationOptions.showsDelegationRows` is on:
-    /// every running run, then the most recent ended ones, `delegationLineLimit` lines in all.
+    /// Keep every live run for Overview and fill any remaining island lines with recent endings.
     public let delegations: [ActivityTaskRowPresentation]
     /// The older ended runs folded into one line above them.
     public let foldedDelegations: FoldedDelegations?
@@ -245,8 +244,20 @@ public struct ActivityTaskRowPresentation: Sendable {
     /// Lines under a task; dots in a two-line row and in a one-line row.
     public static let subagentLineLimit = 3, subagentDotLimit = 8, compactSubagentDotLimit = 5
     public var delegatedCountText: String { L10n.text("delegation.badge", delegatedCount) }
-    /// How many run lines a Claude task shows; running runs always show, up to the runs allowed at once.
+    /// Recent endings fill up to three lines. Four live runs all fit. Beyond
+    /// four, keep Stop on the three longest-running jobs as new ones start.
     public static let delegationLineLimit = 3
+    public var islandDelegations: ArraySlice<ActivityTaskRowPresentation> {
+        delegatedCount > 4 ? delegations.prefix(Self.delegationLineLimit) : delegations[...]
+    }
+    public var islandDelegationsFolded: String? {
+        let extra = delegations.count - islandDelegations.count
+        guard extra > 0 else { return foldedDelegations?.text }
+        guard let folded = foldedDelegations else { return L10n.text("overview.more_running", extra) }
+        let key = folded.failed > 0 || folded.stopped > 0 ? "delegation.running_ended" : "delegation.running_finished"
+        let summary = L10n.text(key, extra, folded.ended)
+        return folded.failed > 0 ? summary + " · " + L10n.text("overview.failed_count", folded.failed) : summary
+    }
     public struct FoldedDelegations: Equatable, Sendable {
         public let ended: Int
         /// Failed or timed out, and stopped; a stopped run was stopped on purpose, so it is no failure.
@@ -362,7 +373,7 @@ public struct ActivityTaskRowPresentation: Sendable {
     public static func isRunningDelegation(_ activity: SessionActivity) -> Bool {
         activity.codexDelegation?.status == .running && ![.completed, .interrupted].contains(activity.phase)
     }
-    /// Every running run and the most recent ended ones, up to `delegationLineLimit`, oldest first.
+    /// All live runs and any recent endings that fit, oldest first.
     static func shownDelegations(_ runs: [SessionActivity]) -> [SessionActivity] {
         let running = Set(runs.filter(isRunningDelegation).map(\.id))
         let recent = Set(runs.filter { !running.contains($0.id) }.suffix(max(0, delegationLineLimit - running.count)).map(\.id))
@@ -675,8 +686,7 @@ public struct ActivityTaskPresentation: Sendable {
         let running = Set(overview.running.map(\.id))
         let tasks = rows.filter { running.contains($0.activity.id) }.map { row in
             let ring = unfinished(row.progressRing)
-            let helpers = groups.first { $0.primary.id == row.activity.id }?.delegations.filter(ActivityTaskRowPresentation.isRunningDelegation).count ?? 0
-            return HeaderActivity.TaskShare(provider: row.activity.provider, fraction: ring?.fraction, stale: ring?.stale ?? false, helpers: helpers)
+            return HeaderActivity.TaskShare(provider: row.activity.provider, fraction: ring?.fraction, stale: ring?.stale ?? false, helpers: row.delegatedCount)
         }
         var value = HeaderActivity(core: core, activeCount: active, orbit: orbit, attention: attention, ending: ending, progress: progress,
             tasks: tasks)

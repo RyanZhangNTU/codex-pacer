@@ -193,6 +193,12 @@ final class ClaudeRemoteSetupContractTests: XCTestCase {
         let options = try XCTUnwrap(privateFields["settings"] as? [String: Any])
         XCTAssertEqual(options["instructions"] as? String, "PRIVATE sentinel")
         for key in ["codex", "command", "codexHome", "quotaFloor"] { XCTAssertNil(options[key]) }
+        var unlimited = original.settings
+        unlimited.maxConcurrent = 0
+        let choice = ClaudeRemoteSetup.Delegation(settings: unlimited, remoteCodexHome: nil)
+        XCTAssertNotEqual(choice.digest(adapter: base), digest)
+        let payload = try XCTUnwrap(try envelope(choice)["delegation"] as? [String: Any])
+        XCTAssertEqual((payload["settings"] as? [String: Any])?["maxConcurrent"] as? Int, 0)
         let arguments = try ClaudeRemoteSetup.arguments(target: target)
         let publicPayload = try XCTUnwrap(arguments.last?.split(separator: " ").last.flatMap { Data(base64Encoded: String($0)) })
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: publicPayload) as? [String: Any])
