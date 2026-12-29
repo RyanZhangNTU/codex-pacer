@@ -11,6 +11,8 @@ struct HistoryPrices: Equatable, Sendable {
         let first, last: Int
         let start, reset: Int
         let dollars: Double
+        /// Request times covered by the reading, including the last observation of an early reset.
+        var valid: Range<Int>
     }
     private(set) var windows: [Window] = []
 
@@ -19,12 +21,16 @@ struct HistoryPrices: Equatable, Sendable {
     /// flicker and the days that used it keep their rollups.
     init(_ estimates: [HistoryQuotaEstimator], keeping old: Self = .init()) {
         for estimate in estimates where estimate.minutes == 10080 {
+            guard let first = estimate.cycles.first?.first.at else { continue }
             for cycle in estimate.cycles {
                 guard let point = cycle.point else { continue }
                 let known = old.dollars(cycle, meter: estimate.meter, scope: estimate.scope)
+                let from = max(cycle.start, cycle.interrupted ? cycle.first.at : first)
+                let until = cycle.interrupted ? cycle.last.at + 1 : cycle.reset
                 windows.append(Window(meter: estimate.meter, scope: estimate.scope, first: cycle.first.at,
                                       last: cycle.interrupted ? cycle.last.at : cycle.reset, start: min(cycle.start, cycle.first.at),
-                                      reset: cycle.reset, dollars: known.flatMap { abs(point / $0 - 1) < 0.005 ? $0 : nil } ?? point))
+                                      reset: cycle.reset, dollars: known.flatMap { abs(point / $0 - 1) < 0.005 ? $0 : nil } ?? point,
+                                      valid: from..<max(from, until)))
             }
         }
     }

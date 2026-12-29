@@ -61,12 +61,20 @@ struct HistoryPane: View {
 
     var body: some View {
         HistoryScreen(state: state, model: model, openRecording: openRecording)
-            .onAppear { connect() }
+            .onAppear {
+                if state.pane == .stats, let display = model.statsDisplay {
+                    state.update { $0.metric = display.metric; $0.grouping = display.grouping; $0.axis = display.axis }
+                }
+                connect()
+            }
             .onChange(of: Sources(model)) { connect() }
             .onChange(of: windowActive) { _, active in
                 if active { state.refresh() }
             }
-            .onDisappear { state.leave() }
+            .onDisappear {
+                if state.pane == .stats { model.statsDisplay = (state.query.metric, state.query.grouping, state.query.axis) }
+                state.leave()
+            }
     }
 }
 

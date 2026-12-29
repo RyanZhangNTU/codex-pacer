@@ -393,7 +393,7 @@ final class HistoryPageTests: XCTestCase {
         let recorder = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { start })
         model.historyRecorder = recorder
         let source = recorder.bind(.codex, home: root)
-        let state = HistoryPageState()
+        var state = HistoryPageState()
         let size = CGSize(width: 759, height: 660)
         func pane(active: Bool, visible: Bool = true) -> some View {
             VStack {
@@ -425,14 +425,19 @@ final class HistoryPageTests: XCTestCase {
         let refreshed = try await loaded()
         XCTAssertEqual(refreshed.usage?.tasks, 1)
 
+        state.update { $0.metric = .tokens; $0.grouping = .model; $0.axis = .hour }
         host.rootView = pane(active: true, visible: false)
         host.layoutSubtreeIfNeeded()
         await Task.yield()
         XCTAssertNil(state.page)
         try await recorder.clear()
+        state = HistoryPageState()
         host.rootView = pane(active: true)
         let reopened = try await loaded()
         XCTAssertNil(reopened.usage)
+        XCTAssertEqual(state.query.metric, .tokens)
+        XCTAssertEqual(state.query.grouping, .model)
+        XCTAssertEqual(state.query.axis, .hour)
     }
 
     func testActivatingTheWindowKeepsTheTaskListPage() async throws {
@@ -629,6 +634,56 @@ final class HistoryPageTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(200))
         host.layoutSubtreeIfNeeded()
         XCTAssertTrue(elements(host).contains { $0.accessibilityLabel?() == week.accessibilityLabel })
+    }
+
+    func testStatsDisplayChoicesSurvivePendingReadsAndReopening() async throws {
+        actor Reads {
+            var count = 0
+            func record() { count += 1 }
+        }
+        let reads = Reads(), sample = HistoryExample(), state = HistoryPageState()
+        var actions = sample.actions()
+        let load = actions.load
+        actions.load = { route in
+            await reads.record()
+            return try await load(route)
+        }
+        func check(_ expected: Int, line: UInt = #line) async {
+            await state.work?.value
+            let count = await reads.count
+            XCTAssertEqual(count, expected, line: line)
+            XCTAssertNotNil(state.page?.overview, line: line)
+        }
+        state.connect(actions, hidden: false)
+        defer { state.leave() }
+        await check(1)
+        state.update { $0.metric = .tokens }
+        await check(1)
+        state.update { $0.grouping = .model }
+        await check(1)
+        state.update { $0.axis = .hour }
+        await check(1)
+        state.update { $0.period = .month }
+        let pending = state.work
+        state.update { $0.metric = .value }
+        XCTAssertFalse(try XCTUnwrap(pending).isCancelled)
+        await check(2)
+        state.update { $0.provider = .claude }
+        await check(3)
+        state.update { $0.project = "landing-page" }
+        await check(4)
+        state.update { $0.host = "machine" }
+        await check(5)
+        state.jump(try XCTUnwrap(state.page?.overview?.back))
+        await check(6)
+        state.refresh()
+        await check(7)
+        state.leave()
+        state.connect(actions, hidden: false)
+        await check(8)
+        XCTAssertEqual(state.query.metric, .value)
+        XCTAssertEqual(state.query.grouping, .model)
+        XCTAssertEqual(state.query.axis, .hour)
     }
 
     func testNavigationLookupLifetimeAndPrivacy() async throws {
@@ -1423,6 +1478,7 @@ extension HistoryPageTests {
             state.openTask(row)
             await state.work?.value
             let page = try XCTUnwrap(state.page?.task)
+            XCTAssertEqual(state.page?.daySnapshot?.work.map(\.root), [row.id])
             XCTAssertEqual(page.requests.count, 1)
             XCTAssertEqual(page.tools.first?.name, "Read")
             if row.host != nil {

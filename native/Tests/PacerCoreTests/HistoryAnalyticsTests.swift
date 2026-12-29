@@ -933,6 +933,13 @@ extension HistoryAnalyticsTests {
             XCTAssertEqual(part.usage.runningMS, 60_000)
             XCTAssertEqual(part.usage.requests, 1)
             XCTAssertEqual(part.day, start)
+            let query = q.dayQuery(start, calendar: utc)
+            let data = try await reader.taskAnalytics(part.id, query: query, now: now, calendar: utc)
+            let detail = try XCTUnwrap(data.taskPage(part.id))
+            XCTAssertEqual(detail.task.result, .completed)
+            XCTAssertEqual(detail.task.usage, part.usage)
+            XCTAssertEqual(detail.task.origin, .delegated)
+            XCTAssertTrue(data.work.allSatisfy { $0.root == part.id })
         }
         q.range = .day(monday)
         func ids(_ query: HistoryTaskQuery, _ expected: [String], line: UInt = #line) async throws {

@@ -1907,6 +1907,7 @@ final class IslandModel: ObservableObject {
     private var appliedCodexSSH: Bool?
     private var durableAccountScope: String?
     private var lastRemoteDiscovery = Date.distantPast
+    var statsDisplay: (metric: HistoryMetric, grouping: HistoryTokenGrouping, axis: HistorySpeedAxis)?
     // Only the real app installs a recorder. Demo, tests and diagnostics stay isolated.
     var historyRecorder: HistoryRecorder? {
         didSet { historyRecorder?.setDeepSeekCurrency(deepseekCurrency) }

@@ -69,6 +69,7 @@ private final class MissingTranscripts: HistoryOriginalFiles, @unchecked Sendabl
 private extension EngineRuntime {
     func showHistoryIsland(_ island: EngineHistoryIsland) { historyQueries.island = island }
     var observingHistory: Bool { historyQueries.observer != nil }
+    var detailRoots: Set<String> { Set(historyQueries.cache.detail?.analytics.work.map(\.root) ?? []) }
     var holdsHistory: Bool {
         !historyQueries.active.isEmpty || historyQueries.cache.detail != nil || !historyQueries.cache.list.titles.isEmpty
             || historyQueries.cache.overview.today != nil
@@ -326,7 +327,7 @@ final class EngineHistoryQueryTests: XCTestCase {
         let text = try await ask(runtime, "historyTaskText", ["refreshNames": true])
         XCTAssertTrue((text["commands"] as? [String: String])?.values.contains("echo PrivateCommand") == true)
         XCTAssertTrue((text["agents"] as? [String: Object])?[agent]?["title"] as? String == "PrivateAgent")
-        try await seed(runtime, agents: true, count: 258)
+        try await seed(runtime, agents: true, delegation: .task, count: 258)
         let focused = try await ask(runtime, "historyTask", task.merging(["agent": agent, "reuse": true]) { _, b in b })
         XCTAssertTrue((focused["page"] as? Object)?["focus"] as? String == agent)
         let paged = try await ask(runtime, "historyTask", task.merging(["offset": 256, "reuse": true]) { _, b in b })
@@ -334,6 +335,8 @@ final class EngineHistoryQueryTests: XCTestCase {
         XCTAssertEqual(paged["revision"] as? String, taskRevision)
         let changed = try await ask(runtime, "historyTask", taskPoll)
         XCTAssertEqual((changed["page"] as? Object)?["count"] as? Int, 258)
+        let roots = await runtime.detailRoots
+        XCTAssertEqual(roots, [id])
         XCTAssertNotEqual(changed["revision"] as? String, taskRevision)
         let later = try await ask(runtime, "historyTasks", poll)
         XCTAssertNotEqual(later["revision"] as? String, revision)

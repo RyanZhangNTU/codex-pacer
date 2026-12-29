@@ -367,6 +367,8 @@ package struct HistoryAnalytics: Sendable {
     let calendar: Calendar
     let pricing: HistoryPricing
     let work: [HistoryWork]
+    var taskRead: TaskRead?
+    var taskWindows: [HistoryQuotaMeter: [HistoryPrices.Window]] = [:]
     let allowances: [HistoryQuotaEstimator]
     /// Known already, for data without quota readings.
     let points: [HistoryQuotaMeter: HistoryQuotaPoint]
@@ -498,7 +500,10 @@ package struct HistoryAnalytics: Sendable {
                 else if s.provider == .deepseek { value.partial = true }
                 if let cost = r.creditMicros { value.credits = (value.credits ?? 0) + Double(cost) / 1e6 }
                 let meter = HistoryQuotaMeter(s.provider, model: r.model), cycle = cycles[meter], known = points[meter]
-                if cycle != nil || known != nil {
+                if let windows = taskWindows[meter] {
+                    let point = windows.last { $0.scope == r.scope && $0.valid.contains(r.at) }?.dollars
+                    share.add(pricing.share(r, provider: s.provider, point: point))
+                } else if cycle != nil || known != nil {
                     // A task that also used another account's quota, or ran
                     // before the first reading, has no share of its own.
                     let point = cycle?.point(at: r.at, scope: r.scope) ?? known.flatMap { $0.scope == r.scope ? $0.dollars : nil }
@@ -534,7 +539,7 @@ package struct HistoryAnalytics: Sendable {
 extension HistoryRecorder {
     /// Call only on demand. The returned snapshot is immutable and safe to project
     /// off the main actor. The lookback covers seven preceding cycles and comparisons.
-    /// `shared`: quota shares as the lists show them, for a task's page.
+    /// `shared`: apply the same weekly prices as the lists.
     package func analytics(_ query: HistoryQuery, now: Date, calendar: Calendar = .current, shared: Bool = false) async throws -> HistoryAnalytics {
         let pricing = try HistoryPricing.current()
         let prices = shared ? try await prices(now: now, calendar: calendar, context: .init(await currentEpoch(), calendar: calendar, pricing: pricing)) : .init()

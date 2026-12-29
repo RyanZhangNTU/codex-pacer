@@ -462,6 +462,7 @@ final class HistoryOverviewTests: XCTestCase {
         use("task", today + 9 * hour, points: 3, dollars: 0.4, reset: monday + 7 * day)
         var open = segment("open", now.historyMS - 20 * minute, minutes: 20)
         open.marks.removeLast()
+        open.tools["call"] = .init(id: "call", name: "Read", start: now.historyMS)
         open.requests["open"] = .init(id: "open", at: now.historyMS - 10 * minute, model: open.model,
                                       tokens: .init(input: 50_000, read: 0, write: 0, output: 0), scope: scope)
         recorder.queue.sync { recorder.store.edit(HistoryStore.day(open.start)) { $0.segments["open"] = open } }
@@ -469,9 +470,11 @@ final class HistoryOverviewTests: XCTestCase {
         func shares(_ now: Date) async throws -> [Double] {
             let list = try await recorder.taskIndex(.init(), now: now, calendar: calendar)
             let page = try await recorder.analytics(.init(.day, anchor: now), now: now, calendar: calendar, shared: true).taskPage("task")
+            let detail = try await recorder.taskAnalytics("task", query: .init(.day, anchor: now), now: now, calendar: calendar)
             let overview = try await recorder.today(now: now, calendar: calendar)
             let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: calendar)
             return [try XCTUnwrap(list.rows.first { $0.id == "task" }?.usage.estimatedPoints), try XCTUnwrap(page?.task.usage.estimatedPoints),
+                    try XCTUnwrap(detail.taskPage("task")?.task.usage.estimatedPoints),
                     try XCTUnwrap(overview.ended.first { $0.id == "task" }?.usage.estimatedPoints),
                     try XCTUnwrap(week.quota.first?.locals.compactMap { $0 }.last)]
         }
@@ -490,12 +493,76 @@ final class HistoryOverviewTests: XCTestCase {
         let other = try await running([.claude: .init(scope: "other", dollars: 1)])
         XCTAssertNil(other, "The point belongs to another account")
 
-        // A limit that proves higher counts within the hour, on days already read too.
+        // Refresh the open page before a list can renew the shared estimate.
+        let query = HistoryQuery(.day, anchor: now)
+        let initial = try await recorder.taskAnalytics("open", query: query, now: now, calendar: calendar)
+        let context = HistoryRollupCache.Context(await recorder.currentEpoch(), calendar: calendar, pricing: initial.pricing)
         use("since", monday - 7 * day, points: 20, dollars: 1.6, reset: monday)
-        let soon = try await points(now + 3_000), later = try await points(now + 3_700)
+        let cached = try await recorder.taskAnalytics("open", query: query, now: now + 3_000, calendar: calendar, previous: initial)
+        XCTAssertEqual(recorder.rollupCache.prices(context)?.at, now.historyMS)
+        XCTAssertEqual(cached.taskPage("open")?.live?.turn.estimatedPoints, share)
+        let soon = try await points(now + 3_000)
         XCTAssertEqual(soon, known)
+
+        let refreshed = try await recorder.taskAnalytics("open", query: query, now: now + 3_700, calendar: calendar, previous: cached)
+        let list = try await recorder.taskIndex(.init(), now: now + 3_700, calendar: calendar)
+        let listed = try XCTUnwrap(list.running.first { $0.id == "open" }?.usage.estimatedPoints)
+        XCTAssertEqual(listed, 0.125, accuracy: 0.001)
+        XCTAssertEqual(refreshed.taskPage("open")?.live?.turn.estimatedPoints, listed)
+        let later = try await points(now + 3_700)
         XCTAssertEqual(try XCTUnwrap(later[.claude]?.dollars), 1.6, accuracy: 0.001)
         for share in try await shares(now + 3_700) { XCTAssertEqual(share, 0.5, accuracy: 0.001) }
+    }
+
+    func testTaskShareFollowsEachWeeklyWindowAcrossAReset() async throws {
+        let recorder = try await recorder([]), reset = monday + 3 * day + 4 * hour
+        recorder.bind(.claude, home: URL(fileURLWithPath: "/sample")).quota(
+            .init(buckets: [], capturedAt: now, accountScope: "demo", resetCredits: nil))
+        let scope = recorder.queue.sync { recorder.verifiedAccount(.claude)!.scope }
+        let start = reset - 6 * hour
+        recorder.queue.sync {
+            recorder.store.edit(HistoryStore.day(now.historyMS)) { $0.gaps = [:] }
+            for window in 0...1 {
+                let from = window == 0 ? start : reset
+                for i in 0...20 {
+                    let at = from + 15 * i * minute
+                    let base = HistoryStore.day(at)
+                    recorder.store.edit(base) { part in
+                        part.quota.append(.init(provider: .claude, scope: scope, window: "week", minutes: 10080,
+                                                reset: reset + window * 7 * day, at: at, used: Double(i), rollout: true))
+                        if part.segments["task"] == nil {
+                            part.segments["task"] = HistorySegment(id: "task", session: "task", provider: .claude,
+                                model: "claude-opus-5-5", start: max(start, base), last: at, partial: false,
+                                marks: start >= base ? [.init(at: start, state: .running)] : [])
+                        }
+                        part.segments["task"]?.last = at
+                        guard i > 1 else { return }
+                        let id = String(at)
+                        part.segments["task"]?.requests[id] = .init(id: id, at: at, model: "claude-opus-5-5",
+                            tokens: .init(input: (window + 1) * 250_000, read: 0, write: 0, output: 0), scope: scope)
+                    }
+                }
+            }
+        }
+        var filter = HistoryTaskQuery()
+        filter.sort = .tokens
+        let list = try await recorder.taskIndex(filter, now: now, calendar: calendar)
+        let row = try XCTUnwrap(list.rows.first)
+        let query = filter.dayQuery(row.day, through: row.last, calendar: calendar)
+        let old = try await recorder.analytics(query, now: now, calendar: calendar, shared: true)
+        let data = try await recorder.taskAnalytics(row.id, query: query, now: now, calendar: calendar)
+        let today = try await recorder.today(now: now, calendar: calendar)
+        let live = try await recorder.liveTasks([row.id], points: today.points, now: now, calendar: calendar)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let page = try XCTUnwrap(data.taskPage(row.id))
+        XCTAssertEqual(try encoder.encode(page), try encoder.encode(XCTUnwrap(old.taskPage(row.id))))
+        XCTAssertEqual(try XCTUnwrap(row.usage.estimatedPoints), 38, accuracy: 0.001)
+        XCTAssertEqual(page.task.usage.estimatedPoints, row.usage.estimatedPoints)
+        XCTAssertEqual(live.pages[row.id]?.live?.turn.estimatedPoints, row.usage.estimatedPoints)
+        recorder.queue.sync { recorder.store.edit(HistoryStore.day(now.historyMS)) { $0.segments["task"]?.last = now.historyMS - 1 } }
+        let refreshed = try await recorder.taskAnalytics(row.id, query: query, now: now, calendar: calendar, previous: data)
+        XCTAssertEqual(refreshed.taskPage(row.id)?.task.usage.estimatedPoints, row.usage.estimatedPoints)
     }
 
     /// A task can take from both of Antigravity's quotas. Each share counts

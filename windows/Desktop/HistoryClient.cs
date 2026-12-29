@@ -48,6 +48,7 @@ internal sealed class HistoryClient
     internal static HistoryClient For(EngineClient engine) => Clients.GetValue(engine, static e => new HistoryClient(e));
 
     private readonly EngineClient? engine;
+    internal HistoryStatsQuery StatsDisplay { get; set; } = new();
     private readonly Func<string, JsonElement, CancellationToken, Task<object>>? query;
     internal HistoryClient(EngineClient engine) => this.engine = engine;
     internal HistoryClient(Func<string, JsonElement, CancellationToken, Task<object>> query) => this.query = query;

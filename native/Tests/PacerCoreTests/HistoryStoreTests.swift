@@ -313,6 +313,61 @@ final class HistoryStoreTests: XCTestCase {
         }
     }
 
+    func testRemoteRecoveryEncodesAtTheSameScaleAsLiveRequests() throws {
+        let base = HistoryStore.day(now.historyMS), key = HistoryKey(secret: Data(repeating: 42, count: 32))
+        let id = key.digest("segment")
+        var segment = HistorySegment(id: id, session: key.digest("session"), provider: .claude, host: key.digest("host"),
+                                     start: base, last: base + 12_000, partial: false, transport: .ssh)
+        for i in 0..<12_000 {
+            let request = key.digest("request", String(i))
+            segment.requests[request] = .init(id: request, at: base + i, tokens: .init(output: 1))
+        }
+        func fastestEncoding(_ segment: HistorySegment) throws -> (Data, Duration) {
+            let samples = try (0..<3).map { _ in
+                let start = ContinuousClock.now
+                let data = try HistoryShard.encode(.init(segments: [id: segment]), base: base)
+                return (data, start.duration(to: .now))
+            }
+            return try XCTUnwrap(samples.min { $0.1 < $1.1 })
+        }
+        let (_, live) = try fastestEncoding(segment)
+        for request in segment.requests.keys { segment.requests[request]?.imported = true }
+        let (bytes, recovered) = try fastestEncoding(segment)
+        XCTAssertEqual(try HistoryShard.decode(bytes, base: base).segments[id], segment)
+        XCTAssertLessThan(recovered, live * 5)
+    }
+
+    func testColdStatsWalkDecodesEachAdjacentShardOnce() async throws {
+        let files = HistoryMemoryFiles(), store = HistoryStore(files), span = HistoryShard.span
+        let last = HistoryStore.day(now.historyMS), first = last - 364 * span
+        store.open(now: first)
+        let key = try XCTUnwrap(store.key)
+        for base in stride(from: first, through: last, by: span) {
+            store.edit(base) { part in
+                for provider in [AgentProvider.claude, .codex] {
+                    let scope = key.digest("quota", provider.rawValue, home.standardizedFileURL.path, "demo")
+                    part.quota.append(.init(provider: provider, scope: scope, window: key.digest("week"), minutes: 10080,
+                                            reset: base + 7 * span, at: base, used: 10))
+                }
+            }
+        }
+        store.flush(now: last)
+        let clock = (last + 4 * 3_600_000).historyDate
+        let reader = HistoryRecorder(storage: files, clock: { clock })
+        for provider in [AgentProvider.claude, .codex] {
+            reader.bind(provider, home: home).quota(.init(buckets: [], capturedAt: clock, accountScope: "demo", resetCredits: nil))
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let context = HistoryRollupCache.Context(await reader.currentEpoch(), calendar: calendar, pricing: try .current())
+        _ = try await reader.prices(now: clock, calendar: calendar, context: context)
+        reader.releaseHistoryCache()
+        let before = files.shardReads
+        _ = try await reader.overview(.init(.week, anchor: clock), now: clock, calendar: calendar)
+        // The current day is already open for writing.
+        XCTAssertEqual(files.shardReads - before, 364)
+    }
+
     func testLegacyRequestFlagsAndCreditRoundTrip() throws {
         let base = HistoryStore.day(now.historyMS)
         let key = HistoryKey(secret: Data(repeating: 42, count: 32))

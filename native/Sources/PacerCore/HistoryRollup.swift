@@ -77,6 +77,7 @@ struct HistoryDayRollup: Sendable {
     var quota: [HistoryQuotaMeter: [HistoryQuotaBar]] = [:]
     /// What a point of each weekly quota was worth at the end of the day.
     var points: [HistoryQuotaMeter: HistoryQuotaPoint] = [:]
+    var taskPrices = HistoryPrices()
     /// When each quota window first reached 100% this day, by quota and
     /// window length in minutes.
     var exhausted: [HistoryQuotaMeter: [Int: [Int]]] = [:]
@@ -193,6 +194,7 @@ extension HistoryAnalytics {
             hours.append(from..<to)
             from = to
         }
+        result.taskPrices = HistoryPrices(allowances).during(range)
         for allowance in allowances {
             if allowance.minutes == 10080 {
                 result.quota[allowance.meter] = allowance.bars(hours.map { $0.clamped(to: range) })
@@ -223,7 +225,7 @@ final class HistoryRollupCache: @unchecked Sendable {
             self.calendar = calendar; self.pricing = pricing.revision; scopes = epoch.scopes; generation = epoch.generation
         }
     }
-    private struct Entry {
+    struct Entry {
         let context: Context
         let revisions: [Int: UInt64]
         let prices: HistoryPrices
@@ -245,9 +247,11 @@ final class HistoryRollupCache: @unchecked Sendable {
         lock.withLock { shared = (context, at, backfills, prices) }
     }
 
+    func entry(_ day: Int, context: Context) -> Entry? {
+        lock.withLock { entries[day].flatMap { $0.context == context ? $0 : nil } }
+    }
     func lookup(_ day: Int, context: Context, now: Int, prices: HistoryPrices, revision: (Int) -> UInt64) -> HistoryDayRollup? {
-        lock.lock(); defer { lock.unlock() }
-        guard let entry = entries[day], entry.context == context, entry.prices == prices,
+        guard let entry = entry(day, context: context), entry.prices == prices,
               entry.rollup.complete || now < entry.rollup.end,
               entry.revisions.allSatisfy({ revision($0.key) == $0.value }) else { return nil }
         return entry.rollup
