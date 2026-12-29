@@ -198,6 +198,18 @@ final class HistoryChartTests: XCTestCase {
         }
     }
 
+    func testProjectNamesKeepRoomInTheNarrowestWindow() {
+        // The page's width in the smallest window, without the row's margins.
+        let row = 576 - 2 * TaskTable.inset
+        for metric in HistoryMetric.allCases {
+            let columns = HistoryProjectsCard.columns(metric, shares: 3, width: 576)
+            let taken = columns.reduce(0) { $0 + $1.width(services: 3) + 10 }
+            XCTAssertGreaterThanOrEqual(row - taken, 130, "\(metric)")
+        }
+        XCTAssertEqual(HistoryProjectsCard.columns(.hit, shares: 3, width: 576), [.tokens, .value, .quota, .hit])
+        XCTAssertEqual(HistoryProjectsCard.columns(.hit, shares: 3, width: 696), [.tokens, .value, .quota, .time, .hit])
+    }
+
     func testWeeklyQuotasFitAtMinimumWidth() throws {
         _ = NSApplication.shared
         let now = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 20)))

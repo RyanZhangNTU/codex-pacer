@@ -487,6 +487,11 @@ struct HistoryProjectsCard: View {
             }
         }
     }
+    /// A column nobody has a number for is left out. Cache hits show when they are charted;
+    /// in a narrow window they take the place of the task time, so project names stay readable.
+    static func columns(_ metric: HistoryMetric, shares: Int, width: CGFloat) -> [Column] {
+        [.tokens, .value] + (shares > 0 ? [.quota] : []) + (metric != .hit ? [.time] : width < 640 ? [.hit] : [.time, .hit])
+    }
     private var sorted: Column {
         switch metric {
         case .tokens: .tokens
@@ -512,11 +517,10 @@ struct HistoryProjectsCard: View {
             return x != y ? x > y : (a.project, a.host ?? "") < (b.project, b.host ?? "")
         }
         let shown = expanded ? all : Array(all.prefix(8))
-        // A column nobody has a number for is left out; cache hits show when they are charted.
         let shares = all.map { $0.services.filter { $0.usage.estimatedPoints != nil }.count }.max() ?? 0
-        let columns: [Column] = [.tokens, .value] + (shares > 0 ? [.quota] : []) + [.time] + (metric == .hit ? [.hit] : [])
         let peak = metric == .hit ? 100 : all.map(score).max() ?? 0
         WidthReader { width in
+            let columns = Self.columns(metric, shares: shares, width: width)
             MainSection(title: historyLabel("projects")) {
                 HStack(spacing: 10) {
                     ForEach(columns, id: \.self) { column in
