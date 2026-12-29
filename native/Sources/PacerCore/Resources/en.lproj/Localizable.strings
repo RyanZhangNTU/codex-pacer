@@ -866,7 +866,7 @@
 "deepseek.progress_setup.failed" = "Couldn’t configure reporting. Check the Harness data folder and retry.";
 "deepseek.progress_cleanup.conflict" = "Pacer couldn’t remove its reporting tool because its entry in cordis.patch.yml was edited. Remove both Codex Pacer marker lines and everything between them, then retry.";
 "deepseek.progress_cleanup.failed" = "Couldn’t remove the reporting tool. Check the Harness data folder and retry.";
-"deepseek.pricing_note" = "Costs are estimated on this Mac from token counts and DeepSeek’s published prices: doubled on Beijing weekdays 09:00–12:00 and 14:00–18:00, off-peak on weekends and 2026 public holidays (make-up working days count as weekends, so this is an estimate). Web search costs ¥5 per 1,000 calls from 1 Nov 2026. Only DeepSeek’s own channels are estimated; your platform bill is authoritative.";
+"deepseek.pricing_note" = "Costs are estimated on this Mac from token counts and DeepSeek’s published prices: doubled on Beijing weekdays 09:00–12:00 and 14:00–18:00, off-peak on weekends and Chinese public holidays (make-up working days count as weekends, so this is an estimate). Web search costs ¥5 per 1,000 calls from 1 Nov 2026. Only DeepSeek’s own channels are estimated; your platform bill is authoritative.";
 "deepseek.login.title" = "Sign in to DeepSeek Platform";
 "deepseek.login.prompt" = "Sign in to show your DeepSeek balance";
 "deepseek.login.prompt_detail" = "This window closes by itself once you’re signed in. Pacer reads only the balance.";
@@ -897,7 +897,7 @@
 "deepseek.daily_average" = "Avg %@/day";
 "deepseek.offpeak_hours" = "Off-peak";
 "deepseek.dial_help" = "Today’s spend by hour on a 24-hour face, with the balance in the middle.";
-"deepseek.peak_hours_help" = "Peak price (×2): Beijing weekdays 09:00–12:00 and 14:00–18:00, shown in your time zone. Weekends and 2026 public holidays are off-peak.";
+"deepseek.peak_hours_help" = "Peak price (×2): Beijing weekdays 09:00–12:00 and 14:00–18:00, shown in your time zone. Weekends and Chinese public holidays are off-peak.";
 "deepseek.estimate_help" = "Spend is estimated on this Mac from token counts and published prices; the platform bill is authoritative.";
 "deepseek.dial_accessibility" = "DeepSeek balance %1$@, spent today %2$@, %3$@";
 "deepseek.turn_cost_row_help" = "Estimated cost of this turn";
