@@ -86,6 +86,20 @@ Claude Code、Codex 和 Antigravity 的子代理排在所属任务下面，各�
 
 <p><img src="docs/assets/readme-collab.zh-CN.png" width="100%" alt="一个 Claude 任务下面挂着两次 Codex 运行，一次审查、一次任务，各自有进度圆环、速度和模型"></p>
 
+## 每个任务用了多少，一页看清
+
+概览页列出正在进行的任务：正在做什么，这一轮用了多少 Token、相当于多少 API 价值、占了多少额度。子代理和 Codex 协作排在所属任务下面。
+
+<p><img src="docs/assets/readme-overview.zh-CN.png" width="100%" alt="Pacer 的概览页（示例数据）：最上面是今天的 Token、API 价值、占用额度、任务时间和缓存命中，下面两个正在进行的任务各有用时、Token、API 价值、占用额度、速度和模型；一个待你审批，另一个下面有两次 Codex 协作"></p>
+
+## 用量按天、模型和项目汇总
+
+每个任务的用时、Token 和速度都会记下来，在统计页里汇总。安装 Pacer 之前的记录也能导入。全部只存在你的电脑上。
+
+<p><img src="docs/assets/readme-stats.zh-CN.png" width="100%" alt="Pacer 的统计页（示例数据）：最近 7 天的 Token、API 价值、占用额度、任务时间和缓存命中，以及 Codex、Claude 和 Antigravity 每天 API 价值的柱状图"></p>
+
+**每周额度值多少？** 额度页会按你的实际用量，估算 Codex、Claude 和 Antigravity 的每周上限相当于多少 API 价值和 Token。
+
 ## 放在哪、长什么样，随你
 
 菜单栏里可以多图标并排、在环内显示百分比，或者只留一个图标。
@@ -173,7 +187,7 @@ Claude Code、Codex 和 Antigravity 的子代理排在所属任务下面，各�
 
 ## 隐私
 
-- **没有账号，不做统计上报。** Pacer 读取代理本来就会写下的日志，只保留界面上要显示的内容：任务标题、阶段、时间和 token 数，从不保存你的提示词或回复。
+- **没有账号，不做统计上报。** Pacer 读取代理本来就会写下的日志，只保留界面上要显示的内容：任务标题、阶段、时间、模型和 token 数，从不保存你的提示词或回复。历史记录只存在你的电脑上，随时可以清除。
 - **登录只在 Pacer 里。** Claude、DeepSeek 和 WorkBuddy 在 Pacer 自己的窗口里登录。Pacer 不读取其他应用的密码或浏览器 Cookie。
 - **不留痕迹。** Pacer 添加到代理设置里的内容，关闭对应功能时会一并移除。共享屏幕时，“隐藏项目名称”会把任务标题从屏幕上隐去。
 

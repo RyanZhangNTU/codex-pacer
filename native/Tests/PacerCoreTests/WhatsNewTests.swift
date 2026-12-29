@@ -106,6 +106,15 @@ final class WhatsNewTests: XCTestCase {
         }
     }
 
+    func testHistoryReleaseOpensItsPagesOnUpgradeWithoutTheWelcomeGuide() throws {
+        let pending = WhatsNew.pending(current: "5.0.0", seen: "4.11.0")
+        XCTAssertEqual(pending.map(\.version), ["5.0.0"])
+        XCTAssertEqual(pending.first?.items.map(\.control), [.openOverview, .openStats, .openQuota])
+        let defaults = try defaults()
+        defaults.set(4, forKey: WelcomeGuide.defaultsKey)
+        XCTAssertFalse(WelcomeGuide.shouldShow(defaults: defaults), "Someone updating from 4.x sees the note, not the guide again")
+    }
+
     func testShippedHighlightsAreOrderedAndLocalized() {
         let shipped = WhatsNew.releases.map(\.version)
         XCTAssertEqual(shipped, shipped.sorted { WhatsNew.newer($0, than: $1) }, "Newest first")

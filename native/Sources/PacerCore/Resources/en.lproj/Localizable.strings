@@ -1953,6 +1953,12 @@
 "antigravity.quota.low" = "Short-term quota for %@ is running low.";
 "antigravity.quota.week_low" = "Weekly quota for %@ is running low.";
 "antigravity.quota.empty" = "Short-term quota for %@ has run out.";
+"whats_new.overview" = "A new Overview";
+"whats_new.overview_detail" = "See what each running task is doing and the tokens, API value and quota it has used this turn, with its subagents listed below.";
+"whats_new.history" = "Task history and stats";
+"whats_new.history_detail" = "Tasks keeps each task’s time, tokens and speed. Stats sums them up by day, model and project. To add earlier records, use Import in General → History.";
+"whats_new.weekly_limit" = "How much your weekly limit is worth";
+"whats_new.weekly_limit_detail" = "From your own usage, Quota estimates what the weekly limits of Codex, Claude and Antigravity are worth at API prices, and how many tokens they cover.";
 "whats_new.menu_bar" = "Pacer can show in the menu bar";
 "whats_new.menu_bar_detail" = "Customize what the menu bar shows in Layout, for example One Icon to save space.";
 "whats_new.use_menu_bar" = "Show in Menu Bar";

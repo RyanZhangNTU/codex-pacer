@@ -273,11 +273,12 @@ internal sealed partial class HistoryStatsPage
         projects.Visibility = Visibility.Visible;
         var all = Overview.Projects.OrderByDescending(Score).ThenBy(p => p.Project, StringComparer.Ordinal)
             .ThenBy(p => p.Host ?? "", StringComparer.Ordinal).ToArray();
-        bool shares = all.Any(p => p.Services.Any(s => s.Usage.EstimatedPoints != null));
+        // The most shares one row shows; the quota column makes room for them.
+        int shares = all.Max(p => p.Services.Count(s => s.Usage.EstimatedPoints != null));
         bool meter = projects.ActualWidth >= 640 && Metric != "hit";
         double peak = Metric == "hit" ? 100 : all.Max(Score);
-        var columns = Metrics.Where(k => k switch { "quota" => shares, "hit" => Metric == "hit", _ => true }).ToArray();
-        double WidthOf(string key) => key switch { "tokens" => 58, "quota" => 92, "time" => 84, _ => 62 };
+        var columns = Metrics.Where(k => k switch { "quota" => shares > 0, "hit" => Metric == "hit", _ => true }).ToArray();
+        double WidthOf(string key) => key switch { "tokens" => 58, "quota" => shares > 2 ? 150 : shares > 1 ? 100 : 92, "time" => 84, _ => 62 };
         string Title(string key) => key switch { "quota" => Host.Ui.Text("overview.quota_used"), "hit" => Labels.Text("column.hit"), _ => Labels.Text(key) };
         if (!Equals(projectHeader.Tag, (Metric, shares)))
         {
@@ -385,6 +386,6 @@ internal sealed partial class HistoryStatsPage
         ArrangeRows(projectTable, rows);
     }
 
-    private sealed record ProjectContent((string, string, string, bool, bool, double, HistoryUsage) Layout,
+    private sealed record ProjectContent((string, string, string, bool, int, double, HistoryUsage) Layout,
         HistoryServiceUsage[] Services);
 }

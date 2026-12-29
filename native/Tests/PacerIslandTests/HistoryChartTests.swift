@@ -189,6 +189,15 @@ final class HistoryChartTests: XCTestCase {
         }
     }
 
+    func testProjectSharesOfThreeServicesStayInTheirColumn() {
+        let share = (HistoryFormat.percent(88.8) as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)]).width
+        for services in 1...3 {
+            // A dot leads each share as soon as there are two, with a gap between them.
+            let row = CGFloat(services) * (share + (services > 1 ? 8 : 0)) + CGFloat(services - 1) * 6
+            XCTAssertLessThanOrEqual(row, HistoryProjectsCard.Column.quota.width(services: services), "\(services)")
+        }
+    }
+
     func testWeeklyQuotasFitAtMinimumWidth() throws {
         _ = NSApplication.shared
         let now = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 20)))

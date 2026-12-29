@@ -1,7 +1,7 @@
 import Foundation
 
 /// After an update, a short note lists what changed, once. A fresh install or
-/// a new major line sees the welcome guide instead, which records the version
+/// a new line of the guide sees the welcome guide instead, which records the version
 /// so the note stays quiet. A version without highlights updates silently.
 public enum WhatsNew {
     public static let defaultsKey = "whatsNewVersion"
@@ -12,6 +12,7 @@ public enum WhatsNew {
             case openAtLogin, showEmbeddedSessions, showAppButtons
             case openExpandedPanel, openCollapsedBar, openAppearance, openModules, openCollaboration, openCollapseExpand
             case useMenuBar, openNotifications
+            case openOverview, openStats, openQuota
             /// The update note shows the item's detail and two steps that follow the
             /// hooks' live status: update Codex, then allow Pacer's hooks in Codex.
             /// Help & Updates lists it as an ordinary item.
@@ -37,6 +38,12 @@ public enum WhatsNew {
     /// Newest first. Add a version's highlights while preparing its release;
     /// both Localizable.strings catalogs need every key.
     public static let releases = [
+        Release(version: "5.0.0", items: [
+            Item(symbol: "square.grid.2x2", titleKey: "whats_new.overview", detailKey: "whats_new.overview_detail", control: .openOverview),
+            Item(symbol: "chart.xyaxis.line", titleKey: "whats_new.history", detailKey: "whats_new.history_detail", control: .openStats),
+            Item(symbol: "gauge.with.dots.needle.50percent", titleKey: "whats_new.weekly_limit", detailKey: "whats_new.weekly_limit_detail",
+                 control: .openQuota)
+        ]),
         Release(version: "4.11.0", items: [
             Item(symbol: "menubar.rectangle", titleKey: "whats_new.menu_bar", detailKey: "whats_new.menu_bar_detail",
                  control: .useMenuBar),

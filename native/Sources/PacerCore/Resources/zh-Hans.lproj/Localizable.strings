@@ -1953,6 +1953,12 @@
 "antigravity.quota.low" = "%@ 的短期额度快用完了。";
 "antigravity.quota.week_low" = "%@ 的本周额度快用完了。";
 "antigravity.quota.empty" = "%@ 的短期额度已用完。";
+"whats_new.overview" = "全新概览页";
+"whats_new.overview_detail" = "每个任务正在做什么，这一轮用了多少 Token、API 价值和额度，都在概览里，子代理也会列在下面。";
+"whats_new.history" = "任务历史与统计";
+"whats_new.history_detail" = "“任务”记录每个任务的用时、Token 和速度，“统计”按天、模型和项目汇总。以前的记录可以在“通用 → 历史记录”里导入。";
+"whats_new.weekly_limit" = "估算每周额度值多少";
+"whats_new.weekly_limit_detail" = "“额度”会按你的实际用量，估算 Codex、Claude 和 Antigravity 的每周上限相当于多少 API 价值和 Token。";
 "whats_new.menu_bar" = "Pacer 支持在菜单栏中显示";
 "whats_new.menu_bar_detail" = "可以在“布局”里自定义菜单栏中的显示内容，比如换成单图标节省空间。";
 "whats_new.use_menu_bar" = "在菜单栏中显示";

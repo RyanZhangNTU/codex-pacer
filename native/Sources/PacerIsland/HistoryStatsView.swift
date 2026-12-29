@@ -467,11 +467,12 @@ struct HistoryProjectsCard: View {
 
     enum Column: Hashable {
         case tokens, value, quota, time, hit
-        var width: CGFloat {
+        /// The quota column holds a share for each service that has one, up to `services` in a row.
+        func width(services: Int) -> CGFloat {
             switch self {
             case .tokens: 58
             case .value: 62
-            case .quota: 92
+            case .quota: services > 2 ? 150 : services > 1 ? 100 : 92
             case .time: 84
             case .hit: 62
             }
@@ -512,15 +513,15 @@ struct HistoryProjectsCard: View {
         }
         let shown = expanded ? all : Array(all.prefix(8))
         // A column nobody has a number for is left out; cache hits show when they are charted.
-        let shares = all.contains { p in p.services.contains { $0.usage.estimatedPoints != nil } }
-        let columns: [Column] = [.tokens, .value] + (shares ? [.quota] : []) + [.time] + (metric == .hit ? [.hit] : [])
+        let shares = all.map { $0.services.filter { $0.usage.estimatedPoints != nil }.count }.max() ?? 0
+        let columns: [Column] = [.tokens, .value] + (shares > 0 ? [.quota] : []) + [.time] + (metric == .hit ? [.hit] : [])
         let peak = metric == .hit ? 100 : all.map(score).max() ?? 0
         WidthReader { width in
             MainSection(title: historyLabel("projects")) {
                 HStack(spacing: 10) {
                     ForEach(columns, id: \.self) { column in
                         Text(column.name).foregroundStyle(column == sorted ? .primary : .secondary).fixedSize()
-                            .frame(width: column.width, alignment: .trailing)
+                            .frame(width: column.width(services: shares), alignment: .trailing)
                     }
                 }.font(.system(size: 11.5)).padding(.trailing, TaskTable.inset - 4).accessibilityHidden(true)
             } content: {
@@ -528,7 +529,7 @@ struct HistoryProjectsCard: View {
                     ForEach(shown.indices, id: \.self) { i in
                         let p = shown[i]
                         if i > 0 { RowDivider(leading: TaskTable.inset) }
-                        HistoryProjectLine(stat: p, name: state.choices.project(p.project, host: p.host), columns: columns, sorted: sorted,
+                        HistoryProjectLine(stat: p, name: state.choices.project(p.project, host: p.host), columns: columns, sorted: sorted, services: shares,
                                            share: width < 640 || columns.contains(.hit) ? nil : peak > 0 ? max(0, score(p)) / peak : 0) {
                             state.openTasks { $0.range = .span(overview.start, overview.end); $0.project = p.project; $0.host = p.host }
                         }
@@ -550,6 +551,8 @@ private struct HistoryProjectLine: View {
     let name: String
     let columns: [HistoryProjectsCard.Column]
     let sorted: HistoryProjectsCard.Column
+    /// The most shares one row of the table shows.
+    let services: Int
     /// Of the first project's, where there is room for the bar.
     let share: Double?
     let open: () -> Void
@@ -570,7 +573,8 @@ private struct HistoryProjectLine: View {
                 Spacer(minLength: 0)
                 if let share { HistoryMeter(fraction: share, color: HistoryPalette.amount).frame(width: 72) }
                 ForEach(columns, id: \.self) { column in
-                    cell(column).foregroundStyle(column == sorted ? .primary : .secondary).fixedSize().frame(width: column.width, alignment: .trailing)
+                    cell(column).foregroundStyle(column == sorted ? .primary : .secondary).fixedSize()
+                        .frame(width: column.width(services: services), alignment: .trailing)
                         .accessibilityElement(children: .combine).accessibilityLabel(column.name + " " + spoken(column))
                 }
             }
