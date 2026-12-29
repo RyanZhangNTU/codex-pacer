@@ -263,7 +263,7 @@ internal sealed record DesktopPreferences
         && Position is "center" or "topLeft" or "bottomLeft" or "topRight" or "bottomRight"
         && (IslandPlacement == null || IslandPlacement.IsValid)
         && DisplayMode is "automatic" or "notch" or "floating"
-        && DisplaySelection is "automatic" or "primary" or "specified"
+        && DisplaySelection is "automatic" or "primary" or "specified" or "followPointer"
         && ValidWindow(DisplayID) && ValidWindow(DisplayName)
         && (DisplaySelection != "specified" || DisplayID is not ("" or "0") || DisplayName.Length > 0)
         && Appearances.Contains(IslandAppearance)

@@ -15,6 +15,8 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
     private readonly Action<FullscreenObservation> changed;
     private readonly Func<IntPtr> backdropWindow;
     private readonly Action<IntPtr> checkWindowOrder;
+    private readonly Action? checkPointer;
+    private bool pointerPending;
     private readonly DispatcherTimer wake;
     private readonly TrailingRefreshThrottle throttle;
     private readonly WinEvent callback;
@@ -23,10 +25,12 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
     private bool disposed;
     private FullscreenObservation? previous;
     internal FullscreenOcclusionObserver(IntPtr content, Func<ScreenRectangle> islandBounds, Func<ScreenRectangle> monitorBounds,
-        Action<FullscreenObservation> changed, Func<IntPtr> backdropWindow, Action<IntPtr> checkWindowOrder, Dispatcher dispatcher)
+        Action<FullscreenObservation> changed, Func<IntPtr> backdropWindow, Action<IntPtr> checkWindowOrder, Dispatcher dispatcher,
+        Action? checkPointer = null)
     {
         this.content = content; this.islandBounds = islandBounds; this.monitorBounds = monitorBounds; this.changed = changed;
         this.backdropWindow = backdropWindow; this.checkWindowOrder = checkWindowOrder;
+        this.checkPointer = checkPointer;
         long epoch = Stopwatch.GetTimestamp();
         wake = new(DispatcherPriority.ContextIdle, dispatcher);
         throttle = new(() => Stopwatch.GetElapsedTime(epoch), delay =>
@@ -42,6 +46,7 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
     }
     private void Event(IntPtr hook, uint kind, IntPtr hwnd, int objectId, int child, uint thread, uint time)
     {
+        if (kind == 3) { Request(followPointer: true); return; }
         // Reordering an owner can change the island's band without moving its HWND.
         // USER reports a top-level reorder on the desktop's client object.
         if (kind == 0x8004 && objectId == -4 && child == 0 && hwnd == GetDesktopWindow()) { Request(); return; }
@@ -55,9 +60,18 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
             && (GetWindowLongPtr(hwnd, -20).ToInt64() & (0x80000 | 0x200000)) != 0) return;
         Request();
     }
-    internal void Request() => throttle.Request();
+    internal void Request(bool followPointer = false)
+    {
+        pointerPending |= followPointer;
+        throttle.Request();
+    }
     private void Wake(object? sender, EventArgs args) { wake.Stop(); throttle.Fire(); }
     private void Refresh()
+    {
+        if (pointerPending) { pointerPending = false; checkPointer?.Invoke(); }
+        CheckWindows();
+    }
+    internal void CheckWindows()
     {
         bool covered = false, above = true, applicationAbove = false;
         IntPtr application = IntPtr.Zero;

@@ -18,6 +18,29 @@ final class SettingsWindowTests: XCTestCase {
         return window
     }
 
+    func testDisplayChoiceKeepsMainDisplayForOlderVersions() throws {
+        let suite = testDefaultsName("SettingsWindowTests.display")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let choices = SettingsPositionPane.displayOptions
+        XCTAssertEqual(choices.map { $0.0 }, [0, DisplayIdentity.followPointer] + NSScreen.screens.map(DisplayIdentity.number))
+        XCTAssertEqual(choices[1].1, L10n.text("settings.follow_pointer"))
+        XCTAssertEqual(DisplayIdentity.choice(in: defaults), 0)
+        defaults.set("former", forKey: "displayUUID")
+        defaults.set(123, forKey: "displayID")
+        DisplayIdentity.choose(DisplayIdentity.followPointer, in: defaults)
+        XCTAssertEqual(defaults.integer(forKey: "displayID"), 0)
+        XCTAssertNil(defaults.string(forKey: "displayUUID"))
+        defaults.set(true, forKey: "showInFullscreen")
+        XCTAssertEqual(DisplayIdentity.choice(in: defaults), DisplayIdentity.followPointer)
+        DisplayIdentity.choose(0, in: defaults)
+        XCTAssertEqual(DisplayIdentity.choice(in: defaults), 0)
+        DisplayIdentity.choose(DisplayIdentity.followPointer, in: defaults)
+        DisplayIdentity.choose(123, in: defaults)
+        XCTAssertEqual(DisplayIdentity.choice(in: defaults), 123)
+        XCTAssertNil(defaults.string(forKey: "displaySelection"))
+    }
+
     func testSettingsPositionLinksEveryModeToTheBarEditor() async throws {
         let suite = testDefaultsName("SettingsWindowTests.position")
         defer { removeTestDefaults(suite) }

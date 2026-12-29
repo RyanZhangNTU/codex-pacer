@@ -225,7 +225,7 @@ internal sealed partial class SettingsWindow
                 "panel.group.tasks"],
             "appearance" => ["main.search.appearance_look", "appearance.theme", "appearance.material", "appearance.glass_transparency",
                 "appearance.accent", "appearance.bar_size"],
-            "position" => ["main.search.position", "appearance.free_move", "appearance.free_move_detail", "settings.main_display",
+            "position" => ["main.search.position", "appearance.free_move", "appearance.free_move_detail", "settings.main_display", "settings.follow_pointer",
                 "settings.notch", "windows.taskbar", "appearance.position_reset", "settings.display_picker",
                 "appearance.position_per_display", "settings.fullscreen", "show_expand.collapse_expand", "show_expand.hide",
                 "main.panel.expand", "show_expand.never", "show_expand.idle", "show_expand.always",

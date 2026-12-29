@@ -371,6 +371,7 @@
 "settings.liquid_glass" = "Dark Liquid Glass";
 "settings.liquid_glass_light" = "Light Liquid Glass";
 "settings.main_display" = "Main Display";
+"settings.follow_pointer" = "Follow Pointer";
 "settings.monitor_ssh" = "Monitor Tasks on SSH Hosts";
 "settings.monitor_remote_control" = "Include Codex Remote Control Tasks";
 "settings.remote_control_help" = "Uses the connected Codex desktop app. Keep Codex open and connected to the remote host.";

@@ -1479,6 +1479,7 @@ final class IslandModel: ObservableObject {
     /// Whether the pointer is where the last alert was; the window controller knows.
     var pointerInAlertArea: () -> Bool = { false }
     var permitsMenuBarAlert: () -> Bool = { true }
+    var onWillPresentAlert: (() -> Void)?
     var onAlertAnnouncement: ((String) -> Void)?
     var holdsDemoAlert: Bool { demo && DemoAlert(arguments: demoArguments) != nil && demoArguments?.contains("--demo-alert-hold") == true }
     private var hidesWhenAttached = false
@@ -2324,6 +2325,7 @@ final class IslandModel: ObservableObject {
     var showInFullscreen: Bool { defaults.bool(forKey: "showInFullscreen") }
     var hideProjects: Bool { defaults.bool(forKey: "hideProjects") }
     var displayID: Int { defaults.integer(forKey: "displayID") }
+    var followsPointer: Bool { DisplayIdentity.choice(in: defaults) == DisplayIdentity.followPointer }
     var taskGroups: [ActivityTaskGroup] { activityState.taskGroups() }
     func taskGroup(for activity: SessionActivity) -> ActivityTaskGroup? { taskGroups.first { $0.primary.id == activity.canonicalized().id } }
     var overview: ActivityOverview { activityState.overview(at: now) }

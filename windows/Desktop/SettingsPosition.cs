@@ -113,9 +113,11 @@ internal sealed partial class SettingsWindow
         {
             displayChoice.Items.Clear(); displayItemsSource = topology;
             Add(ui.Text("settings.main_display"), new("primary", null));
+            Add(ui.Text("settings.follow_pointer"), new("followPointer", null));
             foreach (var monitor in topology) Add(monitor.Name + " (" + (monitor.Bounds.Right - monitor.Bounds.Left) + " × " + (monitor.Bounds.Bottom - monitor.Bounds.Top) + ")", new("specified", monitor));
         }
-        var resolved = DisplaySelection.Resolve(topology, session.Current);
+        var resolved = session.Current.DisplaySelection == "followPointer" && surfaceWindow != null
+            ? surfaceWindow.SelectedDisplay : DisplaySelection.Resolve(topology, session.Current);
         var missing = displayChoice.Items.Cast<ComboBoxItem>().FirstOrDefault(value => value.Tag is DisplayOption { Mode: "missing" });
         if (missing != null) displayChoice.Items.Remove(missing);
         ComboBoxItem? selected;

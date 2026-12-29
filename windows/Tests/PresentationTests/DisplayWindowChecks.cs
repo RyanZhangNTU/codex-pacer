@@ -355,7 +355,9 @@ internal static class DisplayWindowChecks
         var right = new DisplayMonitor(physical.Handle, "qa-right", "QA Right", "QA2", rb, Work(rb), false);
         var topology = new MutableDisplayTopology(left, right);
         await using var engine = new DisplayEngine();
-        var window = new IslandWindow(engine.Client, true, false, animationOverride: false, displayTopologyFactory: () => topology) { IsHitTestVisible = false, ShowActivated = false };
+        int pointerX = middle - 1;
+        var window = new IslandWindow(engine.Client, true, false, animationOverride: false, displayTopologyFactory: () => topology)
+            { IsHitTestVisible = false, ShowActivated = false, ReadPointer = () => (pointerX, physical.Work.Top) };
         try
         {
             var preference = right.Choose(new() { IslandAppearance = "classic", DisplayMode = "floating" });
@@ -382,6 +384,13 @@ internal static class DisplayWindowChecks
             await Until(() => window.IsVisible, "Switching away restores the island on its new target");
             await Settle(window, "Returning to the uncovered display"); CheckLocation(right);
             Check(!window.IsActive, "Topology changes never activate the island");
+            window.CollapseForAutomation();
+            window.ApplyPreferences(preference with { DisplaySelection = "followPointer", DisplayID = "", DisplayName = "", DisplayX = 0, DisplayY = 0 });
+            await Until(() => window.FullscreenSuppressed && !window.IsVisible, "Following onto a fullscreen display applies the off policy");
+            pointerX = middle;
+            window.FollowPointer();
+            await Until(() => window.IsVisible, "A hidden island can follow onto an uncovered display");
+            await Settle(window, "Following away from fullscreen"); CheckLocation(right);
             void CheckLocation(DisplayMonitor expected)
             {
                 var visible = window.VisibleScreenBounds;
@@ -406,7 +415,13 @@ internal static class DisplayWindowChecks
         var right = new DisplayMonitor(physical.Handle, "qa-places-right", "QA Right", "QA2", rb, Work(rb), false);
         var topology = new MutableDisplayTopology(left, right);
         await using var engine = new DisplayEngine();
-        var window = new IslandWindow(engine.Client, true, false, animationOverride: false, displayTopologyFactory: () => topology) { IsHitTestVisible = false, ShowActivated = false };
+        System.Windows.Point Center(DisplayMonitor display) => new((display.Work.Left + display.Work.Right) / 2, (display.Work.Top + display.Work.Bottom) / 2);
+        var pointer = Center(right);
+        int reads = 0;
+        var window = new IslandWindow(engine.Client, true, false, animationOverride: false, displayTopologyFactory: () => topology)
+        {
+            IsHitTestVisible = false, ShowActivated = false, ReadPointer = () => { reads++; return (pointer.X, pointer.Y); }
+        };
         IslandPlacement bottom = new(IslandEdge.Bottom, .3, 1), top = new(IslandEdge.Top, .7, 0);
         var current = left.Choose(new() { IslandAppearance = "classic", DisplayMode = "floating", IslandPlacement = bottom });
         // The app saves through its preferences session; here the edit applies at once.
@@ -436,6 +451,46 @@ internal static class DisplayWindowChecks
             await Settle(window, "Sharing the island position across displays"); await Task.Delay(300);
             Check(current.IslandPlacement == top && window.PlaceDisplayKey == null && IslandScreenMemory.Load(current.IslandDisplayPlaces).Count == 2,
                 "Turned off, the displays share one place and keep their records");
+            window.FollowPointer();
+            Check(reads == 0, "A fixed choice never samples the pointer");
+            current = current with { DisplaySelection = "followPointer", DisplayID = "", DisplayName = "", DisplayX = 0, DisplayY = 0 };
+            window.ApplyPreferences(current);
+            window.FollowPointer();
+            Check(window.IsExpandedForAutomation && window.SelectedDisplay.Display == left, "An open pinned panel stays on its display");
+            window.PinButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.FollowPointer();
+            Check(window.IsExpandedForAutomation && window.SelectedDisplay.Display == left, "Unpinning an open panel still holds it");
+            window.CollapseForAutomation();
+            Check(window.SelectedDisplay.Display == right && current.IslandPlacement == top, "Closing catches up with the shared place");
+            var start = window.VisibleScreenBounds;
+            pointer = Center(left);
+            window.ApplyPreferences(current with { ShowInFullscreen = true });
+            Check(window.SelectedDisplay.Display == right && window.VisibleScreenBounds == start, "An unrelated layout keeps the last target");
+            current = current with { IslandPositionPerDisplay = true };
+            window.ApplyPreferences(current);
+            await Until(() => window.PlaceDisplayKey == right.DevicePath, "Re-enabling memory restores the current display");
+            window.FollowPointer(); // Foreground change
+            Check(window.SelectedDisplay.Display == left && current.IslandPlacement == bottom &&
+                Math.Abs(window.VisibleScreenBounds.Bottom - left.Work.Bottom) <= 2, "The island jumps directly to the remembered bottom edge");
+            pointer = Center(right);
+            SendResume(new WindowInteropHelper(window).Handle);
+            await Until(() => window.SelectedDisplay.Display == right && current.IslandPlacement == top, "Power resume samples the pointer");
+            topology.Set(left);
+            await Until(() => window.SelectedDisplay.Display == left && current.IslandPlacement == bottom, "Disconnect falls back to Main Display");
+            int before = reads;
+            window.FollowPointer();
+            Check(reads == before, "A single display skips the pointer read");
+            topology.Set(left, right);
+            await Until(() => window.SelectedDisplay.Display == right && current.IslandPlacement == top, "Reconnection samples the pointer");
+            window.BeginMoveGesture(pointer, new(.5, .5), window.Header);
+            pointer = Center(left);
+            Check(window.MovePointerTo(pointer), "The drag crosses to another display");
+            window.FollowPointer();
+            Check(window.SelectedDisplay.Display == right, "Following leaves the drag in control");
+            await window.FinishMoveAsync();
+            Check(current.DisplaySelection == "followPointer" && current.DisplayID == "" && window.SelectedDisplay.Display == left
+                && current.IslandPlacement is { Edge: IslandEdge.Free } dropped && Saved(left.DevicePath) == dropped && Saved(right.DevicePath) == top,
+                "Dropping saves the new place without choosing a fixed display");
         }
         finally { window.AllowClose = true; window.Close(); }
     }

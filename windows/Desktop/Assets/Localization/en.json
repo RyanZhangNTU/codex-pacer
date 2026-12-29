@@ -1885,6 +1885,7 @@
     "settings.durable_help": "Shows Dot tasks assigned to this computer, even when their chats are closed. Pacer checks them through the Codex desktop app, which uses more power.",
     "settings.fifteen_minutes": "15 minutes",
     "settings.five_minutes": "5 minutes",
+    "settings.follow_pointer": "Follow Pointer",
     "settings.four_hours": "4 hours",
     "settings.fullscreen": "Show in Full Screen",
     "settings.glass_requirement": "Liquid Glass requires macOS 26 or later",
