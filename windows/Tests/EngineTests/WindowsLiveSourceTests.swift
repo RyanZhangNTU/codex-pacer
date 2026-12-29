@@ -190,6 +190,86 @@ final class WindowsLiveSourceTests: XCTestCase {
         }
     }
 
+    /// The collapsed clock ticks every five seconds. An app access reminder must not
+    /// wait for it, neither to appear at its deadline nor to go once Codex has its answer.
+    func testACollapsedAppAccessReminderKeepsItsDeadlineAndClearsWithinSeconds() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-codex-access-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let capture = LiveSnapshots(), id = UUID().uuidString.lowercased(), start = Date()
+        let file = try session(root, id: id, at: start.addingTimeInterval(-60))
+        let runtime = EngineRuntime(demo: false, dismissalStore: nil, output: { capture.append($0) })
+        let writer = try FileHandle(forWritingTo: file)
+        func asks() -> Bool { capture.all().last?.presentation.rows.first?.attention == "approval" }
+        do {
+            _ = await runtime.receive(try command("initialize", ["enabledProviders": ["codex"], "codexHome": EngineCodexSourceReport.path(root)]))
+            try await until({ capture.all().last?.tasks.contains { $0.sessionID == id && $0.phase == "running" } == true },
+                message: "The announced turn runs")
+            let resting = await runtime.presentationDelay()
+            XCTAssertGreaterThan(resting, 1, "A collapsed panel without a reminder keeps the slow clock")
+
+            // As Codex does: append through a handle that stays open, without a hook row.
+            // An unreviewed call waits 15 seconds, so this one is due a few seconds from now.
+            let called = Date().addingTimeInterval(-7)
+            try writer.seekToEnd()
+            try writer.write(contentsOf: record("response_item", payload: ["type": "function_call", "name": "js", "namespace": "mcp__cua_repl",
+                "call_id": "access", "arguments": #"{"code":"await cua.getApp({ windowId: 7 })"}"#], at: called))
+            try await until(asks, message: "The reminder appears without another write or hook row")
+            let late = Date().timeIntervalSince(called) - 15
+            XCTAssertLessThan(late, 3, "The clock wakes for the deadline")
+            let watching = await runtime.presentationDelay()
+            XCTAssertLessThanOrEqual(watching, 1, "The log is read every second while the reminder shows")
+
+            try writer.write(contentsOf: record("response_item", payload: ["type": "function_call_output", "call_id": "access", "output": "done"], at: Date()))
+            let answered = ProcessInfo.processInfo.systemUptime
+            try await until({ !asks() }, message: "The answered reminder goes")
+            XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - answered, 4, "An answer must not wait for the collapsed clock")
+            let after = await runtime.presentationDelay()
+            XCTAssertGreaterThan(after, 1, "The slow clock is back")
+            try writer.close()
+            await runtime.stop()
+        } catch {
+            try? writer.close()
+            await runtime.stop()
+            throw error
+        }
+    }
+
+    /// Only an app access request waits for the log alone, so a question and an
+    /// ordinary approval leave the collapsed clock slow.
+    func testAQuestionAndAnOrdinaryApprovalKeepTheCollapsedClockSlow() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-codex-slow-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let capture = LiveSnapshots(), id = UUID().uuidString.lowercased(), start = Date().addingTimeInterval(-60)
+        let file = try session(root, id: id, at: start)
+        let runtime = EngineRuntime(demo: false, dismissalStore: nil, output: { capture.append($0) })
+        let writer = try FileHandle(forWritingTo: file)
+        func attention() -> String? { capture.all().last?.presentation.rows.first?.attention }
+        do {
+            try writer.seekToEnd()
+            try writer.write(contentsOf: record("turn_context", payload: ["turn_id": id, "approvals_reviewer": "user"], at: start)
+                + record("response_item", payload: ["type": "function_call", "name": "request_user_input_async", "call_id": "question",
+                    "arguments": #"{"questions":[{"title":"Fixture"}]}"#], at: start.addingTimeInterval(1))
+                + record("response_item", payload: ["type": "function_call_output", "call_id": "question", "output": #"{"accepted":true}"#],
+                    at: start.addingTimeInterval(1)))
+            _ = await runtime.receive(try command("initialize", ["enabledProviders": ["codex"], "codexHome": EngineCodexSourceReport.path(root)]))
+            try await until({ attention() != nil }, message: "The question shows")
+            XCTAssertNotEqual(attention(), "approval")
+            let asked = await runtime.presentationDelay()
+            XCTAssertGreaterThan(asked, 1)
+
+            try CodexHookFixture.announce([file], home: root, event: "PermissionRequest", turn: id, approval: "mcp", at: Date())
+            try await until({ attention() == "approval" }, message: "The approval shows")
+            let approving = await runtime.presentationDelay()
+            XCTAssertGreaterThan(approving, 1)
+            try writer.close()
+            await runtime.stop()
+        } catch {
+            try? writer.close()
+            await runtime.stop()
+            throw error
+        }
+    }
+
     /// A Codex that crashed writes no more and sends no Stop, so no file grows and
     /// no hook row arrives. Nothing reads on a timer, so the engine reads once
     /// when the turn's evidence expires (`LocalActivityReader.nextRunningExpiry`).
