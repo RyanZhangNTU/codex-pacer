@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "eca1a9bff8b8d999c670902c036180cdd5498ea2a3c28e103c1abf571d9a70ba",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "f2449a34be5a8ca0360c51502a0a64799145d88a7ad68a6c4f16d87480fac58d",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "ecd5af7f2eb025ecfe5b8865e72a8d982da5b80f28e5abb47fc30ad068ad3b86"
   },
   "strings": {
@@ -949,6 +949,7 @@
     "history.cycle": "\u672c\u5468\u671f",
     "history.cycleValueNote": "\u4e0b\u65b9\u91d1\u989d\u662f API \u4ef7\u503c",
     "history.cycles": "\u8fd1 %@ \u4e2a\u5468\u671f\u5e73\u5747\u7528\u4e86",
+    "history.damaged": "\u90e8\u5206\u8bb0\u5f55\u5df2\u635f\u574f\uff0c\u6ca1\u6709\u8ba1\u5165\u3002",
     "history.date": "\u6309\u65e5\u671f",
     "history.days": "%@ \u5929",
     "history.details": "\u989d\u5ea6\u8be6\u60c5",
@@ -1033,6 +1034,7 @@
     "history.most": "\u538b\u7f29\u6700\u591a\u7684\u9879\u76ee",
     "history.mostIn": "\u591a\u6570\u5728 %@",
     "history.name": "\u540d\u79f0",
+    "history.newer": "\u90e8\u5206\u8bb0\u5f55\u6765\u81ea\u66f4\u65b0\u7248\u672c\u7684 Pacer\uff0c\u6682\u65f6\u4e0d\u663e\u793a\u3002",
     "history.next": "\u4e0b\u4e00\u4e2a",
     "history.noMatch": "\u6ca1\u6709\u7b26\u5408\u6761\u4ef6\u7684\u4efb\u52a1",
     "history.noQuota": "\u8fd9\u6bb5\u65f6\u95f4\u8fd8\u6ca1\u6709\u989d\u5ea6\u8bfb\u6570\u3002",
@@ -1130,6 +1132,7 @@
     "history.uncategorized": "\u5176\u4ed6",
     "history.unconfirmed": "\u672a\u786e\u8ba4",
     "history.unknown": "\u672a\u77e5",
+    "history.unsaved": "\u73b0\u5728\u65e0\u6cd5\u4fdd\u5b58\u65b0\u7684\u8bb0\u5f55\u3002",
     "history.usage": "\u7528\u91cf",
     "history.user": "\u4f60",
     "history.value": "API \u4ef7\u503c",
