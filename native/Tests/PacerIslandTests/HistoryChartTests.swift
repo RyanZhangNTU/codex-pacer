@@ -93,6 +93,62 @@ final class HistoryChartTests: XCTestCase {
         XCTAssertEqual(HistoryFormat.amount(usage), "$8.40")
     }
 
+    func testCreditsFitTheTaskTableAtMinimumWidth() {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .medium)
+        var usage = HistoryUsage()
+        usage.credits = 18.59
+        let credits = TaskColumn.quota(for: [.workbuddy, .workbuddyAI])
+        XCTAssertEqual(credits.name, historyLabel("credits"))
+        XCTAssertEqual(credits.text(usage), HistoryFormat.number(18.59, 2))
+        let mixed = TaskColumn.quota(for: [.workbuddy, .deepseek, .codex])
+        XCTAssertEqual(TaskColumn.quota(for: [.deepseek, .codex]), .quota)
+        XCTAssertEqual(TaskColumn.running(575, quota: mixed).dropFirst().dropLast(),
+                       TaskColumn.endings(575, quota: mixed).dropFirst().dropLast())
+        XCTAssertEqual(mixed.text(usage), HistoryFormat.amount(usage))
+        for language in AppLanguage.allCases {
+            let amount = "1,234.56 " + L10n.text("history.credits", language: language)
+            XCTAssertLessThanOrEqual((amount as NSString).size(withAttributes: [.font: font]).width, mixed.width)
+        }
+        for sort in HistoryTaskSort.allCases {
+            let columns = TaskColumn.all(575, sorted: sort.column, quota: mixed)
+            XCTAssertTrue(columns.contains(mixed))
+            let measures = columns.reduce(CGFloat.zero) { $0 + $1.width } + CGFloat(columns.count - 1) * 10
+            let margins = TaskTable.inset * 2 + TaskTable.dot + TaskTable.dotGap + 14
+            XCTAssertGreaterThan(575 - margins - measures, 160)
+        }
+    }
+
+    func testTwoWeeklyQuotasFitAtMinimumWidth() throws {
+        _ = NSApplication.shared
+        let now = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 20)))
+        var day = HistoryDay()
+        for (provider, points) in [(AgentProvider.codex, 93.4), (.claude, 77.7)] {
+            for (minutes, used) in [(120, 0.0), (60, points)] {
+                day.quota.append(.init(provider: provider, scope: "demo", window: "w", minutes: 10080,
+                                       reset: now.historyMS + 86400000, at: now.historyMS - minutes * 60000, used: used))
+            }
+        }
+        let overview = try HistoryOverview.make(days: [day], query: .init(.month, anchor: now), now: now, pricing: .bundled())
+        XCTAssertEqual(overview.quota.count, 2)
+        let state = HistoryPageState()
+        let view = HistoryStatsUsage(state: state, overview: overview, metric: .quota).frame(width: 575).environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        func labels(_ node: AnyObject) -> [String] {
+            if node.accessibilityRole?() == .button, let label = node.accessibilityLabel?() { return [label] }
+            return (node.accessibilityChildren?() ?? []).flatMap { labels($0 as AnyObject) }
+        }
+        let buttons = labels(host)
+        let tile = try XCTUnwrap(buttons.first { $0.contains(HistoryFormat.percent(93)) && $0.contains(HistoryFormat.percent(78)) },
+                                 "\(buttons)")
+        let shortTitle = historyLabel("oneWeek", historyLabel("quota"))
+        XCTAssertTrue(tile.contains(shortTitle) || (L10n.language == .simplifiedChinese && tile.contains(historyLabel("quotaWeekly"))), tile)
+    }
+
     func testSubagentsAtWorkComeFirstThenTheCostliest() {
         func conversation(_ id: String, main: Bool = false, _ result: HistoryResult = .completed, dollars: Double? = nil) -> HistoryAgent {
             HistoryAgent(id: id, main: main, model: nil, speedMode: .standard, start: 0, last: 1, spans: [], runningMS: 1, requests: 1, tools: 0, tokens: 1,

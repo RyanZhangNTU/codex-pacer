@@ -80,7 +80,7 @@ struct HistoryAgentsCard: View {
         // The one shown below stays in the list.
         let shown = expanded || all.count <= Self.limit + 1 ? all : all.enumerated().filter { $0.offset < Self.limit || $0.element.id == page.focus }.map(\.element)
         WidthReader { width in
-            let columns = TaskColumn.all(width)
+            let columns = TaskColumn.all(width, quota: .quota(for: [page.task.provider]))
             MainSection(title: historyLabel("subagents"), note: HistoryFormat.count(count)) { TaskColumnNames(columns: columns, end: 0) } content: {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(shown, id: \.id) { agent in

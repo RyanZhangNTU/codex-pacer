@@ -31,7 +31,12 @@ public actor DeepSeekActivityMonitor {
 
     public func start(home: URL, history: HistorySource? = nil, refreshPolicy: ActivityRefreshPolicy = .collapsed, update: @escaping Update) async {
         callback = update; policy = refreshPolicy
-        guard self.home != home else { await publish(); return }
+        guard self.home != home else {
+            state.publishHistory()
+            state.historySource = history
+            await publish()
+            return
+        }
         stop(); self.home = home; reader.reset(); state = DeepSeekActivityState(); state.historySource = history; baselinePending = true
         let generation = self.generation
         watcher = ActivityLogWatcher(files: files, events: fileEvents, interval: 0.1, maximumDirectoryWatches: 4) { [weak self] discover in Task { await self?.fileChanged(discover: discover, generation: generation) } }

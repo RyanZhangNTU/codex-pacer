@@ -195,9 +195,15 @@ struct HistoryStatsUsage: View {
         case .hit, .quota: F.percent(value)
         }
     }
-    private func title(_ m: HistoryMetric) -> String {
-        // A month or year shows quota per week.
-        m != .quota ? historyLabel(m.rawValue) : period == .week ? L10n.text("overview.quota_used") : historyLabel("quotaWeekly")
+    @ViewBuilder private func title(_ m: HistoryMetric) -> some View {
+        if m == .quota, period != .week {
+            ViewThatFits(in: .horizontal) {
+                Text(historyLabel("quotaWeekly")).fixedSize()
+                Text(historyLabel("oneWeek", historyLabel("quota")))
+            }
+        } else {
+            Text(m == .quota ? L10n.text("overview.quota_used") : historyLabel(m.rawValue))
+        }
     }
     /// Whether any number has a period before it to compare with.
     private var compares: Bool {
@@ -218,27 +224,30 @@ struct HistoryStatsUsage: View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         Button { state.update { $0.metric = m } } label: {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title(m)).font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                title(m).font(.system(size: 11.5, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? Color.primary : .secondary).lineLimit(1).minimumScaleFactor(0.85)
                 Group {
                     if m == .quota, !overview.quota.isEmpty {
                         let quotas = HistoryQuotaSeries.summary(overview.quota)
-                        if quotas.count > 2 {
-                            // One text, so all of them shrink alike.
-                            quotas.enumerated().reduce(Text("")) { text, item in
-                                text + Text(item.offset > 0 ? "  " : "")
-                                    + Text(Image(systemName: "circle.fill")).font(.system(size: 6.5)).baselineOffset(1.5)
-                                        .foregroundStyle(HistoryPalette.quota(item.element.meter))
-                                    + Text(" " + F.wholePercent(item.element.total))
-                            }.historyValue(13).lineLimit(1)
-                        } else {
-                            HStack(spacing: 9) {
-                                ForEach(quotas, id: \.meter) { q in
-                                    HStack(spacing: 4) {
-                                        Circle().fill(HistoryPalette.quota(q.meter)).frame(width: 7, height: 7)
-                                        Text(F.percent(q.total)).historyValue(quotas.count > 1 ? 16 : 20)
+                        ViewThatFits(in: .horizontal) {
+                            if quotas.count <= 2 {
+                                HStack(spacing: 9) {
+                                    ForEach(quotas, id: \.meter) { q in
+                                        HStack(spacing: 4) {
+                                            Circle().fill(HistoryPalette.quota(q.meter)).frame(width: 7, height: 7)
+                                            Text(F.percent(q.total)).historyValue(quotas.count > 1 ? 16 : 20)
+                                        }
                                     }
                                 }
+                            }
+                            if quotas.count > 1 {
+                                // One text, so all of them shrink alike.
+                                quotas.enumerated().reduce(Text("")) { text, item in
+                                    text + Text(item.offset > 0 ? "  " : "")
+                                        + Text(Image(systemName: "circle.fill")).font(.system(size: 6.5)).baselineOffset(1.5)
+                                            .foregroundStyle(HistoryPalette.quota(item.element.meter))
+                                        + Text(" " + F.wholePercent(item.element.total))
+                                }.historyValue(quotas.count == 2 ? 16 : 13)
                             }
                         }
                     } else {

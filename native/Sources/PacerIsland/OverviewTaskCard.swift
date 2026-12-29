@@ -177,7 +177,8 @@ struct OverviewTaskRow: View, Equatable {
                 TaskCells(columns: columns) { column in
                     switch column {
                     case .turn: if let start = task.turnStart { OverviewClock(since: start, time: time, name: column.name) }
-                    case .quota where task.usage == nil: column.cell(task.cost ?? "")
+                    case .quota where task.usage == nil, .mixedQuota where task.usage == nil: column.cell(task.cost ?? "")
+                    case .credits where task.usage == nil: column.cell(String((task.cost ?? "").prefix { !$0.isWhitespace }))
                     // A speed that is no longer live reads fainter.
                     case .speed: column.cell(task.rate.map { F.rate($0) } ?? "").foregroundStyle(task.rateIsFresh ? .primary : .secondary)
                     default: column.cell(column.text(task.usage))

@@ -441,6 +441,45 @@ final class DeepSeekIslandTests: XCTestCase {
         XCTAssertEqual(settings.active, DeepSeekBudgets(daily: 30), "An amount already chosen is not replaced, nor a cleared one refilled")
     }
 
+    func testTypedAmountsKeepTheirDecimalsInEveryRegion() throws {
+        for id in ["de_DE", "ro_RO", "fr_FR", "en_US", "zh_CN"] {
+            let style = DeepSeekAmountFormat(locale: Locale(identifier: id))
+            for text in ["12.5", "12,5", "12.50", "12,50", " 12.50 "] {
+                XCTAssertEqual(try style.parseStrategy.parse(text), 12.5, "\(id) must read \(text) as twelve and a half")
+            }
+            for amount in [0.05, 12.5, 1234, 1234.56] {
+                XCTAssertEqual(try style.parseStrategy.parse(style.format(amount)), amount, "\(id) reads back the \(amount) it shows")
+            }
+            for invalid in ["abc", "12.5abc", "1,23,45", "12..50", "1.2,34", "12.3456", "NaN", "1e999"] {
+                XCTAssertThrowsError(try style.parseStrategy.parse(invalid), "\(id) must reject \(invalid)")
+            }
+        }
+        let german = DeepSeekAmountFormat(locale: Locale(identifier: "de_DE")).parseStrategy
+        XCTAssertEqual(try german.parse("1.234"), 1234, "A grouped amount keeps its regional meaning")
+        XCTAssertEqual(try german.parse("1.234,56"), 1234.56)
+        XCTAssertEqual(try german.parse("1.234,50"), 1234.5)
+        XCTAssertNil(try german.parse("  "))
+        XCTAssertThrowsError(try german.parse("1,234.56"))
+        let english = DeepSeekAmountFormat(locale: Locale(identifier: "en_US")).parseStrategy
+        XCTAssertEqual(try english.parse("1,234.56"), 1234.56)
+        XCTAssertThrowsError(try english.parse("1.234"))
+        let (defaults, _) = try defaults(ProviderModules(codexMode: .disabled, claudeMode: .disabled, deepseekMode: .enabled))
+        for currency in [DeepSeekCurrency.cny, .usd] {
+            var settings = DeepSeekBudgetSettings(budgetMode: true, currency: currency)
+            settings.daily = try german.parse("1.25")
+            settings.weekly = try english.parse("12,50")
+            settings.lowLine = try german.parse("0.05")
+            settings.spikeLimit = try english.parse("0,50")
+            settings.save(to: defaults)
+            XCTAssertThrowsError(settings.lowLine = try german.parse("0.05x"))
+            let saved = DeepSeekBudgetSettings.load(from: defaults, currency: currency)
+            XCTAssertEqual(saved, settings)
+            XCTAssertEqual(saved.active, DeepSeekBudgets(daily: 1.25, weekly: 12.5))
+            XCTAssertEqual(saved.lowLine, 0.05)
+            XCTAssertEqual(saved.spikeLimit, 0.5)
+        }
+    }
+
     func testEmptyAmountsFollowTheRulesAndOnlyAChosenLowLineCarriesOver() throws {
         let (defaults, _) = try defaults(ProviderModules(codexMode: .disabled, claudeMode: .disabled, deepseekMode: .enabled))
         XCTAssertNil(IslandModel.deepseekLowLine(in: defaults))

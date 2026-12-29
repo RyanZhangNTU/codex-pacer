@@ -447,6 +447,25 @@ final class EngineHistoryTests: XCTestCase {
         XCTAssertEqual([0, 1, 999, 1_000, 5_700_000].map(EngineHistoryImport.size), ["0 KB", "1 KB", "1 KB", "1 KB", "5.7 MB"])
     }
 
+    func testWSLHistoryNamesTheDistributionForBothReaders() async throws {
+        let recorder = HistoryRecorder(storage: storage, clock: { [start] in start })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex, .claude])
+        defer { factory.stop() }
+        for distro in ["Ubuntu", "Ubuntu-22.04", "bad@name"] {
+            let profile = WindowsWSLProfile(distro: distro, user: "fixture", uid: 1000, home: "/home/fixture", identity: "2:40",
+                codexHome: "/home/fixture/codex", claudeHome: "/home/fixture/claude", codexIdentity: "2:41", claudeIdentity: "2:42")
+            for provider in [AgentProvider.codex, .claude] {
+                let target = try XCTUnwrap(profile.target(provider))
+                let connection = factory.connect(target, id: UUID())
+                let ticket = await connection.attach(provider == .codex ? .codex : .claude, root: "fixture", version: 1)
+                let host = try XCTUnwrap(ticket?.host)
+                let names = await recorder.remoteDisplayNames()
+                XCTAssertEqual(HistoryMachineNames(names).name(host, transport: .wsl), distro == "bad@name" ? "WSL" : distro)
+                connection.close()
+            }
+        }
+    }
+
     func testJSONBooleansAndRemoteClaudeToolModes() async throws {
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(#"{"flag":true,"count":1}"#.utf8)) as? [String: NSNumber])
         let flag = try XCTUnwrap(fields["flag"]), count = try XCTUnwrap(fields["count"])
