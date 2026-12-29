@@ -39,6 +39,7 @@ internal static class TaskAlertChecks
                 System.Windows.Forms.Cursor.Position = new(bounds.Left + 2, bounds.Bottom - 2);
             }
             var english = await CheckDemoFlags("en");
+            await CheckFollowPointer(engine, english["completed"]);
             await CheckWindow(engine, scene, directory, english, chinese: false, light: false, captureSamples: false);
             Console.WriteLine("PASS task alert interactions: deadlines, placement, notifications and conversation opening");
             foreach (bool chinese in new[] { false, true })
@@ -55,6 +56,53 @@ internal static class TaskAlertChecks
             PacerPalette.ApplyTone(wasLight);
             if (pointer is { } original) System.Windows.Forms.Cursor.Position = original;
         }
+    }
+
+    private static async Task CheckFollowPointer(EngineClient engine, EngineSnapshot sample)
+    {
+        using var native = new WindowsDisplayTopology(action => Application.Current.Dispatcher.BeginInvoke(action));
+        var display = PresentationTestDisplay.Current?.Monitor ?? native.Current.First(value => value.Primary);
+        int middle = (display.Work.Left + display.Work.Right) / 2;
+        var left = display with { DevicePath = "qa-left", Bounds = display.Bounds with { Right = middle },
+            Work = display.Work with { Right = middle }, Primary = true };
+        var right = display with { DevicePath = "qa-right", Bounds = display.Bounds with { Left = middle },
+            Work = display.Work with { Left = middle }, Primary = false };
+        int x = middle - 1;
+        var island = new IslandWindow(engine, true, false, displayTopologyFactory: () => new MutableDisplayTopology(left, right))
+        {
+            IsHitTestVisible = false, ShowActivated = false, AllowClose = true, HoldsDemoAlert = true,
+            ReadPointer = () => (x, display.Work.Top)
+        };
+        var prefs = new DesktopPreferences { DisplayMode = "floating", DisplaySelection = "followPointer", IslandAppearance = "graphite" };
+        prefs = IslandScreenMemory.RememberCurrent(prefs with { IslandPlacement = new(IslandEdge.Bottom, .5, 1) },
+            right.DevicePath, right.Name, DateTimeOffset.UnixEpoch) with { IslandPlacement = null };
+        // Delay the session's acknowledgements until after the alert opens.
+        var pending = new Queue<Func<DesktopPreferences, DesktopPreferences>>();
+        island.SaveIslandPlacement = edit => { pending.Enqueue(edit); return Task.FromResult(PreferencesApplyResult.Applied); };
+        try
+        {
+            island.ApplyPreferences(prefs); island.Show();
+            await island.WaitForPresentationAsync();
+            Check(island.SelectedDisplay.Display == left, "Follow Pointer starts on the left");
+            x = middle;
+            island.ReceiveSnapshot(sample);
+            Check(island.ShowingAlert && island.SelectedDisplay.Display == right, "An alert samples the pointer before its first frame");
+            x = middle - 1;
+            island.FollowPointer();
+            await island.WaitForPresentationAsync();
+            Check(island.ShowingAlert && island.VisibleScreenBounds.Left >= middle - 2, "The alert stays on its opening display");
+            Check(Math.Abs(island.VisibleScreenBounds.Bottom - right.Work.Bottom) <= 2, "The alert uses the remembered edge before the save completes");
+            while (pending.TryDequeue(out var edit))
+            {
+                prefs = edit(prefs);
+                island.ApplyPreferences(prefs);
+                Check(Math.Abs(island.VisibleScreenBounds.Bottom - right.Work.Bottom) <= 2, "An earlier display's save keeps the alert in place");
+            }
+            island.ApplyPreferences(prefs with { IslandAlertPopups = false });
+            await island.WaitForPresentationAsync();
+            Check(!island.ShowingAlert && island.SelectedDisplay.Display == left, "Dismissing the alert catches up");
+        }
+        finally { island.Close(); }
     }
 
     private static async Task<Dictionary<string, EngineSnapshot>> CheckDemoFlags(string language)

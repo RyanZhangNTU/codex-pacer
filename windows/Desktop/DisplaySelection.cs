@@ -22,11 +22,24 @@ internal readonly record struct DisplayResolution(DisplayMonitor? Display, bool 
 
 internal static class DisplaySelection
 {
-    internal static DisplayResolution Resolve(IReadOnlyList<DisplayMonitor> displays, DesktopPreferences preference)
+    internal static DisplayResolution Resolve(IReadOnlyList<DisplayMonitor> displays, DesktopPreferences preference,
+        DisplayMonitor? current = null, (double X, double Y)? pointer = null, bool held = false)
     {
         var usable = displays.Where(value => value.Bounds.Valid && value.Work.Valid).ToArray();
         var primary = usable.FirstOrDefault(value => value.Primary) ?? usable.OrderBy(value => value.Bounds.Left)
             .ThenBy(value => value.Bounds.Top).ThenBy(value => value.DeviceName, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+        if (preference.DisplaySelection == "followPointer")
+        {
+            if (!held && pointer is { } point && IslandPlacementGeometry.MonitorAt(usable, point.X, point.Y, null) is { } target)
+                return new(target, false);
+            if (current == null) return new(primary, false);
+            if (usable.Contains(current)) return new(current, false);
+            // A resolution or numbering change can replace the monitor record.
+            var matches = usable.Where(value => string.Equals(value.DevicePath, current.DevicePath, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var previous = current.DevicePath.Length > 0 && matches.Length == 1 ? matches[0]
+                : matches.FirstOrDefault(value => value.DeviceName == current.DeviceName);
+            return new(previous ?? primary, false);
+        }
         if (preference.DisplaySelection != "specified") return new(primary, false);
         if (preference.DisplayID.Length > 0)
         {

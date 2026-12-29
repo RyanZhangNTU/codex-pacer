@@ -1885,6 +1885,7 @@
     "settings.durable_help": "显示分配给这台电脑的 Dot 任务，即使对话已关闭。Pacer 通过 Codex 桌面端检查这些任务，会增加耗电。",
     "settings.fifteen_minutes": "15 分钟",
     "settings.five_minutes": "5 分钟",
+    "settings.follow_pointer": "跟随鼠标",
     "settings.four_hours": "4 小时",
     "settings.fullscreen": "在全屏空间显示",
     "settings.glass_requirement": "液态玻璃需要 macOS 26 或更新版本",

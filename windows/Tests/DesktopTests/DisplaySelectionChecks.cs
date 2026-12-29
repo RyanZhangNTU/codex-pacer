@@ -15,11 +15,28 @@ internal static class DisplaySelectionChecks
         DisplayMonitor[] topology = [upper, left, main];
         Check(DisplaySelection.Resolve(topology, new()).Display == main, "Automatic follows the primary display independently of enumeration order");
         Check(DisplaySelection.Resolve(topology, new() { DisplaySelection = "primary" }).Display == main, "Main Display follows the system primary");
+        var follow = new DesktopPreferences { DisplaySelection = "followPointer" };
+        Check(follow.IsValid && DisplaySelection.Resolve(topology, new(), main, (-1, 1)).Display == main,
+            "Following is valid and off by default");
+        Check(DisplaySelection.Resolve(topology, follow, main, (-1920, 0)).Display == left
+            && DisplaySelection.Resolve(topology, follow, left, (0, 0)).Display == main
+            && DisplaySelection.Resolve(topology, follow, main, (2560, -1)).Display == upper,
+            "Physical display bounds include taskbars, negative coordinates and the shared edge");
+        Check(DisplaySelection.Resolve(topology, follow, upper, (-1, 5), held: true).Display == upper
+            && DisplaySelection.Resolve(topology, follow, left, (0, -1)).Display == left
+            && DisplaySelection.Resolve(topology, follow, left).Display == left,
+            "Held and unknown pointers keep the current display");
+        Check(DisplaySelection.Resolve([upper, main], follow, left).Display == main
+            && DisplaySelection.Resolve([left], follow, main, (0, 0), held: true).Display == left
+            && DisplaySelection.Resolve([], follow, main).Display == null,
+            "A removed display falls back to the main or only display");
         var preference = left.Choose(new() { HideProjects = true, Position = "bottomRight", ShowInFullscreen = true });
         Check(preference.IsValid && preference.HideProjects && preference.Position == "bottomRight" && preference.ShowInFullscreen, "Monitor selection preserves unrelated choices");
         Check(DisplaySelection.Resolve(topology, preference with { DisplayID = "QA-LEFT" }).Display == left, "Device paths match without case sensitivity");
         var moved = left with { Name = "QA Renamed", DeviceName = "DISPLAY9", Bounds = new(-2560, -100, 0, 1340), Work = new(-2560, -60, 0, 1340) };
         Check(DisplaySelection.Resolve([main, moved, upper], preference).Display == moved, "Device path wins over changed name, position, resolution and display number");
+        Check(DisplaySelection.Resolve([main, moved, upper], follow, left, (1, 1), held: true).Display == moved,
+            "A held display keeps its place through a change in monitor numbering");
         var port = left with { DevicePath = "qa-reconnected-port", DeviceName = "DISPLAY8" };
         Check(DisplaySelection.Resolve([main, port], preference).Display == port, "Unique name and position recover a changed interface path");
         string saved = JsonSerializer.Serialize(preference);
@@ -75,6 +92,17 @@ internal static class DisplaySelectionChecks
             using (var json = JsonDocument.Parse(File.ReadAllText(file)))
                 Check(json.RootElement.GetProperty("schemaVersion").GetInt32() == 2 && !json.RootElement.TryGetProperty("displaySelection", out _)
                     && json.RootElement.GetProperty("displayID").GetString() == preference.DisplayID && json.RootElement.GetProperty("showInFullscreen").GetBoolean(), "Schema 2 stores the Mac keys without a new selection key");
+            await RestartAndRead(file, preference);
+            Check(store.Save(follow), "Follow Pointer replaces a fixed monitor");
+            await RestartAndRead(file, follow);
+            using (var json = JsonDocument.Parse(File.ReadAllBytes(file)))
+                Check(json.RootElement.GetProperty("displaySelection").GetString() == "followPointer"
+                    && !json.RootElement.TryGetProperty("displayID", out _), "Older versions see Main Display");
+            Check(store.Save(follow with { ShowInFullscreen = true }), "An unrelated edit preserves Follow Pointer");
+            await RestartAndRead(file, follow with { ShowInFullscreen = true });
+            Check(store.Save(follow with { DisplaySelection = "primary" }), "Main Display turns following off");
+            await RestartAndRead(file, follow with { DisplaySelection = "primary", DisplayID = "0" });
+            Check(store.Save(follow) && store.Save(preference), "A fixed monitor also turns following off");
             await RestartAndRead(file, preference);
             foreach (string alias in new[] { "automatic", "primary" })
             {

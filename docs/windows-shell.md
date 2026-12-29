@@ -238,7 +238,8 @@ The `accessibility` group checks UIA names, roles and actions and the keys above
 
 - In Settings → Position & Expand, the link under the position choices opens the collapsed bar layout for Island and Free Move, or the taskbar layout for Taskbar. In Taskbar it follows the hidden-icon hint. With per-display memory on, choosing Island or Free Move from Taskbar replaces the place remembered for the selected display.
 - Island and Free Move show the hide and expand choices below the position card, followed by a preview. Switching to Taskbar hides both and stops the preview.
-- The picker offers Main Display and each monitor. `displayID` stores the monitor's device-interface path (from [`EnumDisplayDevicesW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaydevicesw)), never the unstable `DISPLAY1`/`DISPLAY2` names. A unique name and position is the fallback; an ambiguous match uses the main display.
+- The picker offers Main Display, Follow Pointer and each monitor. `displayID` stores the monitor's device-interface path (from [`EnumDisplayDevicesW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaydevicesw)), never the unstable `DISPLAY1`/`DISPLAY2` names. A unique name and position is the fallback; an ambiguous match uses the main display.
+- Follow Pointer checks the pointer on foreground window changes, display changes, wake and before an alert opens. An open or pinned panel, drag or visible alert holds the island in place. When released, it checks again. An unknown pointer keeps the current display if available, otherwise the main display.
 - If the chosen monitor disconnects, the island moves to the main display while Settings keeps and explains the choice; it returns on reconnect. If enumeration fails, the window's current screen is used and the preference is kept.
 - Windows use the DPI of the screen they are on and jump directly across screens or DPI changes instead of animating. Topology, work-area and DPI changes arrive through events and are handled while hidden too; the app is PerMonitorV2.
 - While dragging, the pointer's physical position picks the screen and an edge outline previews the snap. Position and display are saved only on release.
@@ -279,7 +280,7 @@ Fresh profiles start in Free Move (`islandDisplayMode = floating`) with cloud pr
 | Language | `appLanguage` | `system` |
 | Window theme and accent | `appTheme`, `accentColor` | `auto`, `multicolor` |
 | Position | `islandPlacement`, `islandDisplayMode`; legacy `islandPosition`, `floatingIsland` | no explicit position, `automatic` |
-| Display and fullscreen | `displayID`, `displayName`, `displayX`, `displayY`, `showInFullscreen` | Main Display, off |
+| Display and fullscreen | `displaySelection`, `displayID`, `displayName`, `displayX`, `displayY`, `showInFullscreen` | Main Display, off |
 | Place per display | `islandPositionPerDisplay`, `islandDisplayPlaces` | on, none saved |
 | Surface | `islandAppearance`, `expandedQuotaStyle` | `liquidGlass`, `split` |
 | Collapsed bar | `compactBarConfiguration`, `compactBarSize` | Core’s standard layout for the enabled services and the `standard` bar size |
@@ -309,7 +310,8 @@ Encoding rules:
 - A damaged island or taskbar configuration reads as absent. An explicitly empty layout stays empty. The expanded layout, its options and `islandDisplayPlaces` also use base64 for the Mac's UTF-8 JSON Data and fall back independently on damage.
 - During migration, an empty or unknown legacy ring value means no ring. An absent key selects the automatic ring.
 - `islandPlacement` holds `edge` (`Free`, `Top`, `Bottom`, `Left`, `Right`) and the collapsed bar's center as work-area fractions `x` and `y`; a docked edge fixes the coordinate across it. Notch mode keeps the last free placement. A move to another monitor saves placement and display in one edit; while a disconnected display falls back to the main one, a move saves only the placement.
-- `displayID` absent, null, empty, `0` or `"0"` means Main Display; anything else is a Windows device-interface path (the Mac's numeric IDs mean nothing here). A monitor without a device path is saved as `displaySelection: "specified"` with its name and position. Legacy `displaySelection` values `automatic` and `primary` both mean Main Display and survive unrelated edits.
+- `displayID` absent, null, empty, `0` or `"0"` defaults to Main Display. Other IDs are Windows device-interface paths. A monitor without a device path is saved as `displaySelection: "specified"` with its name and position. Legacy `displaySelection` values `automatic` and `primary` both mean Main Display and survive unrelated edits.
+- Follow Pointer saves `displaySelection: "followPointer"` without a display ID so older versions use Main Display. The target stays in memory. Dragging to another monitor saves the place there and keeps following.
 - Open at Login is an OS registration, not a preference. Credentials and browser sessions live in their own stores.
 
 DeepSeek budgets and balance or spike reminders accept a period or comma before one or two decimal places in an ungrouped amount. Grouped amounts still use the Windows regional format. For example, with Romanian number formatting, `12.50` and `12,50` both mean twelve and a half, while `1.234` means 1234.

@@ -189,6 +189,7 @@ public partial class IslandWindow
         if (gesture.Active && IsVisible && !presentationStopped)
         {
             if (pinned && !updateInputSuspended) SetExpanded(true, snap: true); else Relayout(snap: true);
+            FollowPointer();
             QueueDisplayRefresh(force: true);
         }
         ResumeMoveAlert();
@@ -201,6 +202,7 @@ public partial class IslandWindow
         EndMove(gesture);
         // Each display keeps its own place: a drop on another display makes it the
         // island's display first, so the new place is recorded for it.
+        if (FollowsPointer && gesture.Monitor != null) pointerDisplay = gesture.Monitor;
         if (compactPreferences.IslandPositionPerDisplay && gesture.Monitor is { } dropped)
             placeDisplay = (DisplaySelection.PlaceKey(dropped, displays.Current), dropped.Name);
         var place = placeDisplay; var now = DateTimeOffset.UtcNow;
@@ -208,8 +210,8 @@ public partial class IslandWindow
         {
             // Moving within the display shown keeps the saved choice, including a
             // disconnected display it fell back from; dropping on another display selects it.
-            var oldDisplay = DisplaySelection.Resolve(displays.Current, previous);
-            if (gesture.Monitor is { } monitor && monitor != oldDisplay.Display)
+            if (previous.DisplaySelection != "followPointer" && gesture.Monitor is { } monitor &&
+                monitor != DisplaySelection.Resolve(displays.Current, previous).Display)
                 previous = monitor.Choose(previous);
             var moved = previous with { IslandPlacement = placement, DisplayMode = "floating" };
             return moved.IslandPositionPerDisplay && place is { } shown ? IslandScreenMemory.RememberCurrent(moved, shown.Key, shown.Name, now) : moved;
@@ -222,7 +224,7 @@ public partial class IslandWindow
         catch (Exception error) when (error is not OutOfMemoryException) { result = PreferencesApplyResult.EngineFailed; }
         finally { displayedPlacement = null; }
         if (presentationStopped) return;
-        Relayout(snap: true); QueueDisplayRefresh(force: true);
+        Relayout(snap: true); FollowPointer(); QueueDisplayRefresh(force: true);
         if (result != PreferencesApplyResult.Applied)
             SetStatus(ui.Text(result == PreferencesApplyResult.SaveFailed ? "windows.settings.save_failed" : "windows.settings.apply_failed"));
         ResumeMoveAlert();
