@@ -39,6 +39,30 @@ final class DeepSeekHistoryCredentialTests: XCTestCase {
         XCTAssertNotEqual(otherMachine.credentials().fingerprint(source: .apiKey, identity: firstKey), api)
     }
 
+    func testWalletTieUsesOnlyTheBoundCurrencyAfterRestart() async throws {
+        let memory = Memory(key: firstKey, at: start)
+        let credentials = memory.credentials()
+        var history = DeepSeekBalanceHistory()
+        history.record(total: 9, at: start, source: "apiKey",
+                       credentialFingerprint: credentials.fingerprint(source: .apiKey, identity: firstKey), currency: .usd)
+        memory.saveHistory(history)
+        let reply = Data(#"{"balance_infos":[{"currency":"CNY","total_balance":20},{"currency":"USD","total_balance":8}]}"#.utf8)
+        let services = DeepSeekBalanceServices(readKey: { memory.key() }, saveKey: { _ in false }, removeKey: { false },
+            readAPI: { _ in try DeepSeekBalance.api(reply, at: memory.date()) },
+            fingerprint: { credentials.fingerprint(source: $0, identity: $1) }, detect: { _, _ in .apiKey },
+            loadHistory: { memory.savedHistory() }, saveHistory: { value, _ in memory.saveHistory(value) })
+        for key in [firstKey, nextKey] {
+            memory.changeKey(key)
+            memory.advance(total: 8)
+            let reader = DeepSeekBalanceCoordinator(services: services, now: { memory.date() }, output: { _ in })
+            await configure(reader)
+            let state = await refresh(reader)
+            XCTAssertEqual(state.balance?.currency, key == firstKey ? .usd : .cny)
+            XCTAssertEqual(state.history.samples.count, key == firstKey ? 2 : 1)
+            await reader.stop()
+        }
+    }
+
     func testReplacingKeyWhileClosedStartsHistoryWithoutAnInventedCharge() async throws {
         let memory = Memory(key: firstKey, at: start)
         let first = coordinator(memory)

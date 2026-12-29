@@ -241,6 +241,9 @@ final class HistoryPricingTests: XCTestCase {
         // DeepSeek's models follow DeepSeek's own prices, peak hours included.
         let own = try dollars(value(.deepseek, "deepseek-flash"))
         XCTAssertGreaterThan(own, 0)
+        XCTAssertEqual(own, 0.753, accuracy: 1e-12)
+        try check(.deepseek, "deepseek-v4-pro", 2.662)
+        try check(.deepseek, "deepseek-v4-pro", 5.324, "2026-12-21T02:00:00Z")
         try check(.workbuddy, "deepseek-v4.1-flash", own)
         // Another service's model is unknown where it isn't sold.
         for (provider, model) in [(AgentProvider.claude, "gemini-4-neon"), (.workbuddy, "gemini-9")] {

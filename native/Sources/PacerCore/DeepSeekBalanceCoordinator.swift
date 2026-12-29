@@ -33,6 +33,7 @@ public struct DeepSeekBalanceState: Sendable, Equatable {
     public let detected: DeepSeekAuthMode?
     public let balance: DeepSeekBalance?
     public let history: DeepSeekBalanceHistory
+    public var currency: DeepSeekCurrency { balance?.currency ?? history.currency }
     public let error: DeepSeekBalanceError?
     public let refreshing: Bool, hasKey: Bool, webAvailable: Bool
     public var mode: DeepSeekAuthMode? { source.mode(detected: detected) }
@@ -253,11 +254,14 @@ public actor DeepSeekBalanceCoordinator {
                 error = .invalidReply; failures = min(4, failures + 1); await emit(); return
             }
             let fingerprint = services.fingerprint(value.source, identity)
+            let sameAccount = history.source == value.source.rawValue && history.credentialFingerprint == fingerprint
+            let value = value.preferring(sameAccount ? history.currency : .cny)
             balance = value; error = nil; failures = 0
             successes &+= 1
             if let fingerprint, DeepSeekHistoryCredential.isValid(fingerprint) {
                 historyAvailable = true
-                history.record(total: value.total, at: value.capturedAt, source: value.source.rawValue, credentialFingerprint: fingerprint)
+                history.record(total: value.total, at: value.capturedAt, source: value.source.rawValue,
+                               credentialFingerprint: fingerprint, currency: value.currency)
                 await persistHistory()
                 guard enabled, generation.contains(epoch), self.revision == revision else { return }
             } else {

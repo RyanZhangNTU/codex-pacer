@@ -43,7 +43,7 @@ struct DeepSeekDayDial: View {
         if wallet.balance != nil {
             VStack(spacing: 2 * scale) {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text("¥").font(.system(size: 10 * scale, weight: .semibold)).foregroundStyle(PacerPalette.secondary)
+                    Text(wallet.currency.symbol).font(.system(size: 10 * scale, weight: .semibold)).foregroundStyle(PacerPalette.secondary)
                     Text(presentation.balanceWhole).font(.system(size: 21 * scale, weight: .semibold, design: .rounded))
                         .foregroundStyle(presentation.balanceTone.color)
                     Text(presentation.balanceCents).font(.system(size: 9 * scale, weight: .semibold, design: .rounded))
@@ -75,7 +75,6 @@ struct DeepSeekDayDial: View {
     private var segmentColor: Color { presentation.segmentTone.color }
     private var help: String { presentation.help }
     private var accessibilityLabel: String { presentation.accessibilityLabel }
-    static func amount(_ value: Double) -> String { DeepSeekDialPresentation.amount(value) }
 }
 
 extension DeepSeekDialPresentation.Tone {
@@ -436,7 +435,7 @@ struct DeepSeekBudgetDetails: View {
                 if only.exceeded {
                     row(reading.label) {
                         chip(L10n.text("deepseek.over"), PacerPalette.danger)
-                        Text(DeepSeekDayDial.amount(only.spent) + " / " + DeepSeekWallet.compactSpend(only.limit))
+                        Text(DeepSeekSoloPresentation.budget(only, at: now).spentText)
                             .font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(PacerPalette.danger)
                     }
                 } else {
@@ -681,7 +680,7 @@ struct DeepSeekSectionStatus: View {
         let wallet = model.deepseekWallet
         HStack(spacing: 4) {
             if model.deepseekShowsBudgetDial, let balance = wallet.balance {
-                Text(L10n.text("deepseek.header_balance", DeepSeekDayDial.amount(balance.total))).foregroundStyle(PacerPalette.secondary)
+                Text(L10n.text("deepseek.header_balance", DeepSeekDialPresentation.amount(balance.total, currency: balance.currency))).foregroundStyle(PacerPalette.secondary)
                 if let days = wallet.runwayDays, days < 365 {
                     Text("· " + L10n.text("deepseek.runway_short", max(1, Int(days.rounded(.down))))).foregroundStyle(PacerPalette.secondary)
                 }

@@ -20,8 +20,6 @@ struct SettingsView: View {
     @State private var deepseekHome = UserDefaults.standard.string(forKey: "deepseekHome") ?? ""
     @State private var deepseekSource = DeepSeekBalanceSource.load()
     /// Nil follows the rules shown in the empty field.
-    @State private var deepseekLowBalance = IslandModel.deepseekLowLine(in: .standard)
-    @State private var deepseekSpikeLimit = DeepSeekBudgetSettings.amount(IslandModel.deepseekSpikeLimitKey, in: .standard)
     @State private var deepseekBudgets = DeepSeekBudgetSettings.load()
     @AppStorage(IslandModel.deepseekTurnCostKey) private var showsDeepSeekTurnCost = true
     @AppStorage(IslandModel.deepseekSpeedSourceKey) private var deepseekSpeedSource = DeepSeekSpeedSource.local.rawValue
@@ -160,7 +158,14 @@ struct SettingsView: View {
             }
             if draft != compactLayout { compactLayout = draft }
         }
-        .onChange(of: liveSettings) { _, _ in scheduleApply() }
+        .onChange(of: model.deepseekCurrency, initial: true) { _, currency in
+            guard currency != deepseekBudgets.currency else { return }
+            if applyTask != nil { deepseekBudgets.save(to: .standard) }
+            deepseekBudgets = .load(currency: currency)
+        }
+        .onChange(of: liveSettings) { old, new in
+            if old.deepseekBudgets.currency == new.deepseekBudgets.currency { scheduleApply() }
+        }
         .onChange(of: theme) { _, value in value.apply() }
         // A drag or Return to Top Center saved the display and position itself.
         .onChange(of: model.placementRevision) { _, _ in
@@ -393,7 +398,7 @@ struct SettingsView: View {
             }
         case .notifications:
             SettingsNotificationsPane(model: model, notificationPreference: notificationPreference, layout: activeBarLayout,
-                lowBalance: $deepseekLowBalance, spikeLimit: $deepseekSpikeLimit,
+                lowBalance: $deepseekBudgets.lowLine, spikeLimit: $deepseekBudgets.spikeLimit,
                 providers: AgentProvider.allCases.filter { moduleEnabled($0) }, openDeepSeek: { pane = .deepseek },
                 credits: creditBinding, retention: $completedRetention)
         case .codex, .claude, .deepseek:
@@ -431,7 +436,7 @@ struct SettingsView: View {
             SettingsExpandedPanelPane(savedLayout: $panelLayout, options: $panelOptions, selection: $panelSelection,
                 quotaStyle: $quotaStyle, showsAppButtons: $showsAppButtons,
                 providers: AgentProvider.allCases.filter { moduleEnabled($0) },
-                deepseekDetailed: DeepSeekPanelStyle.load() == .detailed,
+                deepseekDetailed: DeepSeekPanelStyle.load() == .detailed, currency: model.deepseekCurrency,
                 openGeneral: { pane = .general }, openDeepSeek: { pane = .deepseek },
                 openModule: { pane = SettingsPane(provider: $0) }, credits: creditBinding)
         }
@@ -678,9 +683,9 @@ struct SettingsView: View {
             quotaStyle: quotaStyle, fullscreen: fullscreen, displayID: displayID, positionPerDisplay: positionPerDisplay,
             retention: completedRetention, hideProjects: hideProjects, showsAppButtons: showsAppButtons,
             monitorSSH: monitorSSH, monitorDurable: monitorDurable, showEmbeddedClaudeSessions: showEmbeddedClaudeSessions,
-            showEmbeddedCodexSessions: showEmbeddedCodexSessions, showClaudeCloudProjects: showClaudeCloudProjects, claudeProgressRing: claudeProgressRing, deepseekSource: deepseekSource, deepseekLowBalance: deepseekLowBalance,
+            showEmbeddedCodexSessions: showEmbeddedCodexSessions, showClaudeCloudProjects: showClaudeCloudProjects, claudeProgressRing: claudeProgressRing, deepseekSource: deepseekSource,
             codexProgressRing: codexProgressRing, deepseekProgressRing: deepseekProgressRing,
-            showsDeepSeekTurnCost: showsDeepSeekTurnCost, deepseekSpeedSource: deepseekSpeedSource, deepseekSpikeLimit: deepseekSpikeLimit, deepseekBudgets: deepseekBudgets)
+            showsDeepSeekTurnCost: showsDeepSeekTurnCost, deepseekSpeedSource: deepseekSpeedSource, deepseekBudgets: deepseekBudgets)
     }
 
     private func scheduleApply() {
@@ -721,10 +726,6 @@ struct SettingsView: View {
         defaults.set(completedRetention, forKey: "completedRetentionMinutes")
         defaults.set(hideProjects, forKey: "hideProjects")
         defaults.set(deepseekSource.rawValue, forKey: DeepSeekBalanceSource.defaultsKey)
-        for (key, value) in [(IslandModel.deepseekLowBalanceKey, deepseekLowBalance), (IslandModel.deepseekSpikeLimitKey, deepseekSpikeLimit)] {
-            if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
-        }
-        defaults.removeObject(forKey: IslandModel.legacyDeepSeekLowBalanceKey)
         deepseekBudgets.save(to: defaults)
         model.applySettings(sourceChanged: false)
     }
@@ -806,12 +807,10 @@ private struct LiveSettings: Equatable {
     var showClaudeCloudProjects: Bool
     var claudeProgressRing: Bool
     var deepseekSource: DeepSeekBalanceSource
-    var deepseekLowBalance: Double?
     var codexProgressRing: Bool
     var deepseekProgressRing: Bool
     var showsDeepSeekTurnCost: Bool
     var deepseekSpeedSource: String
-    var deepseekSpikeLimit: Double?
     var deepseekBudgets: DeepSeekBudgetSettings
 }
 

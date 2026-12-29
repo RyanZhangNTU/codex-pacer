@@ -20,13 +20,14 @@ public struct DeepSeekDialPresentation: Codable, Equatable, Sendable {
     public let peakText: String?
 
     public init(wallet: DeepSeekWallet, at now: Date, refreshing: Bool = false, needsConnection: Bool = true, apiKey: Bool = false) {
+        func amount(_ value: Double) -> String { Self.amount(value, currency: wallet.currency) }
         let parts = String(format: "%.2f", max(0, wallet.balance?.total ?? 0)).split(separator: ".")
         balanceWhole = String(parts.first ?? "0"); balanceCents = "." + String(parts.last ?? "00")
         if let captured = wallet.balance?.capturedAt {
             let elapsed = max(0, Int(now.timeIntervalSince(captured)))
             freshness = elapsed < 10 ? L10n.text("quota.just_updated") : elapsed < 60 ? L10n.text("quota.seconds_ago", elapsed) : L10n.text("quota.minutes_ago", elapsed / 60)
         } else { freshness = L10n.text("quota.not_read") }
-        let today = L10n.text("deepseek.today", Self.amount(wallet.todayTotal))
+        let today = L10n.text("deepseek.today", amount(wallet.todayTotal))
         todayText = today
         if wallet.balance == nil { subtitle = refreshing ? L10n.text("deepseek.reading") : today }
         else if wallet.state == .exhausted { subtitle = L10n.text("deepseek.wallet.exhausted") }
@@ -47,14 +48,17 @@ public struct DeepSeekDialPresentation: Codable, Equatable, Sendable {
         var details = [L10n.text("deepseek.dial_help")]
         if !wallet.peakToday.isEmpty { details.append(L10n.text("deepseek.peak_hours_help")) }
         details.append(L10n.text("deepseek.estimate_help"))
-        if let days = wallet.runwayDays, wallet.balance != nil { details.append(L10n.text("deepseek.runway_help_days", Self.amount(wallet.averageDaily ?? 0), Int(days.rounded(.down)))) }
+        if let days = wallet.runwayDays, wallet.balance != nil { details.append(L10n.text("deepseek.runway_help_days", amount(wallet.averageDaily ?? 0), Int(days.rounded(.down)))) }
         if wallet.balance != nil { details.append(freshness) }
         help = details.joined(separator: "\n")
-        accessibilityLabel = L10n.text("deepseek.dial_accessibility", wallet.balance.map { Self.amount($0.total) } ?? L10n.text("common.unknown"), Self.amount(wallet.todayTotal), L10n.text(wallet.peakNow ? "deepseek.now.peak" : "deepseek.now.offpeak"))
+        accessibilityLabel = L10n.text("deepseek.dial_accessibility", wallet.balance.map { amount($0.total) } ?? L10n.text("common.unknown"), amount(wallet.todayTotal), L10n.text(wallet.peakNow ? "deepseek.now.peak" : "deepseek.now.offpeak"))
         peakHelp = L10n.text("deepseek.peak_hours_help")
         peakText = wallet.peakNow ? "×2" : nil
     }
-    public static func amount(_ value: Double) -> String {
-        value < 1000 ? String(format: "¥%.2f", max(0, value)) : DeepSeekWallet.compactAmount(value)
+    public static func taskAmount(_ value: Double, currency: DeepSeekCurrency) -> String {
+        currency == .usd && value < 0.10 ? DeepSeekWallet.turnAmount(value, currency: currency) : amount(value, currency: currency)
+    }
+    public static func amount(_ value: Double, currency: DeepSeekCurrency = .cny) -> String {
+        value < 1000 ? currency.symbol + String(format: "%.2f", max(0, value)) : DeepSeekWallet.compactAmount(value, currency: currency)
     }
 }

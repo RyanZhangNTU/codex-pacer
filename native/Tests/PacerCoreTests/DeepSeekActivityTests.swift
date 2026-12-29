@@ -101,6 +101,13 @@ final class DeepSeekActivityTests: XCTestCase {
         let expected = (2000 * 1.0 + 8000 * 0.02 + 300 * 4.0) * 2 / 1_000_000
         XCTAssertEqual(value.turnCost ?? 0, expected, accuracy: 1e-9)
         XCTAssertEqual(state.ledger.total(in: DateInterval(start: peak, duration: 3600)).peak, expected, accuracy: 1e-9)
+        let usd = state.ledger.priced(in: .usd)
+        let interval = DateInterval(start: peak, duration: 3600)
+        XCTAssertEqual(usd.total(in: interval).peak, 0.001008, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(usd.tasks(in: interval).first?.total), 0.001008, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(value.turnCostUSD), 0.001008, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(value.turnPeakCostUSD), 0.001008, accuracy: 1e-9)
+        XCTAssertEqual(state.ledger.total(in: interval).total, expected, accuracy: 1e-9)
         XCTAssertEqual(state.latestProvider?.name, "deepseek-account")
         XCTAssertNil(state.performanceUpdates.first?.firstTokenLatency, "Only a turn's first response reports latency")
     }
@@ -329,6 +336,18 @@ final class DeepSeekActivityTests: XCTestCase {
         XCTAssertNil(DeepSeekPricing.toolCost("web_search", at: searchStart.addingTimeInterval(-1)), "Search is free until November")
         XCTAssertEqual(DeepSeekPricing.toolCost("web_search", at: searchStart) ?? 0, 0.005, accuracy: 1e-9)
         XCTAssertNil(DeepSeekPricing.toolCost("bash", at: searchStart))
+        let mixed = try XCTUnwrap(DeepSeekUsage(input: 900_000, cacheRead: 1_000_000, cacheWrite: 100_000, output: 1_000_000))
+        for (model, price) in [("deepseek-flash", 0.753), ("deepseek-v4-pro", 2.662)] {
+            for (date, factor) in [(peak, 2.0), (peak.addingTimeInterval(9000), 1.0)] {
+                let cost = DeepSeekPricing.cost(model: model, usage: mixed, at: date, currency: .usd)
+                XCTAssertEqual(try XCTUnwrap(cost), price * factor, accuracy: 1e-9)
+            }
+        }
+        for tool in ["web_search", "fetch"] {
+            XCTAssertNil(DeepSeekPricing.toolCost(tool, at: searchStart.addingTimeInterval(-1), currency: .usd))
+            XCTAssertEqual(DeepSeekPricing.toolCost(tool, at: searchStart, currency: .usd), 0.00075)
+            XCTAssertEqual(DeepSeekPricing.toolCost(tool, at: peak.addingTimeInterval(7 * 86400), currency: .usd), 0.00075)
+        }
         XCTAssertTrue(DeepSeekPricing.isOfficial(provider: "deepseek-account"))
         XCTAssertTrue(DeepSeekPricing.isOfficial(provider: nil), "A log without a provider is Harness's own default")
         XCTAssertFalse(DeepSeekPricing.isOfficial(provider: "openrouter"))

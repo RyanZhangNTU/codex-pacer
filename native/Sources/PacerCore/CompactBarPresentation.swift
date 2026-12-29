@@ -441,9 +441,10 @@ public enum CompactBarPresentation {
         }
         func providerEntry(_ provider: AgentProvider) -> Entry {
             if provider == .deepseek {
-                return .init(provider: provider, text: usesBudget ? wallet?.budget ?? "¥—" : wallet?.balance ?? "¥—",
+                let symbol = (wallet?.currency ?? .cny).symbol
+                return .init(provider: provider, text: usesBudget ? wallet?.budget ?? symbol + "—" : wallet?.balance ?? symbol + "—",
                     stripText: (usesBudget ? wallet?.stripBudget : wallet?.stripBalance) ?? "—",
-                    stripUnit: (usesBudget ? wallet?.stripBudgetUnit : wallet?.stripBalanceUnit) ?? "¥", dimmed: wallet?.dimmed == true,
+                    stripUnit: (usesBudget ? wallet?.stripBudgetUnit : wallet?.stripBalanceUnit) ?? symbol, dimmed: wallet?.dimmed == true,
                     value: usesBudget ? wallet?.budgetPercent : nil,
                     low: usesBudget && choices.lowColor && wallet?.budgetPercent.map { $0 <= lowQuota } == true ? true : nil,
                     reading: usesBudget ? matchingReading(provider, window: wallet?.budgetWindow) : nil)
@@ -522,7 +523,7 @@ public enum CompactBarPresentation {
         }.joined(separator: language == .english ? ". " : "。")
         let timeHelp = zip(timeWindows, times).map { window, entry in L10n.text("provider.compact_time", window.name, entry.text, language: language) }.joined(separator: " · ")
         let clockSummary = L10n.text("deepseek.clock_accessibility", L10n.text(wallet?.peakNow == true ? "deepseek.now.peak" : "deepseek.now.offpeak", language: language),
-            DeepSeekDialPresentation.amount(wallet?.todayTotal ?? 0), language: language)
+            DeepSeekDialPresentation.amount(wallet?.todayTotal ?? 0, currency: wallet?.currency ?? .cny), language: language)
         let showsStatus = layout.components.contains(.status)
         let stripRateVisible = context.map { rateIsVisible(context: $0, attached: request.attached, strip: true,
             showsStatus: showsStatus, language: language) } ?? false

@@ -431,7 +431,7 @@ struct HistoryBalance: View {
             MainSection(title: L10n.text("deepseek.section.balance")) {
                 Text(model.deepseekBalanceFreshness).font(.system(size: 11.5)).foregroundStyle(.secondary)
             } content: { HistoryCard {
-                Text(model.deepseekWallet.balance.map { DeepSeekDayDial.amount($0.total) } ?? "—").historyValue(20)
+                Text(model.deepseekWallet.balance.map { DeepSeekDialPresentation.amount($0.total, currency: $0.currency) } ?? "—").historyValue(20)
                 if let week = DeepSeekSoloPresentation.week(model.deepseekWallet) {
                     CardDisclosure(title: historyLabel("wallet"), summary: showsWallet ? nil : week.title, isExpanded: $showsWallet)
                     if showsWallet { WeekBarsChart(value: week, tint: provider.tint, onMainPage: true) }

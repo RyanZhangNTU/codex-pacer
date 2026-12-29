@@ -22,10 +22,14 @@ public struct DeepSeekBalanceHistory: Codable, Equatable, Sendable {
     public private(set) var source: String?
     /// A locally salted credential tag; the credential itself is never stored.
     public private(set) var credentialFingerprint: String?
-    private enum CodingKeys: String, CodingKey { case samples, charged, since, source, credentialFingerprint }
-    public init() {}
+    // Missing on older histories and on accounts still billed in yuan.
+    private var storedCurrency: DeepSeekCurrency?
+    public var currency: DeepSeekCurrency { storedCurrency ?? .cny }
+    private enum CodingKeys: String, CodingKey { case samples, charged, since, source, credentialFingerprint, storedCurrency = "currency" }
+    public init(currency: DeepSeekCurrency = .cny) { storedCurrency = currency == .cny ? nil : currency }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        storedCurrency = try container.decodeIfPresent(DeepSeekCurrency.self, forKey: .storedCurrency)
         samples = try container.decode([Sample].self, forKey: .samples)
         charged = try container.decode([Date: Double].self, forKey: .charged)
         since = try container.decodeIfPresent(Date.self, forKey: .since)
@@ -39,11 +43,14 @@ public struct DeepSeekBalanceHistory: Codable, Equatable, Sendable {
 
     public var last: Sample? { samples.last }
 
-    public mutating func record(total: Double, at date: Date, source: String? = nil, credentialFingerprint: String? = nil, calendar: Calendar = .current) {
+    public mutating func record(total: Double, at date: Date, source: String? = nil, credentialFingerprint: String? = nil,
+                                currency: DeepSeekCurrency = .cny, calendar: Calendar = .current) {
         guard total.isFinite, total >= 0 else { return }
         if let credentialFingerprint, !DeepSeekHistoryCredential.isValid(credentialFingerprint) { return }
         let changedCredential = self.credentialFingerprint != nil && credentialFingerprint != nil && self.credentialFingerprint != credentialFingerprint
-        if self.source != source || changedCredential { self = Self(); self.source = source }
+        if self.source != source || changedCredential || self.currency != currency {
+            self = Self(currency: currency); self.source = source
+        }
         if let credentialFingerprint { self.credentialFingerprint = credentialFingerprint }
         if let last, date <= last.at { return }
         if let last {

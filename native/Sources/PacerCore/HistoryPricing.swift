@@ -353,22 +353,22 @@ package struct HistoryPricing: Sendable {
         }
         return result
     }
-    /// The request at official API prices in US dollars. DeepSeek uses its own
-    /// CNY price for the same tokens, converted at its USD price list's ratio.
+    /// The request at official API prices in US dollars.
     func value(_ r: HistoryRequest, provider: AgentProvider) -> HistoryValue {
         let raw = r.tokens.valid ? r.tokens.total ?? 0 : 0
         // WorkBuddy offers DeepSeek's models under their version, such as `deepseek-v4.1-flash`.
         let deepSeek = r.model.flatMap { model in
-            provider == .deepseek ? DeepSeekPricing.rate(for: model) : [.workbuddy, .workbuddyAI].contains(provider)
-                ? DeepSeekPricing.rate(for: model.replacingOccurrences(of: #"^deepseek-v[\d.]+-flash"#, with: "deepseek-flash", options: .regularExpression)) : nil
+            provider == .deepseek ? DeepSeekCurrency.usd.rate(for: model) : [.workbuddy, .workbuddyAI].contains(provider)
+                ? DeepSeekCurrency.usd.rate(for: model.replacingOccurrences(of: #"^deepseek-v[\d.]+-flash"#, with: "deepseek-flash", options: .regularExpression)) : nil
         }
         if provider == .deepseek || deepSeek != nil {
             let t = r.tokens
             guard let rate = deepSeek, t.valid else {
-                guard let cost = r.costNanoCNY else { return .init(unpriced: raw) }
-                return .init(input: Double(cost) / 1e9 * Self.usdPerCNY)
+                guard let cost = r.costNanoCNY, let usd = DeepSeekCurrency.usd.estimate(nanoCNY: cost, model: r.model)
+                else { return .init(unpriced: raw) }
+                return .init(input: usd)
             }
-            let scale = (DeepSeekPricing.isPeak(at: r.at.historyDate) ? 2 : 1) * Self.usdPerCNY / 1_000_000
+            let scale = (DeepSeekPricing.isPeak(at: r.at.historyDate) ? 2.0 : 1.0) / 1_000_000
             let read = Double(t.read ?? 0)
             return .init(read: read * rate.cacheHit * scale,
                          input: Double((t.input ?? 0) + (t.write ?? 0)) * rate.cacheMiss * scale,
@@ -378,14 +378,14 @@ package struct HistoryPricing: Sendable {
         guard let p = price(r, provider: provider) else { return .init(unpriced: raw) }
         return .init(read: p.read, input: p.input, output: p.output, saved: p.saved)
     }
-    /// DeepSeek lists its US dollar prices at 0.14 of its CNY prices.
+    /// Only for WorkBuddy models listed in yuan in the API comparison table.
     static let usdPerCNY = 0.14
     /// What rewriting reused cache cost beyond reading it: DeepSeek's own
-    /// price in US dollars, otherwise API dollars as plan usage counts them.
-    func rewritePremium(_ request: HistoryRequest, provider: AgentProvider, reused: Int) -> Double? {
+    /// wallet price, otherwise API dollars as plan usage counts them.
+    func rewritePremium(_ request: HistoryRequest, provider: AgentProvider, reused: Int, currency: DeepSeekCurrency = .cny) -> Double? {
         if creditsOnly(request, provider: provider) { return 0 }
         if provider == .deepseek {
-            guard request.costNanoCNY != nil, let model = request.model, let rate = DeepSeekPricing.rate(for: model) else { return nil }
+            guard request.costNanoCNY != nil, let model = request.model, let rate = currency.rate(for: model) else { return nil }
             let date = Date(timeIntervalSince1970: Double(request.at) / 1000)
             return Double(reused) * (rate.cacheMiss - rate.cacheHit) * (DeepSeekPricing.isPeak(at: date) ? 2 : 1) / 1_000_000
         }

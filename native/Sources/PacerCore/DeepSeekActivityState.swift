@@ -157,8 +157,8 @@ struct DeepSeekActivityState: Sendable {
         return current
     }
     /// Keeps own-turn identity when delegated spend replays before its parent.
-    private mutating func charge(_ cost: Double, id: String, session: String, turnID: String?, at date: Date) {
-        ledger.record(id: id, at: date, cost: cost, task: Self.root(of: session, parents: parents), session: session, turnID: turnID)
+    private mutating func charge(_ cost: Double, usd: Double, id: String, session: String, turnID: String?, at date: Date) {
+        ledger.record(id: id, at: date, cost: cost, costUSD: usd, task: Self.root(of: session, parents: parents), session: session, turnID: turnID)
     }
     /// Resolve costs when publishing, so a baseline does not rescan its growing
     /// ledger after every response. No source read order is baked into the row.
@@ -168,7 +168,7 @@ struct DeepSeekActivityState: Sendable {
         let spend = ledger.turnSpend(session: session, turnID: turn, from: start, through: state.endedAt)
         guard spend.observed else { return activity }
         var value = activity
-        value.setTurnCost(spend.total, peak: spend.peak, turnID: turn)
+        value.setTurnCost(spend.total, peak: spend.peak, usd: spend.usd, peakUSD: spend.peakUSD, turnID: turn)
         return value
     }
 
@@ -227,14 +227,16 @@ struct DeepSeekActivityState: Sendable {
             guard response.turn == state.turn, let turn = state.turnID else { break }
             if let usage = response.usage {
                 let id = session + ":" + String(record.seq ?? Int(seconds * 1000))
+                let model = response.model ?? state.model
                 var estimated: Int?
                 if DeepSeekPricing.isOfficial(provider: state.provider),
-                   let cost = DeepSeekPricing.cost(model: response.model ?? state.model, usage: usage, at: record.at) {
+                   let cost = DeepSeekPricing.cost(model: model, usage: usage, at: record.at),
+                   let usd = DeepSeekPricing.cost(model: model, usage: usage, at: record.at, currency: .usd) {
                     estimated = Int((cost * 1e9).rounded())
-                    charge(cost, id: id, session: session, turnID: state.turnID, at: record.at)
+                    charge(cost, usd: usd, id: id, session: session, turnID: state.turnID, at: record.at)
                 } else { state.costKnown = false }
                 if !attaching, history != nil {
-                    var r = HistoryRequest(id: id, at: record.at.historyMS, model: response.model ?? state.model,
+                    var r = HistoryRequest(id: id, at: record.at.historyMS, model: model,
                         tokens: .init(input: usage.input, read: usage.cacheRead, write: usage.cacheWrite, output: usage.output),
                         costNanoCNY: estimated)
                     if let start = state.requestAt, let end = response.lastChunkAt, end > start,
@@ -268,7 +270,7 @@ struct DeepSeekActivityState: Sendable {
             if case .search(let name) = kind, DeepSeekPricing.isOfficial(provider: state.provider),
                let cost = DeepSeekPricing.toolCost(name, at: record.at) {
                 tool.costNanoCNY = Int((cost * 1e9).rounded())
-                charge(cost, id: session + ":tool:" + call, session: session, turnID: state.turnID, at: record.at)
+                charge(cost, usd: DeepSeekCurrency.usd.searchCallPrice, id: session + ":tool:" + call, session: session, turnID: state.turnID, at: record.at)
             }
             if !attaching { history?.add(value, at: record.at, .tool(tool)) }
             value.applyRuntime(event("item/started", ["itemId": call, "itemType": "commandExecution"]))

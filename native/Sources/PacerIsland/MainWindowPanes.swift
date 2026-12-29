@@ -36,11 +36,13 @@ struct HistoryPane: View {
     struct Sources: Equatable {
         let hidden: Bool
         let generations: [Int]
+        let deepseekCurrency: DeepSeekCurrency
         let accounts: [String?]
         let enabled: [AgentProvider]
         @MainActor init(_ model: IslandModel) {
             let providers = HarnessRegistry.ids
             hidden = model.hideProjects
+            deepseekCurrency = model.deepseekCurrency
             generations = providers.map { model.sourceGeneration(for: $0) }
             accounts = providers.map { model.fullQuota($0)?.accountScope }
             enabled = Array(model.enabledProviders)
@@ -270,13 +272,16 @@ struct SettingsNotificationsPane: View {
             }
         }
         if providers.contains(.deepseek) {
+            let currency = model.deepseekCurrency
             MainCard(title: AgentProvider.deepseek.displayName, footer: L10n.text("main.notify.deepseek_one"),
                      titleTrailing: quotaModules ? nil : AnyView(columns)) {
                 row(L10n.text("main.notify.low_balance"),
-                    field: amountField($lowBalance, label: L10n.text("reminders.low_balance"), automatic: model.deepseekAutomaticLowLine),
+                    field: amountField($lowBalance, label: L10n.text("reminders.low_balance"), automatic: model.deepseekAutomaticLowLine)
+                        .help(L10n.text("reminders.low_balance_detail", currency.symbol + String(Int(currency.defaultLowLine)))),
                     bar: choice(.lowBalance), system: follows(.lowBalance))
                 row(L10n.text("main.notify.spike"),
-                    field: amountField($spikeLimit, label: L10n.text("reminders.spike"), automatic: model.deepseekAutomaticSpikeLimit),
+                    field: amountField($spikeLimit, label: L10n.text("reminders.spike"), automatic: model.deepseekAutomaticSpikeLimit)
+                        .help(L10n.text("reminders.spike_detail", currency.symbol + String(Int(currency.minimumSpikeLimit)))),
                     bar: choice(.spendSpike), system: follows(.spendSpike))
                 row(L10n.text("main.notify.budget"),
                     field: Button(L10n.text("main.notify.budget_link"), action: openDeepSeek).buttonStyle(.link).font(.system(size: 12.5)),
@@ -404,10 +409,10 @@ struct SettingsNotificationsPane: View {
     private func amountField(_ value: Binding<Double?>, label: String, automatic: Double) -> some View {
         let shown = automatic.rounded() == automatic || automatic >= 100 ? String(Int(automatic.rounded())) : String(format: "%.1f", automatic)
         return HStack(spacing: 3) {
-            Text("¥").foregroundStyle(.secondary)
+            Text(model.deepseekCurrency.symbol).foregroundStyle(.secondary)
             TextField(label, value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } }),
                       format: .number.precision(.fractionLength(0...2)), prompt: Text(L10n.text("reminders.amount_auto", shown)))
-                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 76).labelsHidden()
+                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 76).labelsHidden().id(model.deepseekCurrency)
         }
         .font(.system(size: 12))
     }

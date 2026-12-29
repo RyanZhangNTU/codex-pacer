@@ -4,6 +4,7 @@ import Foundation
 public struct DeepSeekBudgetPeriod: Equatable, Sendable {
     public enum Kind: String, CaseIterable, Sendable { case day, week }
     public let kind: Kind
+    public let currency: DeepSeekCurrency
     public let limit: Double
     public let spent: Double
     /// Today, or the week from Monday 00:00 local time.
@@ -31,12 +32,11 @@ public struct DeepSeekBudgets: Equatable, Sendable {
     public var isEmpty: Bool { daily == nil && weekly == nil }
 
     /// What switching to budgets fills in: the recent daily average with a
-    /// fifth more room, rounded up to ¥5 a day and ¥10 a week; ¥10 and ¥50
-    /// before there is any spend.
-    public static func suggested(averageDaily: Double?) -> Self {
-        guard let average = averageDaily, average.isFinite, average >= 0.01 else { return Self(daily: 10, weekly: 50) }
+    /// fifth more room, rounded up to the currency's budget steps.
+    public static func suggested(averageDaily: Double?, currency: DeepSeekCurrency = .cny) -> Self {
+        guard let average = currency.budgetAverage(averageDaily) else { return currency.initialBudgets }
         func up(_ value: Double, to step: Double) -> Double { max(step, (value / step - 1e-9).rounded(.up) * step) }
-        return Self(daily: up(average * 1.2, to: 5), weekly: up(average * 7 * 1.2, to: 10))
+        return Self(daily: up(average * 1.2, to: currency.budgetSteps.day), weekly: up(average * 7 * 1.2, to: currency.budgetSteps.week))
     }
 }
 
@@ -61,6 +61,7 @@ public enum DeepSeekAlert: Equatable, Sendable {
 /// estimate and what the account was charged beyond it, budgets and pace.
 public struct DeepSeekWallet: Equatable, Sendable {
     public enum State: Equatable, Sendable { case normal, low, exhausted, stale, disconnected }
+    public let currency: DeepSeekCurrency
     public let balance: DeepSeekBalance?
     public let state: State
     /// Today's local estimate from this Mac's session logs.
@@ -85,7 +86,7 @@ public struct DeepSeekWallet: Equatable, Sendable {
     public let recentSpend: Double
     /// The set spike line, or the automatic one.
     public let spikeLimit: Double
-    /// The set low-balance line, or the platform's alert line, or ¥10.
+    /// The set low-balance line, or the platform's alert line, or the currency default.
     public let lowLine: Double
     public let daily: DeepSeekBudgetPeriod?
     public let weekly: DeepSeekBudgetPeriod?
@@ -99,6 +100,10 @@ public struct DeepSeekWallet: Equatable, Sendable {
                 budgets: DeepSeekBudgets = DeepSeekBudgets(), spikeLimit: Double? = nil, speedSource: DeepSeekSpeedSource = .local,
                 calendar: Calendar = .current) {
         self.balance = balance
+        let currency = balance?.currency ?? history.currency
+        self.currency = currency
+        let ledger = ledger.priced(in: currency)
+        let history = history.currency == currency ? history : DeepSeekBalanceHistory()
         let day = calendar.dateInterval(of: .day, for: now) ?? DateInterval(start: now, duration: 86_400)
         self.day = day
         let spent = ledger.total(in: DateInterval(start: day.start, end: max(day.start, now)))
@@ -128,14 +133,14 @@ public struct DeepSeekWallet: Equatable, Sendable {
         self.speedSource = speedSource
         recentSpend = speed.last ?? 0
         self.spikeLimit = spikeLimit ?? ledger.automaticSpikeLimit(before: day.start)
-        let lowLine = lowLine ?? Self.automaticLowLine(balance)
+        let lowLine = lowLine ?? balance?.alertBound ?? currency.defaultLowLine
         self.lowLine = lowLine
         let todayTotal = today + elsewhereToday
-        daily = budgets.daily.map { DeepSeekBudgetPeriod(kind: .day, limit: $0, spent: todayTotal, interval: day) }
+        daily = budgets.daily.map { DeepSeekBudgetPeriod(kind: .day, currency: currency, limit: $0, spent: todayTotal, interval: day) }
         var weekCalendar = calendar; weekCalendar.firstWeekday = 2
         if let limit = budgets.weekly, let week = weekCalendar.dateInterval(of: .weekOfYear, for: now) {
             let total = zip(days, dayTotals).filter { $0.0.start >= week.start && $0.0.start < day.start }.reduce(0) { $0 + $1.1 }
-            weekly = DeepSeekBudgetPeriod(kind: .week, limit: limit, spent: total + todayTotal, interval: week)
+            weekly = DeepSeekBudgetPeriod(kind: .week, currency: currency, limit: limit, spent: total + todayTotal, interval: week)
         } else { weekly = nil }
         peakNow = DeepSeekPricing.isPeak(at: now)
         nextPriceChange = DeepSeekPricing.nextChange(after: now)
@@ -146,11 +151,6 @@ public struct DeepSeekWallet: Equatable, Sendable {
             else { state = balance.total < lowLine ? .low : .normal }
         } else { state = connected ? .stale : .disconnected }
     }
-
-    public static let defaultLowLine = 10.0
-    public static let minimumSpikeLimit = 5.0
-    /// The low-balance line when none is set: the platform's alert line, or ¥10.
-    public static func automaticLowLine(_ balance: DeepSeekBalance?) -> Double { balance?.alertBound ?? defaultLowLine }
 
     /// Today's spend wherever it happened: the local estimate plus what the
     /// account was charged beyond it.
@@ -185,29 +185,30 @@ public struct DeepSeekWallet: Equatable, Sendable {
         return nil
     }
 
-    /// `¥8.40`, `¥86`, `¥1.2k`: two decimals under ten yuan.
-    public static func compactAmount(_ value: Double) -> String {
-        guard value.isFinite else { return "¥–" }
-        if value < 10 { return String(format: "¥%.2f", max(0, value)) }
-        if value < 1000 { return "¥" + String(Int(value.rounded(.down))) }
-        return String(format: "¥%.1fk", value / 1000)
+    public static func compactAmount(_ value: Double, currency: DeepSeekCurrency = .cny) -> String {
+        let symbol = currency.symbol
+        guard value.isFinite else { return symbol + "–" }
+        if value < 10 { return symbol + String(format: "%.2f", max(0, value)) }
+        if value < 1000 { return symbol + String(Int(value.rounded(.down))) }
+        return symbol + String(format: "%.1fk", value / 1000)
     }
-    /// Spend rounds to the nearest yuan from ten up, where a balance rounds down.
-    public static func compactSpend(_ value: Double) -> String {
-        guard value.isFinite else { return "¥–" }
-        return value < 9.995 || value >= 999.5 ? compactAmount(value) : "¥" + String(Int(value.rounded()))
+    /// Spend rounds to the nearest unit from ten up, where a balance rounds down.
+    public static func compactSpend(_ value: Double, currency: DeepSeekCurrency = .cny) -> String {
+        guard value.isFinite else { return currency.symbol + "–" }
+        return value < 9.995 || value >= 999.5 ? compactAmount(value, currency: currency) : currency.symbol + String(Int(value.rounded()))
     }
-    /// A budget's remainder in the collapsed bar: `¥4.1`, `¥64`, `−¥3.2` once over.
-    public static func compactRemaining(_ value: Double) -> String {
-        guard value.isFinite else { return "¥–" }
+    public static func compactRemaining(_ value: Double, currency: DeepSeekCurrency = .cny) -> String {
+        guard value.isFinite else { return currency.symbol + "–" }
         let amount = abs(value), sign = value < -0.05 ? "−" : ""
-        if amount < 10 { return sign + String(format: "¥%.1f", amount) }
-        return sign + (amount < 1000 ? "¥" + String(Int(amount.rounded(.down))) : String(format: "¥%.1fk", amount / 1000))
+        if amount < 10 { return sign + currency.symbol + String(format: "%.1f", amount) }
+        return sign + compactAmount(amount, currency: currency)
     }
-    /// A turn's estimate: `≈¥0.42`, or `<¥0.01` for less than a fen.
-    public static func turnAmount(_ value: Double) -> String {
+    public static func turnAmount(_ value: Double, currency: DeepSeekCurrency = .cny) -> String {
         guard value.isFinite, value >= 0 else { return "" }
-        if value < 0.01 { return "<¥0.01" }
-        return value < 10 ? String(format: "≈¥%.2f", value) : String(format: "≈¥%.1f", value)
+        if currency == .usd, value < 0.10 {
+            return value < 0.001 ? "<" + currency.symbol + "0.001" : "≈" + currency.symbol + String(format: "%.3f", value)
+        }
+        if value < 0.01 { return "<" + currency.symbol + "0.01" }
+        return "≈" + currency.symbol + String(format: value < 10 ? "%.2f" : "%.1f", value)
     }
 }

@@ -27,6 +27,16 @@ final class MacNativeAccountSessionTests: XCTestCase {
         XCTAssertEqual(nativeTag, browserTag)
     }
 
+    func testNativeDollarReadingRestoresTheDollarAlert() async throws {
+        let reply = Reply(status: 200, body: #"{"data":{"biz_data":{"normal_wallets":[{"currency":"USD","balance":"8.40"}]}}}"#)
+        let fixture = try Fixture(saved: .init(token: "fixture-token", alertBound: "10", alertBoundUSD: "3.50"), replies: [reply])
+        let result = try await fixture.read()
+        XCTAssertEqual(result.currency, .usd)
+        XCTAssertEqual(result.total, 8.4)
+        XCTAssertEqual(result.alertBound, 3.5)
+        XCTAssertEqual(fixture.extractions, 0)
+    }
+
     func testUnauthorizedDeletesCredentialAndRetriesWithFreshExtraction() async throws {
         let fixture = try Fixture(saved: .init(token: "fixture-old"), replies: [.unauthorized, .wallet])
         let result = try await fixture.read()

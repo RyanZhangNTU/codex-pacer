@@ -149,6 +149,22 @@ final class CompactQuotaPresentationTests: XCTestCase {
         XCTAssertEqual(alternate.quota?.rings.map(\.provider), [.codex])
     }
 
+    func testDollarBalanceAndBudgetInTheBarAndStrip() throws {
+        let quota = Quota(first: .init(.deepseek), show: .ringAndNumber, number: .remaining, numberFrom: .alternate)
+        let wallet = DeepSeekWallet(balance: .init(total: 8.4, capturedAt: now, source: .web, currency: .usd),
+                                    connected: true, ledger: .init(), now: now, budgets: .init(daily: 2))
+        let context = CompactBarContext.Wallet(wallet, preferred: .day)
+        XCTAssertEqual(context.budget, "$2.0")
+        XCTAssertEqual(context.stripBudgetUnit, "$")
+        for strip in [true, false] {
+            let item = try project(quota, enabled: [.deepseek], wallet: context, strip: strip)
+            XCTAssertEqual(item.entries.first?.text, "$8.40")
+            XCTAssertEqual(item.entries.first?.stripUnit, "$")
+        }
+        let missing = DeepSeekWallet(balance: nil, connected: true, ledger: .init(), now: now, history: .init(currency: .usd))
+        XCTAssertEqual(CompactBarContext.Wallet(missing, preferred: .day).balance, "$—")
+    }
+
     func testCreditNumbersAndSharedSettingsDoNotDependOnPace() throws {
         let credits = CompactBarContext.Credits(provider: .workbuddy,
             credits: .init(state: .ready, remaining: 25, total: 100, reserved: 0, plan: nil, cycle: nil, expiration: nil),

@@ -55,7 +55,7 @@ struct HistoryCachePart: Sendable {
     /// Automatic compactions, cache rewrites and the requests that could be one.
     var automatic = 0, rewrites = 0, eligible = 0
     /// What the rewrites cost beyond reading the cache: points of the weekly
-    /// quota, or yuan for DeepSeek.
+    /// quota, or the wallet currency for DeepSeek.
     var extra: Double?
     /// The cost of some rewrites is unknown.
     var unpriced = false
@@ -129,7 +129,7 @@ extension HistoryAnalytics {
                     cell.usage.tokens.add(r.tokens)
                     cell.usage.api.add(pricing.value(r, provider: s.provider))
                     cell.usage.partial = cell.usage.partial || item.partial || !r.tokens.valid
-                    if let cost = r.costNanoCNY { cell.usage.cny = (cell.usage.cny ?? 0) + Double(cost) / 1e9 }
+                    if let cost = r.costNanoCNY { cell.usage.addCost(cost, model: model, currency: query.deepseekCurrency) }
                     else if s.provider == .deepseek { cell.usage.partial = true }
                     if let cost = r.creditMicros { cell.usage.credits = (cell.usage.credits ?? 0) + Double(cost) / 1e6 }
                     // A folder's work before the first reading, or on another
@@ -144,7 +144,7 @@ extension HistoryAnalytics {
             }
             for tool in s.tools.values {
                 guard let start = tool.start, range.contains(start), let cost = tool.costNanoCNY else { continue }
-                add(key(s.model), at: start) { $0.usage.cny = ($0.usage.cny ?? 0) + Double(cost) / 1e9 }
+                add(key(s.model), at: start) { $0.usage.addToolCost(cost, currency: query.deepseekCurrency) }
             }
             guard !item.accounting else { continue }
             spans[item.root, default: []] += item.running.compactMap { $0.overlap(range) }
@@ -214,10 +214,12 @@ final class HistoryRollupCache: @unchecked Sendable {
     struct Context: Equatable {
         let calendar: Calendar
         let pricing: String
+        let deepseekCurrency: DeepSeekCurrency
         let scopes: [AgentProvider: String]
         let generation: String
 
         init(_ epoch: HistoryRecorder.Epoch, calendar: Calendar, pricing: HistoryPricing) {
+            deepseekCurrency = epoch.deepseekCurrency
             self.calendar = calendar; self.pricing = pricing.revision; scopes = epoch.scopes; generation = epoch.generation
         }
     }
@@ -303,7 +305,8 @@ extension HistoryRecorder {
                 continue
             }
             let loaded = try await rollupParts(day, calendar: calendar, pricing: pricing, epoch: expected)
-            let data = HistoryAnalytics(days: loaded.days, query: HistoryQuery(.day, anchor: day.start), now: now,
+            let query = HistoryQuery(.day, anchor: day.start, deepseekCurrency: expected.deepseekCurrency)
+            let data = HistoryAnalytics(days: loaded.days, query: query, now: now,
                                         calendar: calendar, pricing: pricing, since: expected.since, earlier: loaded.earlier, prices: prices)
             let rollup = data.rollup()
             let beside = first - span...last + span

@@ -37,7 +37,7 @@ extension HistoryRecorder {
         let (days, epoch) = try await snapshot(in: DateInterval(start: start, end: max(start, now)),
                                                calendar: calendar, pricingRevision: pricing.revision)
         try Task.checkCancellation()
-        var query = HistoryQuery(.day, anchor: start)
+        var query = HistoryQuery(.day, anchor: start, deepseekCurrency: epoch.deepseekCurrency)
         query.days = 2
         let data = HistoryAnalytics(days: [HistoryDay.only(ids.union(runs.keys), of: days)], query: query, now: now, calendar: calendar,
                                     pricing: pricing, since: epoch.since, points: points)

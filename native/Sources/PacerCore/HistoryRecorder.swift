@@ -191,7 +191,13 @@ package final class HistoryRecorder: @unchecked Sendable {
         (try? await snapshot(in: interval, calendar: calendar, pricingRevision: pricingRevision).days) ?? []
     }
 
+    private var deepseekCurrency: DeepSeekCurrency = .cny
+    package func setDeepSeekCurrency(_ currency: DeepSeekCurrency) {
+        queue.async { self.deepseekCurrency = currency }
+    }
+
     struct Epoch: Equatable, Sendable {
+        let deepseekCurrency: DeepSeekCurrency
         let generation: String
         let since: Int
         let retention: HistoryRetention
@@ -200,7 +206,7 @@ package final class HistoryRecorder: @unchecked Sendable {
         let remoteRevision: UInt64
     }
     private var epoch: Epoch {
-        Epoch(generation: store.generation, since: store.status.since, retention: store.status.retention,
+        Epoch(deepseekCurrency: deepseekCurrency, generation: store.generation, since: store.status.since, retention: store.status.retention,
               bindings: bindings, scopes: accounts.mapValues(\.scope), remoteRevision: remote.revision)
     }
     func currentEpoch() async -> Epoch {

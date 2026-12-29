@@ -546,7 +546,7 @@ struct HistoryActivityCard: View {
 
 // MARK: Spending
 
-/// Spending in a service's own money: ¥ or credits.
+/// Spending in a service’s own currency or credits.
 struct HistorySpendCard: View {
     let spend: HistorySpend
     let labels: [String]
@@ -589,6 +589,10 @@ struct HistorySpendCard: View {
     }
 
     private func amount(_ value: Double) -> String {
-        spend.unit == .cny ? F.money(value) : F.number(value, 2) + " " + historyLabel("credits")
+        switch spend.unit {
+        case .cny: F.money(value)
+        case .usd: F.money(value, currency: .usd)
+        case .credits: F.number(value, 2) + " " + historyLabel("credits")
+        }
     }
 }

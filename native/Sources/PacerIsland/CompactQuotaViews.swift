@@ -519,7 +519,7 @@ struct WarningMark: View {
             } else {
                 Group {
                     if let label {
-                        Text(label).font(.system(size: (label == "¥" ? 9.5 : 9) * scale, weight: .bold))
+                        Text(label).font(.system(size: (label == "¥" || label == "$" ? 9.5 : 9) * scale, weight: .bold))
                     } else if let symbol {
                         Image(systemName: symbol).font(.system(size: 7.5 * scale, weight: .bold))
                     }
@@ -595,17 +595,17 @@ struct FiveHourAlertGlyph: View {
     }
 }
 
-/// DeepSeek's one alert in the same family, always in DeepSeek's blue: ¥ for
-/// the balance, ↑¥ for a spend spike, 日/周 for a budget.
+/// DeepSeek's one alert in the same family, always in DeepSeek's blue.
 struct DeepSeekAlertGlyph: View {
     let alert: DeepSeekAlert
+    let currency: DeepSeekCurrency
     var height: CGFloat = 15
 
     var body: some View {
         let label: String = switch alert {
-        case .spike: L10n.text("warning.label.spike")
+        case .spike: currency.spikeLabel
         case .overBudget(let kind), .nearingBudget(let kind): L10n.text("deepseek.alert." + kind.rawValue)
-        case .exhausted, .lowBalance: "¥"
+        case .exhausted, .lowBalance: currency.symbol
         }
         WarningMark(label: label, symbol: nil, tint: AgentProvider.deepseek.tint, solid: alert.solid, height: height)
     }

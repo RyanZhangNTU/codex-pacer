@@ -82,7 +82,7 @@ public struct DeepSeekSoloPresentation: Codable, Equatable, Sendable {
     public init(wallet: DeepSeekWallet, at now: Date, hideProjects: Bool = false, wording: Wording = .init(),
                 panel: ExpandedPanelOptions = .init(),
                 taskTitle: (String) -> String = { _ in L10n.text("deepseek.task_untitled") }) {
-        func amount(_ value: Double) -> String { DeepSeekDialPresentation.amount(value) }
+        func amount(_ value: Double) -> String { DeepSeekDialPresentation.amount(value, currency: wallet.currency) }
         todayLabel = L10n.text("deepseek.group.today"); todayText = amount(wallet.todayTotal)
         let todayHelpKey = wording.todayHelpKey
         todayHelp = L10n.text(todayHelpKey, amount(wallet.today), amount(wallet.elsewhereToday))
@@ -94,7 +94,7 @@ public struct DeepSeekSoloPresentation: Codable, Equatable, Sendable {
         budgets = [wallet.daily, wallet.weekly].compactMap { $0 }.map { Self.budget($0, at: now) }
     }
     public static func speed(_ wallet: DeepSeekWallet, wording: Wording = .init()) -> Speed? {
-        func amount(_ value: Double) -> String { DeepSeekDialPresentation.amount(value) }
+        func amount(_ value: Double) -> String { DeepSeekDialPresentation.amount(value, currency: wallet.currency) }
         let localKey = wording.localSpeedKey
         if wallet.speed.contains(where: { $0 >= 0.005 }) {
             let largest = wallet.speed.max() ?? 0, limit = wallet.spikeLimit
@@ -111,23 +111,25 @@ public struct DeepSeekSoloPresentation: Codable, Equatable, Sendable {
     public static func distribution(_ wallet: DeepSeekWallet, hideProjects: Bool = false, wording: Wording = .init(),
                                     taskTitle: (String) -> String = { _ in L10n.text("deepseek.task_untitled") },
                                     tasks limit: Int = 2, elsewhere: Bool = true) -> Distribution? {
-        func amount(_ value: Double) -> String { DeepSeekDialPresentation.amount(value) }
+        func amount(_ value: Double) -> String { DeepSeekDialPresentation.amount(value, currency: wallet.currency) }
         let elsewhereKey = wording.elsewhereKey, elsewhereHelpKey = wording.elsewhereHelpKey
-        if wallet.todayTotal >= 0.005 {
-            let tasks = wallet.tasks.filter { $0.total >= 0.005 }, limit = max(1, limit)
+        func visible(_ value: Double) -> Bool { wallet.currency == .usd ? value > 0 : value >= 0.005 }
+        if visible(wallet.todayTotal) {
+            let tasks = wallet.tasks.filter { visible($0.total) }, limit = max(1, limit)
             let opacities = limit <= 2 ? [0.9, 0.6] : [0.9, 0.72, 0.56, 0.44]
             var parts: [(String, Double, Double, Bool)] = tasks.prefix(limit).enumerated().map { index, task in
                 (hideProjects ? L10n.text("activity.hidden_name") : taskTitle(task.task), task.total,
                  opacities[min(index, opacities.count - 1)], false)
             }
             let rest = tasks.dropFirst(limit).reduce(0) { $0 + $1.total } + max(0, wallet.today - tasks.reduce(0) { $0 + $1.total })
-            if rest >= 0.005 { parts.append((L10n.text("deepseek.others"), rest, 0.32, false)) }
+            if visible(rest), rest > 1e-12 { parts.append((L10n.text("deepseek.others"), rest, 0.32, false)) }
             if elsewhere, wallet.elsewhereToday >= 0.005 { parts.append((L10n.text(elsewhereKey), wallet.elsewhereToday, 0, true)) }
             guard !parts.isEmpty else { return nil }
-            let total = max(0.01, parts.reduce(0) { $0 + $1.1 }), explanation = L10n.text(elsewhereHelpKey)
+            let total = max(wallet.currency == .usd ? 0 : 0.01, parts.reduce(0) { $0 + $1.1 }), explanation = L10n.text(elsewhereHelpKey)
             return Distribution(title: L10n.text("deepseek.where"), parts: parts.map { title, value, opacity, elsewhere in
-                Part(title: title, amountText: amount(value), fraction: value / total, opacity: opacity, elsewhere: elsewhere,
-                    help: title + " · " + amount(value) + (elsewhere ? "\n" + explanation : ""))
+                let text = elsewhere ? amount(value) : DeepSeekDialPresentation.taskAmount(value, currency: wallet.currency)
+                return Part(title: title, amountText: text, fraction: value / total, opacity: opacity, elsewhere: elsewhere,
+                    help: title + " · " + text + (elsewhere ? "\n" + explanation : ""))
             }, usageTitle: L10n.text("deepseek.usage_link"), usageHelp: explanation + "\n" + L10n.text("deepseek.usage_link"))
         } else { return nil }
     }
@@ -135,7 +137,7 @@ public struct DeepSeekSoloPresentation: Codable, Equatable, Sendable {
     /// part of a day over its budget still turns red. `calendar` is the one the
     /// wallet's days were counted in.
     public static func week(_ wallet: DeepSeekWallet, line showsLine: Bool = true, calendar: Calendar = .current) -> Week? {
-        func amount(_ value: Double) -> String { DeepSeekDialPresentation.amount(value) }
+        func amount(_ value: Double) -> String { DeepSeekDialPresentation.amount(value, currency: wallet.currency) }
 
         if wallet.dayTotals.dropLast().filter({ $0 >= 0.005 }).count >= 2 {
             let budget = wallet.daily?.limit
@@ -157,7 +159,7 @@ public struct DeepSeekSoloPresentation: Codable, Equatable, Sendable {
         } else { return nil }
     }
     public static func budget(_ period: DeepSeekBudgetPeriod, at now: Date) -> Budget {
-        func amount(_ value: Double) -> String { DeepSeekDialPresentation.amount(value) }
+        func amount(_ value: Double) -> String { DeepSeekDialPresentation.amount(value, currency: period.currency) }
             let pace = period.window.pacePercent(at: now), verdict = period.exceeded ? nil : pace.map(QuotaDashboardPresentation.Verdict.init(pace:))
             let pressing = !period.exceeded && (period.remaining / period.limit <= 0.15 || verdict == .fast)
             let parts = String(format: "%.2f", abs(period.remaining)).split(separator: ".")
@@ -176,10 +178,10 @@ public struct DeepSeekSoloPresentation: Codable, Equatable, Sendable {
             return Budget(kind: period.kind.rawValue, label: label, fraction: min(1, max(0, period.remaining / period.limit)),
                 timeFraction: period.window.remainingTimePercent(at: now).map { $0 / 100 }, pacePercent: pace, paceText: pace.map { "\(Int($0.rounded()))%" } ?? "—",
                 verdict: verdict, verdictText: verdict?.label, exceeded: period.exceeded, pressing: pressing,
-                whole: (period.exceeded && abs(period.remaining) >= 0.005 ? "−¥" : "¥") + String(parts.first ?? "0"), cents: "." + String(parts.last ?? "00"),
+                whole: (period.exceeded && abs(period.remaining) >= 0.005 ? "−" : "") + period.currency.symbol + String(parts.first ?? "0"), cents: "." + String(parts.last ?? "00"),
                 countdown: countdown, resetText: L10n.text(period.kind == .day ? "deepseek.reset_day" : "deepseek.reset_week"), projectionText: projection, projectionWarns: warns,
                 help: [label, L10n.text("deepseek.resets_in", countdown), projection].compactMap { $0 }.joined(separator: "\n"),
-                spentText: amount(period.spent) + " / " + DeepSeekWallet.compactSpend(period.limit))
+                spentText: amount(period.spent) + " / " + DeepSeekWallet.compactSpend(period.limit, currency: period.currency))
     }
 
     private static func duration(_ seconds: TimeInterval) -> String {

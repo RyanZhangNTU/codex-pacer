@@ -4,6 +4,8 @@ import PacerCore
 struct EngineWallet: Codable, Equatable {
     struct Span: Codable, Equatable { let start: Double; let end: Double }
     let state: String
+    let currency: DeepSeekCurrency?
+    let symbol: String?
     let balance: Double?
     let whole: String
     let cents: String
@@ -29,6 +31,7 @@ struct EngineWallet: Codable, Equatable {
         let presentation = DeepSeekDialPresentation(wallet: wallet, at: now, refreshing: connection?.refreshing ?? false,
             needsConnection: connection.map { $0.error?.needsConnection == true } ?? true,
             apiKey: connection?.mode == .apiKey)
+        currency = wallet.currency; symbol = wallet.currency.symbol
         dial = presentation
         solo = .init(wallet: wallet, at: now, hideProjects: hideProjects, panel: panel, taskTitle: taskTitle)
         settings = .init(wallet: wallet, compactBudget: compactBudget, freshness: presentation.freshness, now: now)
@@ -44,7 +47,8 @@ struct EngineWallet: Codable, Equatable {
         let parts = String(format: "%.2f", max(0, balance ?? 0)).split(separator: ".")
         whole = balance == nil ? "—" : String(parts.first ?? "0")
         cents = balance == nil ? "" : "." + String(parts.last ?? "00")
-        compact = compactBudget.map { DeepSeekWallet.compactRemaining($0.remaining) } ?? balance.map(DeepSeekWallet.compactAmount)
+        compact = compactBudget.map { DeepSeekWallet.compactRemaining($0.remaining, currency: wallet.currency) }
+            ?? balance.map { DeepSeekWallet.compactAmount($0, currency: wallet.currency) }
         subtitle = presentation.subtitle
         hourly = wallet.hourly
         func angle(_ date: Date) -> Double {
@@ -72,8 +76,11 @@ struct EngineWalletSource {
     var titles: [String: String]
 
     func wallet(at now: Date, configuration: EngineDeepSeekSettings = .init(), reminders: EngineReminderSettings = .init()) -> DeepSeekWallet {
-        DeepSeekWallet(balance: balance, connected: connected, ledger: ledger, now: now, lowLine: reminders.lowLine, history: history,
-            budgets: configuration.budgets, spikeLimit: reminders.spikeLine, speedSource: DeepSeekSpeedSource(rawValue: configuration.speedSource) ?? .local)
+        let currency = balance?.currency ?? history.currency
+        return DeepSeekWallet(balance: balance, connected: connected, ledger: ledger, now: now,
+            lowLine: currency == .usd ? reminders.lowLineUSD : reminders.lowLine, history: history,
+            budgets: configuration.budgets(in: currency), spikeLimit: currency == .usd ? reminders.spikeLineUSD : reminders.spikeLine,
+            speedSource: DeepSeekSpeedSource(rawValue: configuration.speedSource) ?? .local)
     }
     func presentation(at now: Date, hideProjects: Bool, configuration: EngineDeepSeekSettings = .init(), compactUsesBudget: Bool = false) -> EngineWallet {
         presentation(wallet: wallet(at: now, configuration: configuration), at: now, hideProjects: hideProjects, configuration: configuration, compactUsesBudget: compactUsesBudget)
@@ -84,7 +91,8 @@ struct EngineWalletSource {
         let budget = compactUsesBudget ? wallet.ringBudget(prefer: .init(rawValue: configuration.ringPeriod) ?? .day) : nil
         var result = EngineWallet(wallet, at: now, hideProjects: hideProjects, compactBudget: budget, reminders: reminders, connection: connection,
             panel: panel, taskTitle: { titles[$0] ?? L10n.text("deepseek.task_untitled") })
-        result.reminders = .init(low: DeepSeekWallet.automaticLowLine(balance), spike: ledger.automaticSpikeLimit(before: wallet.day.start))
+        result.reminders = .init(low: balance?.alertBound ?? wallet.currency.defaultLowLine,
+                                 spike: ledger.priced(in: wallet.currency).automaticSpikeLimit(before: wallet.day.start))
         return result
     }
     static func demo(at now: Date) -> Self {

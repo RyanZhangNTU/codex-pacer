@@ -62,7 +62,7 @@ enum TaskColumn: Hashable {
         case .time: usage.runningMS > 0 ? HistoryFormat.duration(usage.runningMS) : "—"
         case .tokens: HistoryFormat.tokensCell(Double(usage.tokens.total))
         case .value: HistoryFormat.dollars(usage.apiDollars)
-        case .quota: usage.cny == nil && usage.credits == nil ? HistoryFormat.percentCell(usage.estimatedPoints) : HistoryFormat.amount(usage)
+        case .quota: usage.cost == nil && usage.credits == nil ? HistoryFormat.percentCell(usage.estimatedPoints) : HistoryFormat.amount(usage)
         default: ""
         }
     }

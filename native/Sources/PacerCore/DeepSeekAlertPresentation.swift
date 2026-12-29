@@ -1,5 +1,9 @@
 import Foundation
 
+extension DeepSeekCurrency {
+    public var spikeLabel: String { L10n.text(self == .usd ? "warning.label.spike_usd" : "warning.label.spike") }
+}
+
 /// The one wallet warning chosen by the original priority rules.
 public struct DeepSeekAlertPresentation: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, CaseIterable, Sendable { case exhausted, lowBalance, spike, overBudget, nearingBudget }
@@ -15,13 +19,13 @@ public struct DeepSeekAlertPresentation: Codable, Equatable, Sendable {
         solid = alert.solid
         switch alert {
         case .exhausted:
-            kind = .exhausted; budgetKind = nil; label = "¥"; symbol = nil
+            kind = .exhausted; budgetKind = nil; label = wallet.currency.symbol; symbol = nil
             help = "DeepSeek · " + L10n.text("deepseek.notice.exhausted")
         case .lowBalance:
-            kind = .lowBalance; budgetKind = nil; label = "¥"; symbol = nil
+            kind = .lowBalance; budgetKind = nil; label = wallet.currency.symbol; symbol = nil
             help = "DeepSeek · " + L10n.text("deepseek.notice.low")
         case .spike:
-            kind = .spike; budgetKind = nil; label = nil; symbol = "flame.fill"
+            kind = .spike; budgetKind = nil; label = wallet.currency.spikeLabel; symbol = "flame.fill"
             help = "DeepSeek · " + L10n.text("deepseek.notice.spike")
         case .overBudget(let period):
             kind = .overBudget; budgetKind = period.rawValue; label = L10n.text("deepseek.alert." + period.rawValue); symbol = nil

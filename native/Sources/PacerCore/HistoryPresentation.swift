@@ -33,7 +33,10 @@ package struct HistorySummary: Codable, Sendable {
     ].map { ($0, L10n.text("history." + $0)) })
 }
 package struct HistorySpend: Codable, Sendable {
-    package enum Unit: String, Codable, Sendable { case cny, credits }
+    package enum Unit: String, Codable, Sendable {
+        case cny, usd, credits
+        init(_ currency: DeepSeekCurrency) { self = currency == .usd ? .usd : .cny }
+    }
     package let provider: AgentProvider
     package let unit: Unit
     package let total: Double
@@ -61,7 +64,8 @@ package struct HistoryModelSpeed: Codable, Sendable {
 package struct HistoryCacheCost: Codable, Sendable {
     package let provider: AgentProvider
     package var group: String?
-    package let points, cny: Double?
+    package let points, cny, usd: Double?
+    package var cost: Double? { usd ?? cny }
 }
 package struct HistoryCache: Codable, Sendable {
     package var automatic = 0
@@ -74,7 +78,7 @@ package struct HistoryCache: Codable, Sendable {
 extension HistoryCache {
     /// The sum of several days' parts. A day adds nothing to a service's extra
     /// cost when that of some of its rewrites is unknown.
-    init?(_ days: [[HistoryCachePart]], hideProjectNames: Bool) {
+    init?(_ days: [[HistoryCachePart]], hideProjectNames: Bool, currency: DeepSeekCurrency = .cny) {
         guard days.contains(where: { !$0.isEmpty }) else { return nil }
         var folders: [HistoryFolder: Int] = [:], cost: [HistoryQuotaMeter: Double] = [:]
         for day in days {
@@ -92,7 +96,8 @@ extension HistoryCache {
         }
         extra = cost.keys.sorted(by: HistoryQuotaMeter.orderedBefore).map {
             let wallet = $0.provider == .deepseek
-            return .init(provider: $0.provider, group: $0.group, points: wallet ? nil : cost[$0], cny: wallet ? cost[$0] : nil)
+            return .init(provider: $0.provider, group: $0.group, points: wallet ? nil : cost[$0],
+                         cny: wallet && currency == .cny ? cost[$0] : nil, usd: wallet && currency == .usd ? cost[$0] : nil)
         }
     }
 }
@@ -142,13 +147,13 @@ extension HistoryAnalytics {
             let wallet = HarnessRegistry.descriptor(for: provider)?.balance == .wallet
             func amount(_ values: [HistoryServiceUsage]) -> Double? {
                 guard let row = values.first(where: { $0.provider == provider }) else { return nil }
-                return wallet ? row.usage.cny : row.usage.credits
+                return wallet ? row.usage.cost : row.usage.credits
             }
             guard let total = amount(active) else { continue }
             let values = bins.map { amount($0.services) }
             let measured = values.indices.filter { values[$0] != nil }
             let highest = measured.max { (values[$0] ?? 0) < (values[$1] ?? 0) }
-            spend.append(.init(provider: provider, unit: wallet ? .cny : .credits, total: total,
+            spend.append(.init(provider: provider, unit: wallet ? .init(query.deepseekCurrency) : .credits, total: total,
                                previous: amount(before), average: measured.isEmpty ? nil : total / Double(measured.count),
                                highestAt: highest.map { bins[$0].start }, values: values, partial: service.usage.partial))
         }
@@ -230,7 +235,7 @@ extension HistoryAnalytics {
     }
 
     func cache(in range: HistoryRange) -> HistoryCache? {
-        HistoryCache([cacheParts(in: range, folder: \.project)], hideProjectNames: query.hideProjectNames)
+        HistoryCache([cacheParts(in: range, folder: \.project)], hideProjectNames: query.hideProjectNames, currency: query.deepseekCurrency)
     }
 
     func cacheParts(in range: HistoryRange, folder: (HistoryWork) -> String?) -> [HistoryCachePart] {
@@ -269,7 +274,7 @@ extension HistoryAnalytics {
                       !compactions.contains(where: { $0.at >= previous.at && $0.at <= r.at }) else { continue }
                 let pause = (r.start ?? r.at) - (previous.end ?? previous.at)
                 if provider == .claude && pause <= 3_600_000 { continue }
-                let premium = pricing.rewritePremium(r, provider: provider, reused: min(write, oldRead + oldWrite))
+                let premium = pricing.rewritePremium(r, provider: provider, reused: min(write, oldRead + oldWrite), currency: query.deepseekCurrency)
                 let point = provider == .deepseek ? 1 : weekly(.init(provider, model: r.model))?.point(at: r.at, scope: r.scope)
                 add(items[entry.item], model: r.model) { part in
                     part.rewrites += 1

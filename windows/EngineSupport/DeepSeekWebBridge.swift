@@ -6,16 +6,18 @@ struct DeepSeekWebReply: Codable, Sendable {
     var normal: [String]?, bonus: [String]?
     var otherCurrency: Bool?, estimation: String?, alertEnabled: Bool?, alertBound: String?
     var sessionFingerprint: String?
+    var normalUSD: [String]?, bonusUSD: [String]?, alertEnabledUSD: Bool?, alertBoundUSD: String?
     func balance(at date: Date) throws -> DeepSeekBalance {
         guard ["ok", "signedOut", "challenge", "offline", "invalid"].contains(state),
-              [normal, bonus].compactMap({ $0 }).allSatisfy({ $0.count <= 64 && $0.allSatisfy { $0.utf8.count <= 64 && DeepSeekBalance.amount($0) != nil } }),
-              [estimation, alertBound].compactMap({ $0 }).allSatisfy({ $0.utf8.count <= 64 && DeepSeekBalance.amount($0) != nil }) else {
+              [normal, bonus, normalUSD, bonusUSD].compactMap({ $0 }).allSatisfy({ $0.count <= 64 && $0.allSatisfy { $0.utf8.count <= 64 && DeepSeekBalance.amount($0) != nil } }),
+              [estimation, alertBound, alertBoundUSD].compactMap({ $0 }).allSatisfy({ $0.utf8.count <= 64 && DeepSeekBalance.amount($0) != nil }) else {
             throw DeepSeekBalanceError.invalidReply
         }
         if state == "offline" { throw DeepSeekBalanceError.connectionFailed }
         var reply: [String: Any] = ["state": state, "normal": normal ?? [], "bonus": bonus ?? [],
             "otherCurrency": otherCurrency ?? false, "estimation": estimation as Any, "alertEnabled": alertEnabled ?? false,
-            "alertBound": alertBound as Any]
+            "alertBound": alertBound as Any, "normalUSD": normalUSD ?? [], "bonusUSD": bonusUSD ?? [],
+            "alertEnabledUSD": alertEnabledUSD ?? false, "alertBoundUSD": alertBoundUSD as Any]
         if let sessionFingerprint { reply["sessionFingerprint"] = sessionFingerprint }
         return try DeepSeekBalance.web(reply, at: date)
     }

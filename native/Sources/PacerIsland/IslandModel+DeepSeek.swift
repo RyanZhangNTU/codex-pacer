@@ -60,6 +60,9 @@ extension IslandModel {
         guard !history.samples.isEmpty else {
             dropPendingDeepSeekHistory(); defaults.removeObject(forKey: DeepSeekBalanceHistory.defaultsKey); return
         }
+        if history.currency != deepseekHistory.currency {
+            dropPendingDeepSeekHistory(); history.save(to: defaults); return
+        }
         pendingDeepSeekHistory = history
         guard deepseekHistorySaveWork == nil else { return }
         let work = DispatchWorkItem { [weak self] in self?.flushDeepSeekHistory() }
@@ -110,10 +113,12 @@ extension IslandModel {
         deepseekHistory = .load(from: defaults)
         if let binding = deepseekBalanceBinding, binding.restoredHistory(deepseekHistory) != deepseekHistory { forgetDeepSeekHistory() }
     }
-    nonisolated static func deepseekLowLine(in defaults: UserDefaults) -> Double? {
-        if defaults.object(forKey: deepseekLowBalanceKey) != nil { return DeepSeekBudgetSettings.amount(deepseekLowBalanceKey, in: defaults) }
+    var deepseekCurrency: DeepSeekCurrency { deepseekBalance?.currency ?? deepseekHistory.currency }
+    nonisolated static func deepseekLowLine(in defaults: UserDefaults, currency: DeepSeekCurrency = .cny) -> Double? {
+        let key = currency.amountKey(deepseekLowBalanceKey)
+        if currency == .usd || defaults.object(forKey: key) != nil { return DeepSeekBudgetSettings.amount(key, in: defaults) }
         let legacy = DeepSeekBudgetSettings.amount(legacyDeepSeekLowBalanceKey, in: defaults)
-        return legacy == DeepSeekWallet.defaultLowLine ? nil : legacy
+        return legacy == DeepSeekCurrency.cny.defaultLowLine ? nil : legacy
     }
     var showsDeepSeekTurnCost: Bool { defaults.object(forKey: Self.deepseekTurnCostKey) == nil || defaults.bool(forKey: Self.deepseekTurnCostKey) }
     /// The balance source in use: the chosen one, or the one Harness bills through.
@@ -126,15 +131,15 @@ extension IslandModel {
     }
     var deepseekDetectedMode: DeepSeekAuthMode? { DeepSeekAuthMode.detect(home: deepseekHome, recentProvider: deepseekUsage.provider) }
     var deepseekConnectionNeeded: Bool { deepseekBalanceError?.needsConnection == true }
-    private func amount(_ key: String) -> Double? { DeepSeekBudgetSettings.amount(key, in: defaults) }
+    private func amount(_ key: String) -> Double? { DeepSeekBudgetSettings.amount(deepseekCurrency.amountKey(key), in: defaults) }
     var deepseekBudgets: DeepSeekBudgets {
         guard defaults.string(forKey: Self.deepseekModeKey) == "budget" else { return DeepSeekBudgets() }
         return DeepSeekBudgets(daily: amount(Self.deepseekDailyBudgetKey), weekly: amount(Self.deepseekWeeklyBudgetKey))
     }
     /// What Settings shows for an amount left to the rules.
-    var deepseekAutomaticLowLine: Double { DeepSeekWallet.automaticLowLine(deepseekBalance) }
+    var deepseekAutomaticLowLine: Double { deepseekBalance?.alertBound ?? deepseekCurrency.defaultLowLine }
     var deepseekAutomaticSpikeLimit: Double {
-        deepseekUsage.ledger.automaticSpikeLimit(before: Calendar.current.startOfDay(for: now))
+        deepseekUsage.ledger.priced(in: deepseekCurrency).automaticSpikeLimit(before: Calendar.current.startOfDay(for: now))
     }
     /// The budget dial needs an amount in budget mode and the panel's Budget
     /// choice; otherwise the time dial shows.
@@ -150,8 +155,8 @@ extension IslandModel {
     }
     var deepseekWallet: DeepSeekWallet {
         let inputs = DeepSeekWalletInputs(balance: deepseekBalance, connected: deepseekBalanceError == nil || deepseekBalance != nil,
-            ledger: deepseekUsage.ledger, now: now, lowLine: Self.deepseekLowLine(in: defaults),
-            history: demo || deepseekBalanceBinding?.historySource == deepseekHistory.source ? deepseekHistory : DeepSeekBalanceHistory(),
+            ledger: deepseekUsage.ledger, now: now, lowLine: Self.deepseekLowLine(in: defaults, currency: deepseekCurrency),
+            history: demo || deepseekBalanceBinding?.historySource == deepseekHistory.source ? deepseekHistory : DeepSeekBalanceHistory(currency: deepseekCurrency),
             budgets: deepseekBudgets, spikeLimit: amount(Self.deepseekSpikeLimitKey),
             speedSource: deepseekSpeedSource, timeZone: TimeZone.current)
         if let memo = deepseekWalletMemo, memo.inputs == inputs { return memo.wallet }
@@ -198,16 +203,18 @@ extension IslandModel {
 
     /// A DeepSeek row's turn estimate, unless turned off in Settings.
     func displayedTurnCost(_ activity: SessionActivity) -> Double? {
-        activity.provider == .deepseek && showsDeepSeekTurnCost ? activity.turnCost : nil
+        guard activity.provider == .deepseek, showsDeepSeekTurnCost else { return nil }
+        return deepseekCurrency == .usd ? activity.turnCostUSD : activity.turnCost
     }
     /// The explanation beside a DeepSeek row's estimate.
     func deepseekCostHelp(_ activity: SessionActivity) -> String? {
         guard displayedTurnCost(activity) != nil else { return nil }
         var lines = [L10n.text("deepseek.turn_cost_row_help")]
         if let task = deepseekTaskSpend(activity) {
-            lines.append(L10n.text("deepseek.task_help", DeepSeekDayDial.amount(task.spend.total)))
+            let amount = DeepSeekDialPresentation.taskAmount(task.spend.total, currency: deepseekCurrency)
+            lines.append(L10n.text("deepseek.task_help", amount))
             var parts: [String] = []
-            if task.spend.total > 0, task.spend.peak >= 0.005 {
+            if task.spend.total > 0, task.spend.peak >= (deepseekCurrency == .usd ? 0.0005 : 0.005) {
                 parts.append(L10n.text("deepseek.task_peak", Int((task.spend.peak / task.spend.total * 100).rounded())))
             }
             if task.subagents > 0 { parts.append(L10n.text("deepseek.task_subagents", task.subagents)) }
@@ -424,17 +431,17 @@ extension IslandModel {
         }
     }
 
-    func makeDeepSeekDemo() {
+    func makeDeepSeekDemo(currency: DeepSeekCurrency = .cny) {
         var status = RuntimeStreamStatus(); status.connected = true; status.attachedThreads = 1
         deepseekStreamStatuses = ["local": status]
         deepseekUsage = DemoScenario.deepseekUsage(at: now)
-        deepseekBalance = DeepSeekBalance(total: 86.4, granted: 6.4, tokenEstimation: 21_600_000, capturedAt: now, source: .web)
-        // Readings since midnight that were charged ¥2.10 more than this Mac estimated.
-        let start = Calendar.current.startOfDay(for: now).addingTimeInterval(60)
-        let local = deepseekUsage.ledger.total(in: DateInterval(start: start, end: now)).total
+        deepseekBalance = DeepSeekBalance(total: 86.4, granted: 6.4, tokenEstimation: 21_600_000, capturedAt: now, source: .web, currency: currency)
+        // Readings since midnight that were charged 2.10 more than this Mac estimated.
+        let start = min(now, Calendar.current.startOfDay(for: now).addingTimeInterval(60))
+        let local = deepseekUsage.ledger.priced(in: currency).total(in: DateInterval(start: start, end: now)).total
         deepseekHistory = DeepSeekBalanceHistory()
-        deepseekHistory.record(total: 86.4 + local + 2.1, at: start, source: "web")
-        deepseekHistory.record(total: 86.4, at: now, source: "web")
+        deepseekHistory.record(total: 86.4 + local + 2.1, at: start, source: "web", currency: currency)
+        deepseekHistory.record(total: 86.4, at: now, source: "web", currency: currency)
     }
 }
 
