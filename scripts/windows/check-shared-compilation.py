@@ -47,7 +47,9 @@ def check(scratch):
     try:
         result = subprocess.run([command["executable"], f"@{response}"], capture_output=True, text=True, encoding="utf-8")
         if result.returncode == 0 or "cannot find 'WindowsFileSystem' in scope" not in result.stderr:
-            raise RuntimeError("Core/host boundary probe did not reject the Windows type: " + result.stderr[-4000:])
+            # A compiler that dies leaves no message, only its exit code.
+            raise RuntimeError("Core/host boundary probe did not reject the Windows type "
+                f"(exit code {result.returncode & 0xFFFFFFFF:#x}): " + (result.stdout + result.stderr)[-4000:])
     finally:
         probe.unlink(missing_ok=True)
         response.unlink(missing_ok=True)
