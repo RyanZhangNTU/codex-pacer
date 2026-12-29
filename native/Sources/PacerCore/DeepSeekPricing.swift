@@ -25,15 +25,18 @@ public enum DeepSeekPricing {
     ]
     public static let beijing = TimeZone(identifier: "Asia/Shanghai")!
     private static let peakHours: [Range<Int>] = [9..<12, 14..<18]
-    /// Weekday public holidays in the State Council's 2026 schedule (Beijing dates).
+    /// Weekday public holidays in the State Council's 2026 and 2027 schedules (Beijing dates).
     static let holidays: Set<String> = [
         "2026-01-01", "2026-01-02", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-23",
         "2026-04-06", "2026-05-01", "2026-05-04", "2026-05-05", "2026-06-19", "2026-09-25",
-        "2026-10-01", "2026-10-02", "2026-10-05", "2026-10-06", "2026-10-07"
+        "2026-10-01", "2026-10-02", "2026-10-05", "2026-10-06", "2026-10-07",
+        "2027-01-01", "2027-02-05", "2027-02-08", "2027-02-09", "2027-02-10", "2027-02-11", "2027-02-12",
+        "2027-04-05", "2027-05-03", "2027-05-04", "2027-05-05", "2027-06-09", "2027-09-15",
+        "2027-10-01", "2027-10-04", "2027-10-05", "2027-10-06", "2027-10-07"
     ]
     /// The last Beijing year whose holidays are known. A test fails once Beijing
     /// reaches the next year, so add that year's State Council schedule first.
-    public static let calendarYear = 2026
+    public static let calendarYear = 2027
     /// Search and fetch tool calls cost ¥5 per 1,000 from 2026-11-01 in Beijing.
     public static let searchCallPrice = 0.005
     static let searchBillingStart = Date(timeIntervalSince1970: 1_793_462_400)

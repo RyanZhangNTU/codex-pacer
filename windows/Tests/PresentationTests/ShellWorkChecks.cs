@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -87,19 +88,37 @@ internal static class ShellWorkChecks
 
             // While open, unchanged readings keep their views and the same tasks
             // take new values in place; nothing is measured for an unchanged snapshot.
-            var current = engine.LatestSnapshot!;
-            var rowsBefore = Descendants<TaskRow>(window).ToArray();
-            var dialsBefore = Descendants<QuotaDial>(window).ToArray();
-            int measured = window.PanelMeasures;
-            window.ReceiveSnapshot(current); await Pump();
+            var rowsBefore = Array.Empty<TaskRow>();
+            var dialsBefore = Array.Empty<QuotaDial>();
+            int measured = 0;
+            // The engine may publish while the dispatcher drains, and its snapshot then
+            // replaces the one given here. Repeat the step until it was the only render.
+            async Task ReceiveAloneAsync(Func<EngineSnapshot, EngineSnapshot> edit)
+            {
+                var clock = Stopwatch.StartNew();
+                while (clock.Elapsed < PresentationWait.Limit)
+                {
+                    await PresentationWait.UntilAsync(() => window.RenderedSequence == engine.LatestSnapshot!.Sequence, "The open panel must show the newest snapshot");
+                    var current = engine.LatestSnapshot!;
+                    if (window.RenderedSequence != current.Sequence) continue;
+                    rowsBefore = Descendants<TaskRow>(window).ToArray();
+                    dialsBefore = Descendants<QuotaDial>(window).ToArray();
+                    measured = window.PanelMeasures;
+                    int rendered = window.SnapshotRenders;
+                    window.ReceiveSnapshot(edit(current)); await Pump();
+                    if (window.SnapshotRenders == rendered + 1) return;
+                }
+                throw new TimeoutException("A snapshot must render once without another from the engine");
+            }
+            await ReceiveAloneAsync(value => value);
             Check(Descendants<TaskRow>(window).SequenceEqual(rowsBefore) && Descendants<QuotaDial>(window).SequenceEqual(dialsBefore) && window.PanelMeasures == measured,
                 "A repeated snapshot must keep every row and dial and measure nothing");
-            var ticked = current.Presentation!.Rows.Select(row => row with { TurnTime = "59:59", RateText = "987" }).ToArray();
-            window.ReceiveSnapshot(current with { Presentation = current.Presentation with { Rows = ticked } }); await Pump();
+            await ReceiveAloneAsync(value => value with { Presentation = value.Presentation! with
+                { Rows = value.Presentation.Rows.Select(row => row with { TurnTime = "59:59", RateText = "987" }).ToArray() } });
             var rowsAfter = Descendants<TaskRow>(window).ToArray();
             Check(rowsBefore.Length > 0 && rowsAfter.SequenceEqual(rowsBefore) && rowsAfter.All(row => ((TaskRowState)row.DataContext).Value.TurnTime == "59:59")
                 && Descendants<QuotaDial>(window).SequenceEqual(dialsBefore), "A new rate or turn time must update the same rows in place");
-            window.ReceiveSnapshot(current); await window.WaitForPresentationAsync();
+            window.ReceiveSnapshot(engine.LatestSnapshot!); await window.WaitForPresentationAsync();
 
             // A burst renders once, with the newest snapshot, while every
             // snapshot still reaches the engine's other subscribers.
