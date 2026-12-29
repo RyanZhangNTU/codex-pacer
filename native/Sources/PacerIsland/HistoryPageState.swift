@@ -10,6 +10,7 @@ struct HistoryRoute: Sendable {
     /// The subagent whose work the task page shows; nil for the main conversation.
     var agent: String?
     var requestOffset = 0
+    var previous: HistoryAnalytics?
 }
 
 struct HistoryDisplay: Sendable {
@@ -106,8 +107,12 @@ struct HistorySourceActions: Sendable {
                 try Task.checkCancellation()
                 return HistoryDisplay(overview: overview)
             }
-            let query = route.isQuota ? HistoryQuery(.day, anchor: clock) : route.query
-            let data = try await recorder.analytics(query, now: clock, shared: !route.isQuota)
+            let data: HistoryAnalytics
+            if let id = route.task {
+                data = try await recorder.taskAnalytics(id, query: route.query, now: clock, previous: route.previous)
+            } else {
+                data = try await recorder.analytics(.init(.day, anchor: clock), now: clock)
+            }
             try Task.checkCancellation()
             return HistoryDisplay(data, route: route)
         }, lookup: { records, id in
@@ -326,10 +331,12 @@ final class HistoryPageState: ObservableObject {
             loadTasks(offset: list.offset, quietly: true)
             return true
         }
-        let ticket = generation, route = route
+        let ticket = generation
+        var request = route
+        request.previous = page?.daySnapshot
         liveTicket &+= 1
         let mine = liveTicket
-        liveWork = Task { [weak self] in
+        liveWork = Task { [weak self, route = request] in
             defer { self?.finishLive(mine) }
             let worker = Task.detached(priority: .utility) { try await actions.load(route) }
             guard var result = try? await withTaskCancellationHandler(operation: { try await worker.value },
@@ -454,7 +461,7 @@ final class HistoryPageState: ObservableObject {
         }
         if old.provider != query.provider || old.project != query.project || old.host != query.host || old.period != query.period || old.anchor != query.anchor {
             page = nil
-        }
+        } else if pane == .stats { return }
         reload()
     }
     func binding<T>(_ key: WritableKeyPath<HistoryQuery, T>) -> Binding<T> {

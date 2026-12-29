@@ -89,6 +89,7 @@ Opaque WPF windows (Settings, sign-in windows, dialogs and non-layered popups) u
 [History analytics](development.md#history-analytics) describes what these pages show and how their numbers are worked out. The engine computes every value and Windows draws them.
 
 - Each page is a `HistoryPage` with a slot that names its query. It reads when it opens, when the window becomes active again after another app, and after its sources change: a module, a data folder, an account or Hide Project Names. A new read cancels the one before it. Leaving the page cancels its reads and sends `historyLeave`.
+- Stats keeps its metric, grouping and date or hour choice on the History client across visits. These controls redraw the last reply while any pending read continues.
 - A page polls only while `Live`: the window is visible, not minimized and not covered. `HistoryClient` sends the queries and applies one deadline to each kind.
 - Overview, Tasks and task details use `HistoryTaskTable.Model` for the speed mark, model and optional effort. A request shows its mode beside the speed reading. Missing and unknown `speedMode` values read as unspecified.
 - **Models and speed** shows up to ten rows. The mark follows the model name so names stay aligned. Selection and the chart use service, model and mode, while colors use service and model. The arrow opens Tasks filtered by mode only when another mode of that model is visible. The model tag names the mode, including Standard. Changing or removing the model clears the mode. CSV export keeps the displayed filters.

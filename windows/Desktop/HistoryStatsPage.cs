@@ -34,6 +34,7 @@ internal sealed partial class HistoryStatsPage : HistoryPage
 
     protected override void OnOpen()
     {
+        if (Host.Client is { } client) query = client.StatsDisplay;
         kit = new(Format);
         var title = Heading(Host.Ui.Text("main.pane.stats"), Prefix + "title");
         subtitle = Identify(Text("", 12.5, true), Prefix + "subtitle");
@@ -66,6 +67,8 @@ internal sealed partial class HistoryStatsPage : HistoryPage
 
     protected override void OnLeave()
     {
+        if (Host.Client is { } client)
+            client.StatsDisplay = new(Metric: query.Metric, Grouping: query.Grouping, Axis: query.Axis);
         services.CloseMenu();
         project.IsDropDownOpen = grouping.IsDropDownOpen = false;
     }
@@ -127,7 +130,19 @@ internal sealed partial class HistoryStatsPage : HistoryPage
     private void Change(HistoryStatsQuery selection)
     {
         if (!IsOpen || query == selection) return;
+        bool displayOnly = query.Period == selection.Period && query.Anchor == selection.Anchor &&
+            query.Provider == selection.Provider && query.Project == selection.Project && query.Host == selection.Host;
         query = selection;
+        if (displayOnly)
+        {
+            if (data == null) return;
+            var previous = shown;
+            shown = shown with { Metric = query.Metric, Grouping = query.Grouping, Axis = query.Axis };
+            UpdateUsage(Overview.Usage != null || Overview.Quota.Length > 0);
+            if (previous.Axis != shown.Axis) UpdateModels();
+            if (previous.Metric != shown.Metric) UpdateProjects();
+            return;
+        }
         if (data != null) UpdateFilters();
         Refresh();
     }
@@ -139,7 +154,7 @@ internal sealed partial class HistoryStatsPage : HistoryPage
         {
             var before = data;
             data = reply;
-            shown = request;
+            shown = query;
             axis = new(Overview, Format);
             choices = Host.HideProjects ? new(Format, new HistoryStatsReply(Overview), []) : new(Format, reply, Overview.Folders);
             if (before == null || !before.Overview.ModelOrder.SequenceEqual(Overview.ModelOrder) ||

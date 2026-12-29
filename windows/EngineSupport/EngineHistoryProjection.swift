@@ -286,7 +286,8 @@ struct EngineHistoryProjection: Sendable {
             current = await revision(from: start)
             if prior?.revision == current, request.since == current { return try JSONEncoder().encode(Unchanged(revision: current)) }
             try Task.checkCancellation()
-            data = try await recorder.analytics(filter.dayQuery(day, through: request.last), now: now, shared: true)
+            data = try await recorder.taskAnalytics(id, query: filter.dayQuery(day, through: request.last), now: now,
+                                                    previous: prior?.analytics)
         }
         try Task.checkCancellation()
         let page = data.taskPage(id, agent: request.agent, requestOffset: request.offset ?? 0)

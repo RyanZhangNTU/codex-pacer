@@ -450,9 +450,8 @@ final class HistoryStore {
             }
             if !parts.isEmpty, !status.unsaved {
                 decoded[day] = CachedDay(revision: revision, context: context, parts: parts, access: access)
-                // A month of tool-heavy days can occupy tens of MB decoded.
-                // Keep a small working set for the day/task navigation path.
-                if decoded.count > 3, let oldest = decoded.min(by: { $0.value.access < $1.value.access }) {
+                // A local day can span two UTC days and need a quota reading on either side.
+                if decoded.count > 4, let oldest = decoded.min(by: { $0.value.access < $1.value.access }) {
                     decoded[oldest.key] = nil
                 }
             }
