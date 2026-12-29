@@ -89,7 +89,7 @@ struct HistoryScreen: View {
                     }
                 }
                 MainSegmented(options: [(.date, historyLabel("date")), (.hour, historyLabel("hour"))],
-                              selection: state.binding(\.axis), label: SettingsPane.stats.title)
+                              selection: state.binding(\.axis), label: SettingsPane.stats.title).fixedSize()
             }
             HistoryStatsView(state: state, overview: overview)
         } else if state.hasStore && state.failure == nil {

@@ -240,14 +240,10 @@ struct HistoryStatsUsage: View {
                                     }
                                 }
                             }
-                            if quotas.count > 1 {
-                                // One text, so all of them shrink alike.
-                                quotas.enumerated().reduce(Text("")) { text, item in
-                                    text + Text(item.offset > 0 ? "  " : "")
-                                        + Text(Image(systemName: "circle.fill")).font(.system(size: 6.5)).baselineOffset(1.5)
-                                            .foregroundStyle(HistoryPalette.quota(item.element.meter))
-                                        + Text(" " + F.wholePercent(item.element.total))
-                                }.historyValue(quotas.count == 2 ? 16 : 13)
+                            if quotas.count > 1 { line(quotas[...]).historyValue(quotas.count == 2 ? 16 : 13) }
+                            if quotas.count > 2 {
+                                line(quotas[...]).historyValue(11)
+                                VStack(alignment: .leading, spacing: 0) { line(quotas.prefix(2)); line(quotas.dropFirst(2)) }.historyValue(10)
                             }
                         }
                     } else {
@@ -263,6 +259,15 @@ struct HistoryStatsUsage: View {
         }
         .buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.5)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// Several quotas in one text, so all of them shrink alike.
+    private func line(_ quotas: ArraySlice<HistoryQuotaSeries>) -> some View {
+        quotas.reduce(Text("")) { text, q in
+            text + Text(q.meter == quotas.first?.meter ? "" : "  ")
+                + Text(Image(systemName: "circle.fill")).font(.system(size: 6.5)).baselineOffset(1.5).foregroundStyle(HistoryPalette.quota(q.meter))
+                + Text(" " + F.wholePercent(q.total))
+        }
     }
 
     // MARK: Chart

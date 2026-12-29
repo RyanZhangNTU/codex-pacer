@@ -189,7 +189,7 @@ final class HistoryChartTests: XCTestCase {
         }
     }
 
-    func testTwoWeeklyQuotasFitAtMinimumWidth() throws {
+    func testWeeklyQuotasFitAtMinimumWidth() throws {
         _ = NSApplication.shared
         let now = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 20)))
         var day = HistoryDay()
@@ -202,8 +202,10 @@ final class HistoryChartTests: XCTestCase {
         let overview = try HistoryOverview.make(days: [day], query: .init(.month, anchor: now), now: now, pricing: .bundled())
         XCTAssertEqual(overview.quota.count, 2)
         let state = HistoryPageState()
-        let view = HistoryStatsUsage(state: state, overview: overview, metric: .quota).frame(width: 575).environment(\.accessibilityEnabled, true)
-        let host = NSHostingView(rootView: view)
+        func usage(_ overview: HistoryOverview) -> some View {
+            HistoryStatsUsage(state: state, overview: overview, metric: .quota).frame(width: 575).environment(\.accessibilityEnabled, true)
+        }
+        let host = NSHostingView(rootView: usage(overview))
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -218,6 +220,18 @@ final class HistoryChartTests: XCTestCase {
                                  "\(buttons)")
         let shortTitle = historyLabel("oneWeek", historyLabel("quota"))
         XCTAssertTrue(tile.contains(shortTitle) || (L10n.language == .simplifiedChinese && tile.contains(historyLabel("quotaWeekly"))), tile)
+
+        // Three no longer fit in one line, so the last moves to a second one.
+        for (minutes, used) in [(120, 0.0), (60, 45.0)] {
+            day.quota.append(.init(provider: .antigravity, scope: "demo", window: "g", minutes: 10080, reset: now.historyMS + 86400000,
+                                   at: now.historyMS - minutes * 60000, used: used, group: "gemini"))
+        }
+        let three = try HistoryOverview.make(days: [day], query: .init(.month, anchor: now), now: now, pricing: .bundled())
+        host.rootView = usage(three)
+        host.layoutSubtreeIfNeeded()
+        let last = HistoryFormat.percent(45)
+        let wrapped = try XCTUnwrap(labels(host).first { $0.contains(HistoryFormat.percent(93)) && $0.contains(last) })
+        XCTAssertFalse(wrapped.contains(HistoryFormat.percent(78) + "  "), wrapped)
     }
 
     func testSubagentsAtWorkComeFirstThenTheCostliest() {
