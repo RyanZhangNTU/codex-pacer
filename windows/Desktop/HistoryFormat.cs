@@ -185,9 +185,17 @@ internal sealed class HistoryFormat
     internal string Dollars(double? value) => value.HasValue ?
         Currency("$", value.Value, value >= 100 ? 0 : value >= 0.1 ? 2 : value > 0 ? 3 : 0) : "—";
     internal string WholeDollars(double value) => "$" + Format(value, 0, true, false);
-    internal string Money(double value) => Currency("¥", value, 2);
-    internal string Amount(HistoryUsage usage) => usage.Cny is double cost ? Money(cost) :
-        usage.Credits is double credits ? Number(credits, 2) + " " + Labels.Text("credits") : Percent(usage.EstimatedPoints);
+    internal string Money(double value, string symbol = EngineWallet.DefaultSymbol) => Currency(symbol, value, 2);
+    internal string Amount(HistoryUsage usage)
+    {
+        if (usage.Usd is double usd)
+        {
+            if (usd < 0.001) return "<$0.001";
+            return usd < 0.10 ? "≈$" + usd.ToString("F3", Invariant) : Money(usd, "$");
+        }
+        if (usage.Cny is double cost) return Money(cost);
+        return usage.Credits is double credits ? Number(credits, 2) + " " + Labels.Text("credits") : Percent(usage.EstimatedPoints);
+    }
     internal string? Delta(double? current, double? prior)
     {
         if (!current.HasValue || prior is not > 0) return null;

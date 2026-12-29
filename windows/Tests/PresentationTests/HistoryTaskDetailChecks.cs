@@ -65,6 +65,7 @@ internal static class HistoryTaskDetailChecks
         {
             var data = new HistorySamples(language);
             await Details(data);
+            await DollarCost(data);
             await Privacy(data);
             await Live(data);
             await HiddenLive(data);
@@ -148,6 +149,24 @@ internal static class HistoryTaskDetailChecks
         await detail.Work;
         Check(!reads[^1].TryGetProperty("agent", out _) && reads[^1].GetProperty("reuse").GetBoolean() &&
             chart.Start == page.Task.Start && Words(view).Contains("Explore sources"), "main conversation retains names");
+        detail.Leave();
+    }
+
+    private static async Task DollarCost(HistorySamples data)
+    {
+        var page = data.Finished.Page!;
+        var task = page.Task with { Provider = "deepseek", Usage = new() { Usd = .00075 } };
+        var reply = data.Finished with { Page = page with { Task = task } };
+        var host = new TaskHistoryFixture(data, new((method, _, _) => Result(method switch
+        {
+            "historyTask" => reply, "historyTaskText" => Text(data), _ => new HistoryEmpty()
+        })));
+        var detail = new HistoryTaskDetail(host, LinkFor(reply), null);
+        var view = host.Mount(detail);
+        await detail.Work;
+        Layout(view);
+        Check(Tree(view).OfType<TextBlock>().Any(t => t.Text == "<$0.001" &&
+            AutomationProperties.GetName(t) == data.Format.Labels.Text("cost") + " <$0.001"), "task summary labels a small dollar cost");
         detail.Leave();
     }
 

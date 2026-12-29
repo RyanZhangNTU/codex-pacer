@@ -22,7 +22,7 @@ internal static class NativeAccountChecks
         Task<string> Read() => session.ReadAsync(token =>
         {
             extracts++;
-            return Task.FromResult<AccountProfileCredential?>(new() { Token = "synthetic-account-token-" + extracts });
+            return Task.FromResult<AccountProfileCredential?>(new() { Token = "synthetic-account-token-" + extracts, AlertBound = "20", AlertBoundUSD = "3" });
         }, (profile, save, token) =>
         {
             reads++;
@@ -36,6 +36,7 @@ internal static class NativeAccountChecks
             Check(await Read() == "ready" && extracts == 1 && reads == 1, "The upgrade reads the existing profile once");
             session = new NativeAccountSession(new AccountCredentialStore(root, "deepseek"), () => now);
             Check(await Read() == "ready" && extracts == 1, "Relaunch uses the protected profile");
+            Check(store.Read() is { AlertBound: "20", AlertBoundUSD: "3" }, "The native profile keeps the two platform alerts separate");
             Check(!Encoding.UTF8.GetString(File.ReadAllBytes(Directory.GetFiles(root).Single())).Contains("synthetic-account-token"),
                 "The token must stay out of the file's cleartext");
             Check(new AccountCredentialStore(root, "workbuddy").Read() == null, "Another provider cannot open this binding");

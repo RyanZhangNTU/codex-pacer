@@ -6,6 +6,7 @@ internal static class PreferencesChecks
     internal static DesktopPreferences Run()
     {
         TaskbarChecks.Run();
+        DeepSeekAmounts();
         // Branches that each add an option must not push the merged payload past the engine's limit.
         int keys = PreferencesAcknowledgement.Payload(new DesktopPreferences { CompactBarConfiguration = "{}" }).Count;
         Check(keys <= PreferencesAcknowledgement.KeyLimit - 16,
@@ -311,6 +312,38 @@ internal static class PreferencesChecks
                 Directory.Delete(root);
             }
         }
+    }
+    private static void DeepSeekAmounts()
+    {
+        var old = PreferencesCodec.Decode(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = 2, deepseekDailyBudget = 10, deepseekWeeklyBudget = 50, deepseekLowBalanceLine = 12, deepseekSpikeLimit = 5
+        }));
+        Check(old is { DeepSeekDailyBudget: 10, DeepSeekWeeklyBudget: 50, DeepSeekLowBalanceLine: 12, DeepSeekSpikeLimit: 5,
+            DeepSeekDailyBudgetUSD: null, DeepSeekWeeklyBudgetUSD: null, DeepSeekLowBalanceLineUSD: null, DeepSeekSpikeLimitUSD: null },
+            "An older file keeps all four amounts in yuan only");
+        var both = old with { DeepSeekDailyBudgetUSD = 2.5, DeepSeekWeeklyBudgetUSD = 15, DeepSeekLowBalanceLineUSD = 3, DeepSeekSpikeLimitUSD = 1.25 };
+        var bytes = PreferencesCodec.Encode(both);
+        using var file = JsonDocument.Parse(bytes);
+        var saved = file.RootElement;
+        Check(saved.GetProperty("deepseekDailyBudgetUSD").GetDouble() == 2.5 && saved.GetProperty("deepseekWeeklyBudgetUSD").GetDouble() == 15 &&
+            saved.GetProperty("deepseekLowBalanceLineUSD").GetDouble() == 3 && saved.GetProperty("deepseekSpikeLimitUSD").GetDouble() == 1.25,
+            "Dollar amounts use the Mac keys");
+        var restored = PreferencesCodec.Decode(bytes);
+        var config = JsonSerializer.SerializeToElement(restored.EngineConfiguration());
+        var budgets = config.GetProperty("deepseekSettings");
+        var reminders = config.GetProperty("reminderSettings");
+        Check(budgets.GetProperty("daily").GetDouble() == 10 && budgets.GetProperty("weekly").GetDouble() == 50 &&
+            reminders.GetProperty("lowLine").GetDouble() == 12 && reminders.GetProperty("spikeLine").GetDouble() == 5 &&
+            budgets.GetProperty("dailyUSD").GetDouble() == 2.5 && budgets.GetProperty("weeklyUSD").GetDouble() == 15 &&
+            reminders.GetProperty("lowLineUSD").GetDouble() == 3 && reminders.GetProperty("spikeLineUSD").GetDouble() == 1.25,
+            "Both sets of saved amounts reach the engine after reload");
+        var cleared = PreferencesCodec.Decode(PreferencesCodec.Encode(restored with { DeepSeekLowBalanceLineUSD = null }, bytes));
+        Check(cleared is { DeepSeekLowBalanceLineUSD: null, DeepSeekLowBalanceLine: 12, DeepSeekSpikeLimitUSD: 1.25 },
+            "Clearing one dollar line leaves the other amounts in place");
+        Check(!(both with { DeepSeekDailyBudgetUSD = 0 }).IsValid && !(both with { DeepSeekWeeklyBudgetUSD = double.NaN }).IsValid &&
+            !(both with { DeepSeekLowBalanceLineUSD = -1 }).IsValid && !(both with { DeepSeekSpikeLimitUSD = double.PositiveInfinity }).IsValid,
+            "Dollar amounts use the same positive finite limits");
     }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
 }

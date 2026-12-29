@@ -24,6 +24,8 @@ internal static class PreferencesCodec
         ["deepSeekWeeklyBudget"] = "deepseekWeeklyBudget", ["deepSeekRingPeriod"] = "deepseekRingPeriod",
         ["deepSeekSpeedSource"] = "deepseekSpeedSource", ["deepSeekShowsTurnCost"] = "deepseekShowsTurnCost",
         ["deepSeekLowBalanceLine"] = "deepseekLowBalanceLine", ["deepSeekSpikeLimit"] = "deepseekSpikeLimit",
+        ["deepSeekDailyBudgetUSD"] = "deepseekDailyBudgetUSD", ["deepSeekWeeklyBudgetUSD"] = "deepseekWeeklyBudgetUSD",
+        ["deepSeekLowBalanceLineUSD"] = "deepseekLowBalanceLineUSD", ["deepSeekSpikeLimitUSD"] = "deepseekSpikeLimitUSD",
         ["deepSeekProgressRing"] = "deepseekProgressRing",
         // Settings → Collaboration keeps each pair's choices under its own keys, as on the Mac.
         ["codexDelegation"] = DelegationPair + "enabled", ["codexDelegationTrigger"] = DelegationPair + "trigger",

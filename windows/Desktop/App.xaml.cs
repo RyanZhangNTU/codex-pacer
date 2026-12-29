@@ -38,7 +38,7 @@ public partial class App : Application
     private string? demoAlert;
     private bool demoAlertHold;
     private bool demoAlertSound;
-    private bool demoSubagents, demoCodexWindows, demoAntigravity, demoAntigravityGuide;
+    private bool demoSubagents, demoUSD, demoCodexWindows, demoAntigravity, demoAntigravityGuide;
     private readonly HashSet<string> shownProgressApprovals = new(StringComparer.Ordinal);
     private readonly HashSet<string> shownMissedConversations = new(StringComparer.Ordinal);
     private string? demoPreferencesFile;
@@ -92,6 +92,7 @@ public partial class App : Application
         demoAntigravityGuide = e.Args.Contains("--demo-antigravity-guide");
         demo = demoAntigravity || demoAntigravityGuide || e.Args.Contains("--demo");
         demoSubagents = demo && e.Args.Contains("--demo-subagents");
+        demoUSD = demo && e.Args.Contains("--demo-usd");
         demoCodexWindows = demo && e.Args.Contains("--demo-codex-windows");
         int alertIndex = Array.IndexOf(e.Args, "--demo-alert");
         if (demo && alertIndex >= 0 && alertIndex + 1 < e.Args.Length &&
@@ -432,7 +433,7 @@ public partial class App : Application
             }
             await engine.StartAsync(executable, demo, language, configuration: preferences.EngineConfiguration(), referenceFixture: referenceFixture,
                 claudeRuntimeRoot: runtimeRoot, codexProgressRuntimeRoot: codexProgressRuntimeRoot, crashLog: crashLog, demoSubagents: demoSubagents, demoAlert: demoAlert, demoAlertSound: demoAlertSound,
-                demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, kernelTimeFixture: kernelTimeFixture, demoCodexWindows: demoCodexWindows, historyFixture: historyFixture);
+                demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, kernelTimeFixture: kernelTimeFixture, demoCodexWindows: demoCodexWindows, historyFixture: historyFixture, demoUSD: demoUSD);
             if (updates != null) await updates.LoadSavedPricingAsync();
             ShellProjection.Ready();
             engineReady.TrySetResult();
@@ -577,6 +578,7 @@ public partial class App : Application
             start.ArgumentList.Add("--demo"); start.ArgumentList.Add("--language");
             start.ArgumentList.Add(preferences.Language == "system" ? (CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" ? "zh-Hans" : "en") : preferences.Language);
             if (demoSubagents) start.ArgumentList.Add("--demo-subagents");
+            if (demoUSD) start.ArgumentList.Add("--demo-usd");
             if (demoCodexWindows) start.ArgumentList.Add("--demo-codex-windows");
             if (demoAlert != null) { start.ArgumentList.Add("--demo-alert"); start.ArgumentList.Add(demoAlert); }
             if (demoAlertHold) start.ArgumentList.Add("--demo-alert-hold");

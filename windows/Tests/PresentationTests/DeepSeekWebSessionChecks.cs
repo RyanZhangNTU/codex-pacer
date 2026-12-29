@@ -55,6 +55,12 @@ internal static class DeepSeekWebSessionChecks
                 known.Normal!.Single() == "80" && known.Bonus!.Single() == "6.4", "The original script must reduce the actual simulated summary response");
             Check(!JsonSerializer.Serialize(known).Contains(Site.Key, StringComparison.Ordinal) &&
                 !JsonSerializer.Serialize(known).Contains("unrelated-account", StringComparison.Ordinal), "The browser result cannot contain storage credentials or account identity");
+            fixture.Dollars = true;
+            var dollars = await session.ReadAsync(CancellationToken.None);
+            Check(dollars is { State: "ok", AlertEnabledUSD: true, AlertBoundUSD: "3", OtherCurrency: false,
+                Normal.Count: 0, Bonus.Count: 0 } && dollars.NormalUSD?.Single() == "80" && dollars.BonusUSD?.Single() == "6.4",
+                "A dollar wallet and its platform alert survive the isolated script");
+            fixture.Dollars = false;
             await Lifecycle(session, fixture);
             var previous = fixture.Main; fixture.Ready = false;
             var reopen = session.SignInAsync();
@@ -125,7 +131,7 @@ internal static class DeepSeekWebSessionChecks
     {
         internal const string Key = "synthetic-web-token-000000000000";
         internal CoreWebView2? Main;
-        internal bool Ready, Challenge, Hold;
+        internal bool Ready, Challenge, Hold, Dollars;
         internal int Reads, Outside, Status = 200;
         internal string NormalBalance = "80.00";
         internal readonly List<string> Blocked = new();
@@ -143,7 +149,7 @@ internal static class DeepSeekWebSessionChecks
                 {
                     Main = core; Ready = false;
                     Respond(core, e, 200, "<!doctype html><title>Fixture</title><button id='signin' onclick=\"localStorage.setItem('userToken', JSON.stringify({value:'" + Key +
-                        "'}));localStorage.setItem('__appKit_userInfo', JSON.stringify({balanceAlert:{CNY:{enabled:true,alertBound:20}}}))\">Synthetic sign in</button>" +
+                        "'}));localStorage.setItem('__appKit_userInfo', JSON.stringify({balanceAlert:{CNY:{enabled:true,alertBound:20},USD:{enabled:true,alertBound:3}}}))\">Synthetic sign in</button>" +
                         "<button id='popup' onclick=\"window.open('https://auth.example.invalid/login')\">Popup</button><script>localStorage.getItem=()=>JSON.stringify({value:'untrusted-world-token'});</script>", "Content-Type: text/html");
                 }
                 else if (url == "https://auth.example.invalid/login") Respond(core, e, 200, "<!doctype html><title>Popup</title>", "Content-Type: text/html");
@@ -163,9 +169,10 @@ internal static class DeepSeekWebSessionChecks
         private void Summary(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs e)
         {
             if (Status == 503) { Respond(core, e, 503, "<!doctype html><title>Temporarily unavailable</title>", "Content-Type: text/html"); return; }
+            string currency = Dollars ? "USD" : "CNY";
             Respond(core, e, Status, JsonSerializer.Serialize(new { code = 0, data = new { biz_data = new {
-                normal_wallets = new[] { new { currency = "CNY", balance = NormalBalance } },
-                bonus_wallets = new[] { new { currency = "CNY", balance = "6.40" } }, total_available_token_estimation = 21600000, account = "unrelated-account"
+                normal_wallets = new[] { new { currency, balance = NormalBalance } },
+                bonus_wallets = new[] { new { currency, balance = "6.40" } }, total_available_token_estimation = 21600000, account = "unrelated-account"
             } } }),
                 "Content-Type: application/json" + (Challenge ? "\r\nx-amzn-waf-action: challenge" : ""));
         }

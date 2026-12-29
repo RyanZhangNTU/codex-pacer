@@ -48,6 +48,7 @@ The Composition bridge (`windows/Native/CompositionBackdrop`) builds with the Vi
 - With `--demo`, use `--demo-alert completed|interrupted|approval|many` to start collapsed and see a task alert after 1.5 seconds. Add `--demo-alert-hold` to keep it on screen for a capture. The sample tasks go through the engine's usual notice and row projection.
 - In the ordinary demo, Ctrl+5 or `--stage 4` shows a compacting Codex task and an ended task with a context reading.
 - `--demo-subagents` (with `--demo`) gives the Codex task three subagents, as on the Mac, to check the dots and the lines under the task.
+- Add `--demo-usd` to `--demo` to show the DeepSeek wallet and turn costs in US dollars.
 - `--demo --reference-fixture --activation-qa <unique-guid>` isolates a run from an existing instance. Close only the instance you started.
 - `--demo-preferences <absolute path>` (with `--reference-fixture` and a preview capture or an `--activation-qa` scope) keeps a synthetic preference file across demo launches; the production path is refused.
 - `--history-fixture <absolute folder>` (with `--demo --reference-fixture`) gives the demo a task history of its own, so Overview, Tasks, Stats and Quota have records. The folder’s layout is in [Windows engine development](windows-engine.md#history-queries).
@@ -311,6 +312,8 @@ Encoding rules:
 - `islandPlacement` holds `edge` (`Free`, `Top`, `Bottom`, `Left`, `Right`) and the collapsed bar's center as work-area fractions `x` and `y`; a docked edge fixes the coordinate across it. Notch mode keeps the last free placement. A move to another monitor saves placement and display in one edit; while a disconnected display falls back to the main one, a move saves only the placement.
 - `displayID` absent, null, empty, `0` or `"0"` means Main Display; anything else is a Windows device-interface path (the Mac's numeric IDs mean nothing here). A monitor without a device path is saved as `displaySelection: "specified"` with its name and position. Legacy `displaySelection` values `automatic` and `primary` both mean Main Display and survive unrelated edits.
 - Open at Login is an OS registration, not a preference. Credentials and browser sessions live in their own stores.
+
+DeepSeek keeps the original amount keys for yuan. Dollar accounts use `deepseekDailyBudgetUSD`, `deepseekWeeklyBudgetUSD`, `deepseekLowBalanceLineUSD` and `deepseekSpikeLimitUSD`. When the wallet currency changes, Settings loads the matching amounts and discards unsubmitted text.
 
 DeepSeek budgets and balance or spike reminders accept a period or comma before one or two decimal places in an ungrouped amount. Grouped amounts still use the Windows regional format. For example, with Romanian number formatting, `12.50` and `12,50` both mean twelve and a half, while `1.234` means 1234.
 

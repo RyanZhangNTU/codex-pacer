@@ -91,7 +91,8 @@ internal sealed record EngineTask(
     string? Model, string? Effort, double? TokensPerSecond, double? RateReportedAt,
     bool RateIsFresh, bool RateIsEstimated, double? FirstTokenLatency,
     double? StartedAt, bool Unread, bool Failed, double? TurnCost, double? TurnPeakCost,
-    EngineContextLevel? ContextLevel = null, double? CompactingSince = null, HistorySpeed SpeedMode = HistorySpeed.Unspecified);
+    EngineContextLevel? ContextLevel = null, double? CompactingSince = null, HistorySpeed SpeedMode = HistorySpeed.Unspecified,
+    double? TurnCostUSD = null, double? TurnPeakCostUSD = null);
 
 internal sealed record EngineRequest(string Id, string Provider, string ActivityId, string Kind, string Label, double DetectedAt);
 internal sealed record EngineSource(string Id, string Provider, bool Available, string Transport, string? Reason, ConnectionFailure? Failure = null,
@@ -296,12 +297,17 @@ internal sealed record WalletSpan(double Start, double End);
 internal sealed record EngineWallet(string State, double? Balance, string Whole, string Cents, string Subtitle,
     string? Compact, IReadOnlyList<double> Hourly, IReadOnlyList<WalletSpan> Peak, double Angle, bool PeakNow,
     double Today, double Elsewhere, double? AverageDaily, double? RunwayDays, DeepSeekDialPresentation? Dial = null, DeepSeekSoloPresentation? Solo = null, DeepSeekSettingsReading? Settings = null,
-    DeepSeekAlertPresentation? Alert = null, ReminderReading? Reminders = null);
-internal sealed record ReminderReading(string LowPlaceholder, string SpikePlaceholder);
+    DeepSeekAlertPresentation? Alert = null, ReminderReading? Reminders = null, string? Currency = null, string? Symbol = null)
+{
+    internal const string DefaultSymbol = "¥";
+    internal bool UsesUSD => Currency == "usd" || Currency == null && Symbol == "$";
+    internal string CurrencySymbol => Symbol ?? (UsesUSD ? "$" : DefaultSymbol);
+}
+internal sealed record ReminderReading(string LowPlaceholder, string SpikePlaceholder, string? LowDetail = null, string? SpikeDetail = null);
 internal sealed record DeepSeekAlertPresentation(string Kind, string? BudgetKind, bool Solid, string? Label, string? Symbol, string Help);
 internal sealed record DeepSeekSettingsReading(double SuggestedDaily, double SuggestedWeekly, string? DailyReference, string? WeeklyReference,
     string? BalanceText, string? RunwayText, string? CompactBudgetKind, double? CompactBudgetPercent, bool CompactBudgetDimmed, string? ConnectionText = null,
-    IReadOnlyList<WalletSpan>? PricingSpans = null);
+    IReadOnlyList<WalletSpan>? PricingSpans = null, string? PricingNote = null);
 internal sealed record DeepSeekDialPresentation(string Subtitle, string SubtitleTone, string BalanceTone, string SegmentTone,
     bool DimmedFace, bool StaleCaption, string? ConnectTitle, string Freshness, string Help, string AccessibilityLabel, string PeakHelp, string? PeakText);
 internal sealed record DeepSeekSoloPresentation(string TodayLabel, string TodayText, string TodayHelp, string? PeakUntil,

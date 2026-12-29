@@ -184,6 +184,19 @@ internal static class HistoryStatsChecks
             await page.Work;
             Check(AutomationProperties.GetName(host.Find<Button>(Id + "project.0")).StartsWith("sample-09,", StringComparison.Ordinal),
                 "projects sort by descending tokens");
+            var expanded = Expanded(samples);
+            var dollarSpend = expanded.Overview.Spending[0] with { Unit = "usd", Total = 134.5 };
+            host.Client = Reply(expanded with { Overview = expanded.Overview with
+            {
+                Spending = [dollarSpend, expanded.Overview.Spending[1]],
+                Cache = expanded.Overview.Cache! with { Extra = [new("deepseek", null, null, Usd: .24)] }
+            } });
+            page.Refresh(); await page.Work;
+            var walletChart = host.Find<HistoryColumns>(Id + "spend.deepseek.days");
+            Check(host.Says("$134.50") && walletChart.ValueLabel?.Invoke(.05) == "$0.05" &&
+                host.Says(f.Labels.Text("estimate", "$0.24")), "dollar spend, chart labels and extra cache cost");
+            host.Client = Reply(expanded);
+            page.Refresh(); await page.Work;
             host.Click(Id + "projects.all");
             host.Click(Id + "project.9");
             Check(host.Selection?.Project == "sample-00", "show all projects");

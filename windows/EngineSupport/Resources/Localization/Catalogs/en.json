@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "5f20f8d9d801f19180a7361b3264f69baecfcecc74f46e68d9354454463f313b",
-    "windows/EngineSupport/Resources/Localization/en.json": "93ed15a018cac9e282b596f8f3bddd2bc6eaeaff9e3eb3bacf168d76e9b39ac9"
+    "windows/EngineSupport/Resources/Localization/en.json": "8a4c46d0118479a4aa971b59086dec213c348f585d9088a5f03a49dcae5dfd71"
   },
   "strings": {
     "account.credit_balance": "Credits left: %@",
@@ -2266,7 +2266,7 @@
     "windows.deepseek.demo_web_help": "Web sign-in is unavailable in the offline demo.",
     "windows.deepseek.invalid_budget": "Enter an amount. Leave it blank or enter 0 to turn this budget off.",
     "windows.deepseek.key_help": "Saved in Windows Credential Manager and used only to read your balance.",
-    "windows.deepseek.pricing_note": "Costs are estimated on this PC from token counts and DeepSeek's published prices. Peak rates are double on Beijing weekdays from 09:00 to 12:00 and 14:00 to 18:00; weekends and 2026 public holidays are off-peak. Make-up working days count as weekends, so this is an estimate. Web search costs \u00a55 per 1,000 calls from 1 Nov 2026. Only DeepSeek's own channels are estimated; your platform bill is authoritative.",
+    "windows.deepseek.pricing_note": "Pacer estimates your usage on this PC at DeepSeek\u2019s published token prices (double on Beijing weekdays from 09:00 to 12:00 and 14:00 to 18:00, except on Chinese public holidays), plus %@ per 1,000 web searches from 1 Nov 2026.",
     "windows.deepseek.runtime_download": "Download",
     "windows.deepseek.runtime_required": "Web sign-in needs Microsoft Edge WebView2 Runtime.",
     "windows.deepseek.sessions": "Sessions on this PC",

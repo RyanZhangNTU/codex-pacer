@@ -92,17 +92,18 @@ struct EngineWalletSource {
         var result = EngineWallet(wallet, at: now, hideProjects: hideProjects, compactBudget: budget, reminders: reminders, connection: connection,
             panel: panel, taskTitle: { titles[$0] ?? L10n.text("deepseek.task_untitled") })
         result.reminders = .init(low: balance?.alertBound ?? wallet.currency.defaultLowLine,
-                                 spike: ledger.priced(in: wallet.currency).automaticSpikeLimit(before: wallet.day.start))
+                                 spike: ledger.priced(in: wallet.currency).automaticSpikeLimit(before: wallet.day.start), currency: wallet.currency)
         return result
     }
+    static let demoCurrency: DeepSeekCurrency = CommandLine.arguments.contains("--demo-usd") ? .usd : .cny
     static func demo(at now: Date) -> Self {
         let usage = DemoScenario.deepseekUsage(at: now)
-        let balance = DeepSeekBalance(total: 86.4, granted: 6.4, tokenEstimation: 21_600_000, capturedAt: now, source: .web)
+        let balance = DeepSeekBalance(total: 86.4, granted: 6.4, tokenEstimation: 21_600_000, capturedAt: now, source: .web, currency: demoCurrency)
         let start = min(now, Calendar.current.startOfDay(for: now).addingTimeInterval(60))
-        let local = usage.ledger.total(in: DateInterval(start: start, end: now)).total
+        let local = usage.ledger.priced(in: demoCurrency).total(in: DateInterval(start: start, end: now)).total
         var history = DeepSeekBalanceHistory()
-        history.record(total: 86.4 + local + 2.1, at: start, source: "web")
-        history.record(total: 86.4, at: now, source: "web")
+        history.record(total: 86.4 + local + 2.1, at: start, source: "web", currency: demoCurrency)
+        history.record(total: 86.4, at: now, source: "web", currency: demoCurrency)
         return Self(balance: balance, connected: true, ledger: usage.ledger, history: history, titles: usage.titles)
     }
 }

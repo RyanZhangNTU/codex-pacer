@@ -51,6 +51,7 @@ struct EngineDeepSeekSettingsReading: Codable, Equatable {
     let runwayText: String?
     let connectionText: String
     let pricingSpans: [EngineWallet.Span]
+    let pricingNote: String?
     let compactBudgetKind: String?
     let compactBudgetPercent: Double?
     let compactBudgetDimmed: Bool
@@ -62,6 +63,7 @@ struct EngineDeepSeekSettingsReading: Codable, Equatable {
         dailyReference = average.map { L10n.text("deepseek.budget.average_day", DeepSeekWallet.compactSpend($0, currency: wallet.currency)) }
         weeklyReference = average.map { L10n.text("deepseek.budget.average_week", DeepSeekWallet.compactSpend($0 * 7, currency: wallet.currency)) }
         balanceText = wallet.balance.map { DeepSeekDialPresentation.amount($0.total, currency: wallet.currency) }
+        pricingNote = L10n.text("windows.deepseek.pricing_note", wallet.currency.searchPriceText)
         connectionText = wallet.balance == nil ? L10n.text("deepseek.signed_out") : L10n.text("deepseek.connected", freshness)
         runwayText = wallet.runwayDays.map { $0 >= 365 ? L10n.text("deepseek.runway_year") : L10n.text("deepseek.runway_short", max(1, Int($0.rounded(.down)))) }
         compactBudgetKind = compactBudget?.kind.rawValue

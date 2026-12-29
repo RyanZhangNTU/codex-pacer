@@ -31,7 +31,7 @@ internal sealed class WarningMark : Border
         Padding = new Thickness(4 * scale, 0, 4 * scale, 0);
         if (item.Solid) Background = tint; else { BorderBrush = tint; BorderThickness = new Thickness(1.2 * scale); Padding = new Thickness(2.8 * scale, 0, 2.8 * scale, 0); }
         if (item.Label != null)
-            Child = new TextBlock { Text = item.Label, FontFamily = PacerFonts.Interface, FontSize = (item.Label == "¥" ? 9.5 : 9) * scale, FontWeight = FontWeights.Bold,
+            Child = new TextBlock { Text = item.Label, FontFamily = PacerFonts.Interface, FontSize = (item.Label is EngineWallet.DefaultSymbol or "$" ? 9.5 : 9) * scale, FontWeight = FontWeights.Bold,
                 Foreground = ink, VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
         else Child = new IconGlyph { Symbol = item.Symbol ?? "", Width = 9 * scale, Height = 9 * scale, Ink = ink, VerticalAlignment = VerticalAlignment.Center };
     }

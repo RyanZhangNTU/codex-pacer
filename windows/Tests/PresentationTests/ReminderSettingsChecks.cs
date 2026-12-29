@@ -153,6 +153,25 @@ internal static class ReminderSettingsChecks
         }
         finally { window.AllowClose = true; window.Close(); island.StopPresentation(); island.AllowClose = true; island.Close(); CultureInfo.CurrentCulture = oldCulture; }
     }
+    internal static async Task Dollars(SettingsWindow window, PreferencesSession session, EngineClient engine, Func<bool, Task> switchWallet)
+    {
+        await window.NavigateAsync("notifications"); await Pump();
+        var low = Find<TextBox>(window, "settings.reminders.lowLine");
+        var spike = Find<TextBox>(window, "settings.reminders.spikeLine");
+        Check(low.Text == "" && spike.Text == "" && low.Tag is string placeholder && placeholder.EndsWith(" 3", StringComparison.Ordinal) &&
+            Equals(spike.Tag, engine.LatestSnapshot?.Wallet?.Reminders?.SpikePlaceholder) &&
+            AutomationProperties.GetHelpText(low).Contains("$2") && AutomationProperties.GetHelpText(spike).Contains("$1") &&
+            new[] { low, spike }.All(field => ((StackPanel)field.Parent).Children.OfType<TextBlock>().Any(t => t.Text == "$")),
+            "Blank dollar lines use the platform alert, automatic spike and dollar help");
+        low.Text = "90"; Enter(window, low); await Until(() => session.Current.DeepSeekLowBalanceLineUSD == 90 && low.IsEnabled);
+        Check(engine.LatestSnapshot?.Wallet?.Alert is { Kind: "lowBalance", Label: "$" }, "The dollar line drives the warning");
+        spike.Text = "1.50"; Enter(window, spike); await Until(() => session.Current.DeepSeekSpikeLimitUSD == 1.5 && spike.IsEnabled);
+        low.Text = "999"; spike.Text = "777";
+        await switchWallet(false);
+        Check(low.Text == "8" && spike.Text == "6" && session.Current is { DeepSeekLowBalanceLine: 8, DeepSeekSpikeLimit: 6,
+            DeepSeekLowBalanceLineUSD: 90, DeepSeekSpikeLimitUSD: 1.5 }, "Unsaved reminder text stays out of the other wallet");
+    }
+
     private static async Task CheckWarningHeaders(UiText ui, bool dark)
     {
         await using var engine = new EngineClient();

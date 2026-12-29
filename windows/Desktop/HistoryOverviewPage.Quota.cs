@@ -128,12 +128,12 @@ internal sealed partial class HistoryOverviewPage
         var status = data.DeepseekConnection?.Status;
         if (data.Wallet is { } wallet)
         {
-            string todayText = wallet.Solo?.TodayText ?? Format.Money(wallet.Today + wallet.Elsewhere);
+            string todayText = wallet.Solo?.TodayText ?? Format.Money(wallet.Today + wallet.Elsewhere, wallet.CurrencySymbol);
             if (wallet.Balance != null)
             {
                 bool old = wallet.State == "stale", low = wallet.State is "low" or "exhausted";
                 string caption = old ? Ui.Text("common.not_updated") : low ? wallet.Subtitle : HistoryLabels.Fill(Ui.Text("deepseek.today"), todayText);
-                values.Add(new(id, "balance", wallet.Settings?.BalanceText ?? "¥" + wallet.Whole + wallet.Cents,
+                values.Add(new(id, "balance", wallet.Settings?.BalanceText ?? wallet.CurrencySymbol + wallet.Whole + wallet.Cents,
                     Ui.Text("overview.balance"), caption, low, old));
             }
             else if (status == null) values.Add(new(id, "balance", todayText, Ui.Text("deepseek.group.today")));

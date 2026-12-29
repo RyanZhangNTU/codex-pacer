@@ -55,7 +55,8 @@ internal sealed class DeepSeekWebSession : ProviderWebSession, IDeepSeekWebSessi
         await page.NavigateReader(new Uri(DeepSeekWebScripts.Origin, ".codex-pacer/balance/" + Guid.NewGuid().ToString("N")), token);
         var value = await page.Evaluate(CredentialScript.Value, token);
         if (value.ValueKind != JsonValueKind.Object || value.GetProperty("token").GetString() is not { } key) return null;
-        return new AccountProfileCredential { Token = key, AlertBound = value.GetProperty("alertBound").GetString() };
+        return new AccountProfileCredential { Token = key, AlertBound = DeepSeekWebReply.Money(value, "alertBound"),
+            AlertBoundUSD = DeepSeekWebReply.Money(value, "alertBoundUSD") };
     }, cancellation, readTimeout: Timeout.InfiniteTimeSpan);
 
     private Task<DeepSeekWebReply> BrowserBalance(CancellationToken cancellation) => base.ReadAsync(async (page, token) =>

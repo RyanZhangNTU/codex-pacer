@@ -25,11 +25,14 @@ struct EngineReminderSettings: Codable, Equatable, Sendable {
 struct EngineReminderReading: Codable, Equatable {
     let lowPlaceholder: String
     let spikePlaceholder: String
-    init(low: Double, spike: Double) {
+    let lowDetail, spikeDetail: String?
+    init(low: Double, spike: Double, currency: DeepSeekCurrency = .cny) {
         func placeholder(_ amount: Double) -> String {
             let shown = amount.rounded() == amount || amount >= 100 ? String(Int(amount.rounded())) : String(format: "%.1f", amount)
             return L10n.text("reminders.amount_auto", shown)
         }
         lowPlaceholder = placeholder(low); spikePlaceholder = placeholder(spike)
+        lowDetail = L10n.text("reminders.low_balance_detail", currency.symbol + String(Int(currency.defaultLowLine)))
+        spikeDetail = L10n.text("reminders.spike_detail", currency.symbol + String(Int(currency.minimumSpikeLimit)))
     }
 }

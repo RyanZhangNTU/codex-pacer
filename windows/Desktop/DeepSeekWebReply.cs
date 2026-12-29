@@ -15,7 +15,11 @@ internal sealed record DeepSeekWebReply([property: JsonPropertyName("state")] st
     [property: JsonPropertyName("estimation")] string? Estimation = null,
     [property: JsonPropertyName("alertEnabled")] bool AlertEnabled = false,
     [property: JsonPropertyName("alertBound")] string? AlertBound = null,
-    [property: JsonPropertyName("sessionFingerprint")] string? SessionFingerprint = null)
+    [property: JsonPropertyName("sessionFingerprint")] string? SessionFingerprint = null,
+    [property: JsonPropertyName("normalUSD")] IReadOnlyList<string>? NormalUSD = null,
+    [property: JsonPropertyName("bonusUSD")] IReadOnlyList<string>? BonusUSD = null,
+    [property: JsonPropertyName("alertEnabledUSD")] bool AlertEnabledUSD = false,
+    [property: JsonPropertyName("alertBoundUSD")] string? AlertBoundUSD = null)
 {
     internal static DeepSeekWebReply FromPage(JsonElement value)
     {
@@ -24,9 +28,11 @@ internal sealed record DeepSeekWebReply([property: JsonPropertyName("state")] st
         string? name = state.GetString();
         if (name is "signedOut" or "challenge" or "offline" or "invalid") return new(name);
         if (name != "ok" || !MoneyList(value, "normal", out var normal) || !MoneyList(value, "bonus", out var bonus)) return new("invalid");
-        if (!Fingerprint(value, out var fingerprint)) return new("invalid");
+        if (!MoneyList(value, "normalUSD", out var normalUSD, optional: true) ||
+            !MoneyList(value, "bonusUSD", out var bonusUSD, optional: true) || !Fingerprint(value, out var fingerprint)) return new("invalid");
         return new("ok", normal, bonus, Flag(value, "otherCurrency"), Money(value, "estimation"),
-            Flag(value, "alertEnabled"), Money(value, "alertBound"), fingerprint);
+            Flag(value, "alertEnabled"), Money(value, "alertBound"), fingerprint,
+            normalUSD, bonusUSD, Flag(value, "alertEnabledUSD"), Money(value, "alertBoundUSD"));
     }
     private static bool Fingerprint(JsonElement value, out string? result)
     {
@@ -39,17 +45,18 @@ internal sealed record DeepSeekWebReply([property: JsonPropertyName("state")] st
         return true;
     }
     private static bool Flag(JsonElement value, string key) => value.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.True;
-    private static string? Money(JsonElement value, string key) => value.TryGetProperty(key, out var field) ? Money(field) : null;
+    internal static string? Money(JsonElement value, string key) => value.TryGetProperty(key, out var field) ? Money(field) : null;
     private static string? Money(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.String || value.GetString() is not string text || text.Length > 64 ||
             !double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) || !double.IsFinite(number) || number < 0 || number >= 1e9) return null;
         return number.ToString("R", CultureInfo.InvariantCulture);
     }
-    private static bool MoneyList(JsonElement value, string key, out IReadOnlyList<string> result)
+    private static bool MoneyList(JsonElement value, string key, out IReadOnlyList<string> result, bool optional = false)
     {
         var numbers = new List<string>(); result = numbers;
-        if (!value.TryGetProperty(key, out var list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > 64) return false;
+        if (!value.TryGetProperty(key, out var list)) return optional;
+        if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > 64) return false;
         foreach (var item in list.EnumerateArray()) if (Money(item) is string number) numbers.Add(number);
         return true;
     }
