@@ -234,11 +234,61 @@ internal static class HistoryStatsChecks
                 f.Labels.Text("compare.week") == "the previous 7 days", "separate comparison labels");
             page.Leave();
             await Quotas(samples);
+            await ProjectShares(samples);
             await ModelColors(samples);
             await SpeedModes(samples);
         }
         await Navigation();
         if (!PresentationInput.SkipForeground("HistoryStatsChecks.RefreshFocus")) await RefreshFocus();
+    }
+
+    private static async Task ProjectShares(HistorySamples samples)
+    {
+        // The content widths of the smallest and the default window.
+        const double smallest = 575, normal = 695;
+        var week = samples.Week.Overview;
+        var project = week.Projects[0];
+        var usage = project.Usage with { Share = new(88.8, 100) };
+        var host = new HistoryPageSampleHost(samples);
+        var labels = host.Format.Labels;
+        string share = host.Format.Percent(88.8);
+        var page = new HistoryStatsPage(host);
+        host.Mount(page);
+        await page.Work;
+        var section = host.Find<FrameworkElement>(Id + "projects");
+        var row = host.Find<Button>(Id + "project.0");
+        IEnumerable<TextBlock> Texts(FrameworkElement parent) => HistoryPageSampleHost.Tree(parent).OfType<TextBlock>();
+        void Whole(TextBlock block, string message)
+        {
+            double room = block.ActualWidth;
+            block.ClearValue(FrameworkElement.WidthProperty);
+            block.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+            Check(block.DesiredSize.Width <= room, $"{message}: {block.DesiredSize.Width:0.##} of {room:0.##}");
+        }
+        foreach (int count in new[] { 1, 2, 3 })
+        {
+            var services = new[] { "codex", "claude", "antigravity" }.Take(count).Select(p => new HistoryServiceUsage(p, usage)).ToArray();
+            host.Client = Reply(samples.Week with { Overview = week with { Projects = [project with { Services = services }] } });
+            page.Refresh();
+            await page.Work;
+            host.Layout(smallest);
+            Whole(Texts(row).Single(b => b.Inlines.OfType<System.Windows.Documents.Run>().Count(r => r.Text == share) == count),
+                count + " quota shares fit their column");
+            Whole(Texts(row).Single(b => b.Text == project.Project), "the project name stays whole beside " + count + " quota shares");
+        }
+        host.Click(Id + "metric.hit");
+        await page.Work;
+        foreach (double width in new[] { normal, smallest, normal })
+        {
+            host.Layout(width);
+            string[] Columns() => Texts(section).Where(b => !row.IsAncestorOf(b)).Select(b => b.Text).ToArray();
+            string spoken = AutomationProperties.GetName(row);
+            Check(Columns().Contains(labels.Text("column.hit")) && spoken.Contains(labels.Text("column.hit")), "cache hits have a column at " + width);
+            Check(Columns().Contains(labels.Text("time")) == (width == normal) && spoken.Contains(labels.Text("time")) == (width == normal),
+                "beside cache hits the task time needs the default width, not " + width);
+            Whole(Texts(row).Single(b => b.Text == project.Project), "the project name stays whole beside cache hits at " + width);
+        }
+        page.Leave();
     }
 
     private static async Task Quotas(HistorySamples samples)

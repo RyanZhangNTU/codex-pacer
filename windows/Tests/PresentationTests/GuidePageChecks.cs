@@ -560,6 +560,7 @@ internal static class GuidePageChecks
                 Check(SelfAndDescendants(folds[0]).OfType<TextBlock>().Any(text => text.Text == item.Title && text.IsVisible) && !Shown(), "A highlight's explanation waits behind its info button");
                 Invoke(info); await Pump(); settings.UpdateLayout();
                 Check(Shown() && AutomationProperties.GetItemStatus(info) == ui.Text("main.info_shown"), "The info button opens the explanation in place");
+                Invoke(info); await Pump(); Check(!Shown(), "The info button closes the explanation again");
                 folds[0].IsExpanded = false; await Pump();
             }
             Invoke(Find<Button>(settings, "guide.releaseNotes")); await Pump();
