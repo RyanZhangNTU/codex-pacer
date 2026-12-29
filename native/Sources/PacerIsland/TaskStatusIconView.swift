@@ -209,7 +209,7 @@ final class TaskStatusIconNSView: NSView {
     private var glyph = CALayer()
     private var glyphParts: [(layer: CALayer, rhythm: TaskGlyphArt.Rhythm?)] = []
     /// What the glyph was drawn for; a change redraws it.
-    private struct GlyphKey: Equatable { let face: Face; let ink: CGColor; let downward: Bool }
+    private struct GlyphKey: Equatable { let face: Face; let ink: CGColor }
     private var glyphKey: GlyphKey?
     private var leavingGlyphs: [CALayer] = []
 
@@ -228,8 +228,9 @@ final class TaskStatusIconNSView: NSView {
     private var ink = NSColor.white.cgColor
     private var pulseAt: CFTimeInterval?
     private var occlusionObserver: NSObjectProtocol?
-    /// Whether this layer tree draws y downwards; paths and turns follow it.
-    private var drawsDownward = false
+    /// AppKit aligns the backing layer with the view at commit. During a
+    /// SwiftUI move, contentsAreFlipped() can still reflect a partial tree.
+    private var drawsDownward: Bool { isFlipped }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -298,11 +299,9 @@ final class TaskStatusIconNSView: NSView {
 
     override func layout() {
         super.layout()
-        let wasDownward = drawsDownward
         Self.withoutActions {
             let side = Self.diameter, frame = CGRect(x: 0, y: 0, width: side, height: side)
             centerIcon()
-            drawsDownward = icon.contentsAreFlipped()
             for host in [ringHost, container] { host.frame = frame }
             // Bounds and position, not frame: the comet may already be turned.
             for layer in [pending, arcGroup, step] as [CALayer] { layer.bounds = frame; layer.position = CGPoint(x: side / 2, y: side / 2) }
@@ -340,15 +339,6 @@ final class TaskStatusIconNSView: NSView {
             discMask.frame = disc.bounds
             if discMask.path == nil { discMask.path = annulus(hole: Self.discSide / 2) }
             glyphHost.frame = frame.insetBy(dx: (side - Self.glyphSide) / 2, dy: (side - Self.glyphSide) / 2)
-            // Turns and glyph paths follow the drawing direction.
-            if drawsDownward != wasDownward {
-                pending.removeAnimation(forKey: "spin"); spinningPeriod = nil
-                flowLight.refresh(nil, live: false); flowFraction = nil
-                applyCometStops(tail: cometTail)
-                water?.place(downward: drawsDownward)
-                glyphKey = nil
-                if let input, input.drawingFace != nil { rebuildGlyph(for: input, animate: false) }
-            }
         }
         updateLoops()
     }
@@ -753,7 +743,7 @@ final class TaskStatusIconNSView: NSView {
         case .working, .plain, .compacting: ink = input.color
         case .solid(_, let read): ink = read ? readInk : Self.darkInk
         }
-        let key = GlyphKey(face: face, ink: ink, downward: drawsDownward)
+        let key = GlyphKey(face: face, ink: ink)
         guard key != glyphKey else { return }
         let crossfade = face == .compacting || glyphKey?.face == .compacting
         let wasDrawn = glyphKey != nil
@@ -945,10 +935,6 @@ final class TaskStatusIconNSView: NSView {
             gradient.name = "contextLevel"
             side = disc ? TaskStatusIconNSView.discSide : TaskStatusIconNSView.orbSide
             mask.colors = [NSColor.white.cgColor, NSColor.white.cgColor, NSColor.clear.cgColor, NSColor.clear.cgColor]
-            place(downward: downward)
-        }
-
-        func place(downward: Bool) {
             // Extra air above the orb keeps it covered as the press scales the
             // gradient about the bottom. The disc never presses.
             for layer in isDisc ? [gradient, mask] : [gradient] {

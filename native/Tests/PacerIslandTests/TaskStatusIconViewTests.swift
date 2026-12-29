@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import PacerCore
 @testable import PacerIsland
@@ -428,6 +429,80 @@ final class TaskStatusIconViewTests: XCTestCase {
         context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
         try XCTUnwrap(view.layer).render(in: context)
         return NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+    }
+
+    func testHostedLayersStayUprightWhenSwiftUIResizesAndMovesThem() throws {
+        let id = UUID().uuidString
+        func row(_ compact: Bool) -> some View {
+            let scale = compact ? 0.8 : 1.0, side: CGFloat = compact ? 18 : 20
+            let quota = QuotaRingsGlyph.Ring(tint: .orange, remaining: 50, stale: false)
+            return HStack {
+                TaskStatusIconView(id: id, ring: nil, face: .solid(.completed, read: false), contextFraction: 0.5,
+                                   color: .orange, animates: false)
+                    .frame(width: 28, height: compact ? 27 : 28).scaleEffect(scale)
+                ActivityOrbit(segments: [.init(color: .orange, weight: 1)],
+                              progress: .init(fraction: 0.25, longStep: false, stale: false), animates: false)
+                    .frame(width: side, height: side).scaleEffect(scale)
+                TaskSegmentsRing(tasks: [.init(provider: .codex, fraction: 0.5), .init(provider: .claude, fraction: 0.5)],
+                                 scale: side / 20, animates: false).scaleEffect(scale)
+                QuotaRingsGlyph(rings: [quota, quota], layout: .split, size: side).scaleEffect(scale)
+                AlternatingQuotaText(entries: [.init(text: "1", color: .orange), .init(text: "2", color: .white)],
+                                     animates: true, font: .systemFont(ofSize: compact ? 11 : 13)).scaleEffect(scale)
+            }.clipped()
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 60), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: row(true))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        CATransaction.flush()
+        func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+            (view as? T) ?? view.subviews.lazy.compactMap { find(type, in: $0) }.first
+        }
+        let icon = try XCTUnwrap(find(Ring.self, in: host))
+        let orbit = try XCTUnwrap(find(ActivityOrbitView.self, in: host))
+        let segments = try XCTUnwrap(find(TaskSegmentsView.self, in: host))
+        let quota = try XCTUnwrap(find(QuotaRingsView.self, in: host))
+        let numbers = try XCTUnwrap(find(AlternatingQuotaView.self, in: host))
+
+        // Removing the scale inside the clip moves the backing layers as the views resize.
+        // AppKit finishes connecting the layers after layout, at commit.
+        host.rootView = row(false)
+        host.layoutSubtreeIfNeeded()
+        CATransaction.flush()
+        for view in [icon, orbit, segments, quota, numbers] as [NSView] { XCTAssertTrue(view.window === window) }
+
+        let root = try XCTUnwrap(host.layer)
+        func y(_ point: CGPoint, in layer: CALayer) -> CGFloat {
+            host.convert(layer.convert(point, to: root), to: nil).y
+        }
+        func shapes(_ layer: CALayer?) -> [CAShapeLayer] {
+            guard let layer else { return [] }
+            return (layer as? CAShapeLayer).map { [$0] } ?? (layer.sublayers ?? []).flatMap(shapes)
+        }
+
+        let check = try XCTUnwrap(shapes(icon.layer).first { $0.lineJoin == .round })
+        let tip = try XCTUnwrap(check.path).currentPoint
+        let water = try XCTUnwrap(layer(named: "contextLevel", in: icon.layer) as? CAGradientLayer)
+        let middle = icon.convert(icon.bounds, to: nil).midY
+        XCTAssertGreaterThan(y(tip, in: check), middle, "The check ends above the center")
+        XCTAssertLessThan(y(water.position, in: try XCTUnwrap(water.superlayer)), middle, "The water starts at the bottom")
+
+        let arc = try XCTUnwrap(shapes(orbit.layer).first { $0.strokeEnd == 0.25 && $0.lineCap == .round })
+        let lane = try XCTUnwrap(shapes(segments.layer).first)
+        let top = try XCTUnwrap(shapes(quota.layer).first)
+        for (shape, view) in [(arc, orbit as NSView), (lane, segments), (top, quota)] {
+            let path = try XCTUnwrap(shape.path)
+            var start = CGPoint.zero
+            path.applyWithBlock { if $0.pointee.type == .moveToPoint { start = $0.pointee.points[0] } }
+            XCTAssertGreaterThan(y(start, in: shape), view.convert(view.bounds, to: nil).midY, "\(type(of: view)) starts above center")
+        }
+
+        let first = try XCTUnwrap(numbers.layer?.sublayers?.first)
+        let slide = try XCTUnwrap(first.animation(forKey: "slide") as? CAKeyframeAnimation)
+        let rise = try XCTUnwrap((slide.values as? [NSNumber])?.first { $0.doubleValue != 0 }).doubleValue
+        XCTAssertGreaterThan(y(CGPoint(x: 0, y: rise), in: first), y(.zero, in: first), "The first line slides up")
     }
 
     func testRenderedHalfFullFacesKeepTheirTopAndBottomTones() throws {
