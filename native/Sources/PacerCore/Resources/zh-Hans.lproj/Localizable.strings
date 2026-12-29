@@ -1772,6 +1772,8 @@
 "delegation.folded" = "另外 %d 个已完成";
 "delegation.folded_ended" = "另外 %d 个已结束";
 "delegation.folded_failed" = "另外 %1$d 个已结束 · %2$d 个失败";
+"delegation.running_finished" = "另有 %1$d 个运行中 · %2$d 个已完成";
+"delegation.running_ended" = "另有 %1$d 个运行中 · %2$d 个已结束";
 "delegation.mode.task" = "任务";
 "delegation.mode.review" = "审查";
 "delegation.mode.resume" = "续问";
@@ -1868,6 +1870,7 @@
 "collab.info.memory" = "关闭时，本次调用既不参考 Codex 已保存的记忆，也不会新增或修改记忆。\nAGENTS.md 等项目指令文件不受影响，仍会正常读取。";
 "collab.concurrency" = "最大并发数";
 "collab.concurrency.hint" = "所有 Claude 会话合计";
+"collab.concurrency.unlimited" = "无上限";
 "collab.quota_floor" = "额度下限";
 "collab.quota_floor.hint" = "Codex 剩余额度低于此值时不再调用";
 "collab.quota_floor.none" = "不限";

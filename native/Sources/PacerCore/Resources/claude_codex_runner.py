@@ -1436,7 +1436,7 @@ def run_job(o):
 
     settings = config()
     limit = settings.get('maxConcurrent')
-    limit = limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else 3
+    limit = limit if type(limit) is int and 0 <= limit <= 4 else 3
 
     def refuse(reason, message):
         fail(message, 4)
@@ -1476,13 +1476,14 @@ def run_job(o):
                 fail('this session is being cleaned up. Try again shortly.', 4)
             if not (Path(origin['dir']) / 'meta.json').is_file():
                 fail('that run was cleaned up before it could resume')
-        running = all_running()
+        writer = o.write and not o.worktree and not (origin or {}).get('worktree')
+        running = all_running() if limit or resume_id or writer else []
         if resume_id and any(run.get('thread') == resume_id for run in running):
             fail('that thread is still running; wait for it to finish')
-        if len(running) >= limit:
+        if limit and len(running) >= limit:
             refuse('concurrency', '%d Codex run(s) are already running, the most Pacer allows at once (Settings → Collaboration). '
                    'Wait for one to finish, then run this again.' % len(running))
-        if o.write and not o.worktree and not (origin or {}).get('worktree'):
+        if writer:
             # One writer per repository, or per folder outside one.
             root = repo or cwd
             for run in running:
@@ -1492,7 +1493,7 @@ def run_job(o):
 
         run_dir.mkdir(parents=True, exist_ok=True)
         save(meta)
-    before = snapshot(cwd) if o.write and not o.worktree and not (origin or {}).get('worktree') else None
+    before = snapshot(cwd) if writer else None
     events = Events()
     environment = dict(os.environ)
     environment['CODEX_INTERNAL_ORIGINATOR_OVERRIDE'] = ORIGINATOR

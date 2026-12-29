@@ -168,12 +168,12 @@ final class EnginePresentationTests: XCTestCase {
             if ended { value.ended = now.addingTimeInterval(-2) }
             return value
         }
-        func row(_ count: Int) throws -> EngineTaskRow {
-            let runs = (1...count).map { run($0, ended: $0 < count) }
+        func row(_ count: Int, live: Int = 1) throws -> EngineTaskRow {
+            let runs = (1...count).map { run($0, ended: $0 <= count - live) }
             var state = ActivityApplicationState()
             state.replaceHarness(.claude, with: .init(activities: [claude]))
             state.localActivities = runs
-            state.codexDelegations = Dictionary(uniqueKeysWithValues: zip(runs.map(\.id), (1...count).map { ledger($0, ended: $0 < count) }))
+            state.codexDelegations = Dictionary(uniqueKeysWithValues: zip(runs.map(\.id), (1...count).map { ledger($0, ended: $0 <= count - live) }))
             state.reconcile(at: now, retention: 300, visibility: ActivityVisibilityOptions())
             return EngineTaskRow(try XCTUnwrap(state.presentation(at: now).rows.first))
         }
@@ -191,5 +191,17 @@ final class EnginePresentationTests: XCTestCase {
         XCTAssertEqual(whole.delegations?.count, 3)
         let wholeFields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(whole)) as? [String: Any])
         XCTAssertNil(wholeFields["delegationsFolded"], "Nothing folds while every run has its line")
+        let four = try row(4, live: 4)
+        XCTAssertEqual(four.delegations?.count, 4)
+        XCTAssertNil(four.delegationsFolded)
+        let fourFields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(four)) as? [String: Any])
+        XCTAssertNil(fourFields["islandDelegationCount"], "An absent count shows every line")
+        for count in [5, 20] {
+            let busy = try row(count, live: count)
+            XCTAssertEqual(busy.delegations?.count, count, "History keeps the full list")
+            XCTAssertEqual(busy.islandDelegationCount, 3)
+            XCTAssertEqual(busy.delegations?.prefix(3).map(\.title), ["Run 1", "Run 2", "Run 3"])
+            XCTAssertEqual(busy.delegationsFolded, L10n.text("overview.more_running", count - 3))
+        }
     }
 }

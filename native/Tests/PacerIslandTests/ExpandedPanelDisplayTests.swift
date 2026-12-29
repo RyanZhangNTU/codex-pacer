@@ -146,6 +146,25 @@ final class ExpandedPanelDisplayTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testDelegationRailHeightMatchesTheVisibleLines() {
+        let claude = DemoScenario.claudeTask(stage: .thinking, at: now)
+        let runs = (1...20).map { number in
+            let id = "run-\(number)"
+            var run = SessionActivity(id: id)
+            run.consumeLive(["method": "turn/started", "threadId": id, "turnId": "first", "at": now.timeIntervalSince1970])
+            run.codexDelegation = .init(parentID: claude.id, label: id, mode: .task, write: false, worktree: false, status: .running,
+                started: now.addingTimeInterval(Double(number) - 60), directory: FileManager.default.temporaryDirectory.appendingPathComponent(id))
+            return run
+        }
+        for (count, height) in [(4, 124), (5, 116), (20, 116)] {
+            let group = ActivityTaskGroup(primary: claude, members: [claude] + runs.prefix(count))
+            let row = ActivityTaskRowPresentation(activity: claude, group: group, unread: false, at: now)
+            let rail = DelegationList(rows: row.islandDelegations, folded: row.islandDelegationsFolded, enabled: true, open: {}, stop: { _ in })
+            XCTAssertEqual(DelegationList.height(rail.rows.count, folded: rail.folded != nil), CGFloat(height))
+            XCTAssertEqual(NSHostingView(rootView: rail.frame(width: 540)).fittingSize.height, CGFloat(height))
+        }
+    }
+
     func testOneAndTwoLineRowsReadTheDotsTheyDraw() throws {
         let tasks = DemoScenario.subagentTasks(stage: .thinking, at: now)
         let row = try XCTUnwrap(ActivityTaskPresentation(activities: tasks, requests: [], inbox: CompletionInbox(), at: now).rows.first)

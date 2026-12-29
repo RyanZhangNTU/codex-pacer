@@ -91,6 +91,11 @@ internal static class CollaborationSettingsChecks
             await Until(() => session.Current.CodexDelegationSandbox == "read-only" && !Find<RadioButton>(window, "settings.collaboration.location.worktree").IsEnabled
                 && advanced.Tag as string == ui.Text("collab.advanced.summary_changed"), "A read-only run has no work location, and the summary says something changed");
             Check(Find<TextBlock>(window, "settings.collaboration.instructions").Text == ui.Text("collab.instructions.none"), "No standing instructions reads as not set");
+            var concurrency = Find<ComboBox>(window, "settings.collaboration.concurrency");
+            Check((string?)concurrency.SelectedValue == "3" && concurrency.Items.Cast<ComboBoxItem>().Select(item => (string)item.Content)
+                .SequenceEqual(["1", "2", "3", "4", ui.Text("collab.concurrency.unlimited")]), "No Limit follows four and defaults to three");
+            concurrency.SelectedValue = "0";
+            await Until(() => session.Current.CodexDelegationConcurrency == 0 && concurrency.IsEnabled, "No Limit saves as zero");
             await Until(() => Find<Button>(window, "settings.collaboration.restore").IsEnabled, "Changed choices can be restored");
             window.CapturePreview(Path.Combine(output, "settings-" + name + "-collaboration-changed.png"));
             var scroller = Find<ScrollViewer>(window, "settings.content"); scroller.ScrollToEnd(); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
@@ -99,6 +104,7 @@ internal static class CollaborationSettingsChecks
             Invoke(Find<Button>(window, "settings.collaboration.restore"));
             await Until(() => session.Current.DelegationIsDefault && session.Current.CodexDelegation && toggle.IsChecked == true,
                 "Restore Defaults resets the pair's choices and keeps its switch");
+            Check((string?)concurrency.SelectedValue == "3", "Restore Defaults selects three runs");
             Check(Find<RadioButton>(window, "settings.collaboration.effort.follow").IsChecked == true && !Find<ComboBox>(window, "settings.collaboration.effort").IsVisible,
                 "Restored choices follow Codex again");
             Toggle(toggle);

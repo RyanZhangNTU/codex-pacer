@@ -1772,6 +1772,8 @@
 "delegation.folded" = "%d more finished";
 "delegation.folded_ended" = "%d more ended";
 "delegation.folded_failed" = "%1$d more ended · %2$d failed";
+"delegation.running_finished" = "%1$d more running · %2$d more finished";
+"delegation.running_ended" = "%1$d more running · %2$d more ended";
 "delegation.mode.task" = "Task";
 "delegation.mode.review" = "Review";
 "delegation.mode.resume" = "Follow-up";
@@ -1868,6 +1870,7 @@
 "collab.info.memory" = "When off, a call neither uses Codex's saved memories nor adds or changes any.\nProject instruction files such as AGENTS.md are read as usual.";
 "collab.concurrency" = "Most runs at once";
 "collab.concurrency.hint" = "Across all Claude sessions";
+"collab.concurrency.unlimited" = "No Limit";
 "collab.quota_floor" = "Quota floor";
 "collab.quota_floor.hint" = "No new calls when Codex has less quota left";
 "collab.quota_floor.none" = "None";

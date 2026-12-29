@@ -16,12 +16,11 @@ struct DelegatedCountChip: View {
 }
 
 /// A Claude task's Codex for Claude runs, one line each, on a rail under the
-/// task's own row: every running run and the most recent ended ones, three
-/// lines at most, with the older ended runs folded into one short line above
-/// them. Clicking any line opens the Claude task, like its row.
+/// task's own row. The other runs share one short line above them.
+/// Clicking any line opens the Claude task, like its row.
 struct DelegationList: View {
-    let rows: [ActivityTaskRowPresentation]
-    var folded: ActivityTaskRowPresentation.FoldedDelegations? = nil
+    let rows: ArraySlice<ActivityTaskRowPresentation>
+    let folded: String?
     let enabled: Bool
     let open: () -> Void
     let stop: (SessionActivity) -> Void
@@ -34,7 +33,7 @@ struct DelegationList: View {
     var body: some View {
         VStack(spacing: 0) {
             if let folded {
-                FoldedRunsLine(text: folded.text, enabled: enabled, open: open).frame(height: Self.foldedHeight)
+                FoldedRunsLine(text: folded, enabled: enabled, open: open).frame(height: Self.foldedHeight)
             }
             ForEach(rows, id: \.activity.id) { row in
                 DelegationLineView(presentation: row, enabled: enabled, open: open, stop: { stop(row.activity) })
@@ -47,7 +46,7 @@ struct DelegationList: View {
     }
 }
 
-/// The older ended runs as one quiet line: how many, and how many failed.
+/// The other runs as one quiet line.
 struct FoldedRunsLine: View {
     let text: String
     let enabled: Bool

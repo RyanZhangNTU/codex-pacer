@@ -150,7 +150,7 @@ internal sealed record DesktopPreferences
     internal static readonly string[] DelegationRecords = ["turn", "timed", "keep"];
     internal static readonly int[] DelegationRecordsHours = [2, 6, 12, 24, 48, 72, 168];
     internal static readonly string[] DelegationSandboxes = ["read-only", "workspace-write", "workspace-write-network", "danger-full-access"];
-    internal static readonly int[] DelegationConcurrency = [1, 2, 3, 4];
+    internal static readonly int[] DelegationConcurrency = [1, 2, 3, 4, 0];
     internal static readonly int[] DelegationQuotaFloors = [0, 10, 20];
     internal const int DelegationInstructionsLimit = 4000;
     /// A model slug: letters, digits and the punctuation Codex uses in them.

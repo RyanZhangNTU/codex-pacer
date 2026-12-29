@@ -171,6 +171,14 @@ internal static class PreferencesChecks
                 "Collaboration's choices are stored under the Mac's per-pair keys");
             Check(delegation.RestoringDelegationDefaults() is { CodexDelegationIntroDone: true, CodexDelegationIntroRan: true, CodexDelegationIntroFinished: true },
                 "Restore Defaults leaves the guide's progress alone");
+            Check(DesktopPreferences.DelegationConcurrency.SequenceEqual([1, 2, 3, 4, 0]), "No Limit follows the four run counts");
+            var unlimited = delegation with { CodexDelegationConcurrency = 0 };
+            Check(store.Save(unlimited) && store.Load().Value.CodexDelegationConcurrency == 0
+                && unlimited.RestoringDelegationDefaults().CodexDelegationConcurrency == 3, "No Limit survives a restart and resets to three");
+            using (var config = JsonDocument.Parse(JsonSerializer.Serialize(unlimited.EngineConfiguration())))
+                Check(config.RootElement.GetProperty("codexDelegation").GetProperty("maxConcurrent").GetInt32() == 0,
+                    "No Limit sends an explicit zero to the engine");
+            Check(store.Save(delegation), "Restore the numbered limit");
             using (var config = JsonDocument.Parse(JsonSerializer.Serialize(delegation.EngineConfiguration())))
             {
                 var value = config.RootElement.GetProperty("codexDelegation");
@@ -212,6 +220,14 @@ internal static class PreferencesChecks
             Check(!pairRecovered.Unavailable && pairRecovered.Value is { CodexDelegationSandbox: "workspace-write-network", CodexDelegationRecordsHours: 24,
                     CodexDelegationModel: "", CodexDelegationEffort: "xhigh", CodexDelegationConcurrency: 2 },
                 "A damaged Collaboration choice reads as its default without touching the others");
+            foreach (string damaged in new[] { "-1", "5", "false", "null", "\"0\"" })
+            {
+                damagedPair["collaboration.claude>codex.concurrency"] = System.Text.Json.Nodes.JsonNode.Parse(damaged);
+                File.WriteAllText(file, damagedPair.ToJsonString());
+                var fallback = store.Load();
+                Check(!fallback.Unavailable && fallback.Value is { CodexDelegationConcurrency: 3, CodexDelegationQuotaFloor: 20 },
+                    "A damaged run limit restores three and keeps the quota floor");
+            }
             Check(!store.Save(original with { CodexDelegationTrigger = "always" }) && !store.Save(original with { CodexDelegationEffort = "turbo" })
                 && !store.Save(original with { CodexDelegationRecords = "weekly" }) && !store.Save(original with { CodexDelegationRecordsHours = 5 })
                 && !store.Save(original with { CodexDelegationSandbox = "everything" }) && !store.Save(original with { CodexDelegationConcurrency = 6 })
