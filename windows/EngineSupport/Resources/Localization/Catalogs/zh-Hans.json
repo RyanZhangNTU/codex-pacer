@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "1856a604ff9b62449e189bad2aac4181f28c8ba25127d1ab4d7c736857e973ca",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "a71525c2e24af85986dcad9ccbc922492d0602d85536b9c2c4cf12ab8ffb7051",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "0ea2fe115d70c0d8bbda3607b50d8d15dc909e6a4a8b7a361e24c010c586fb2d"
   },
   "strings": {
@@ -2025,7 +2025,7 @@
     "warning.label.codexHooks": "Codex",
     "warning.label.quotaDelay": "\u5ef6\u8fdf",
     "warning.label.spike": "\u7a81",
-    "warning.label.spike_usd": "\u2191$",
+    "warning.label.spike_usd": "\u7a81",
     "warning.label.ssh": "SSH",
     "warning.lowBalance": "DeepSeek \u4f59\u989d\u4f4e",
     "warning.lowCredits": "\u79ef\u5206\u504f\u4f4e",

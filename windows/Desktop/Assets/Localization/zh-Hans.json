@@ -2021,7 +2021,7 @@
     "warning.label.codexHooks": "Codex",
     "warning.label.quotaDelay": "延迟",
     "warning.label.spike": "突",
-    "warning.label.spike_usd": "↑$",
+    "warning.label.spike_usd": "突",
     "warning.label.ssh": "SSH",
     "warning.lowBalance": "DeepSeek 余额低",
     "warning.lowCredits": "积分偏低",

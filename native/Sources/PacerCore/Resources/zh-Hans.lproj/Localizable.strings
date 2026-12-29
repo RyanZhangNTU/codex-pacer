@@ -1345,7 +1345,7 @@
 "warning.label.ssh" = "SSH";
 "warning.label.quotaDelay" = "延迟";
 "warning.label.spike" = "突";
-"warning.label.spike_usd" = "↑$";
+"warning.label.spike_usd" = "突";
 "layout.warnings_more" = "另有 %d 个警告";
 "layout.badge_average_help" = "%d/%d 个任务有进度，平均 %d%%。";
 "appearance.bar_size" = "折叠栏大小";
