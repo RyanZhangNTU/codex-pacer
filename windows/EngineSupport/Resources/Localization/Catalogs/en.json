@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "ab35629da02144518c98e134682b158df0f7aa24dd9b622c58d6d72edc608aee",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "fe23b227fe6b4bb8a01af93f65676878b65df6e48a6ff154cbafd4a95e2c23bc",
     "windows/EngineSupport/Resources/Localization/en.json": "93ed15a018cac9e282b596f8f3bddd2bc6eaeaff9e3eb3bacf168d76e9b39ac9"
   },
   "strings": {
@@ -638,12 +638,12 @@
     "deepseek.panel_style_help": "Detailed adds where the money went and the last 7 days, which appear once two earlier days had spend.",
     "deepseek.paste_key": "Paste an API key",
     "deepseek.paste_key_short": "Paste Key",
-    "deepseek.peak_hours_help": "Peak price (\u00d72): Beijing weekdays 09:00\u201312:00 and 14:00\u201318:00, shown in your time zone. Weekends and 2026 public holidays are off-peak.",
+    "deepseek.peak_hours_help": "Peak price (\u00d72): Beijing weekdays 09:00\u201312:00 and 14:00\u201318:00, shown in your time zone. Weekends and Chinese public holidays are off-peak.",
     "deepseek.peak_hours_x2": "Peak \u00d72",
     "deepseek.peak_until": "until %@",
     "deepseek.platform_account": "Platform account",
     "deepseek.price_list": "DeepSeek pricing",
-    "deepseek.pricing_note": "Costs are estimated on this Mac from token counts and DeepSeek\u2019s published prices: doubled on Beijing weekdays 09:00\u201312:00 and 14:00\u201318:00, off-peak on weekends and 2026 public holidays (make-up working days count as weekends, so this is an estimate). Web search costs \u00a55 per 1,000 calls from 1 Nov 2026. Only DeepSeek\u2019s own channels are estimated; your platform bill is authoritative.",
+    "deepseek.pricing_note": "Costs are estimated on this Mac from token counts and DeepSeek\u2019s published prices: doubled on Beijing weekdays 09:00\u201312:00 and 14:00\u201318:00, off-peak on weekends and Chinese public holidays (make-up working days count as weekends, so this is an estimate). Web search costs \u00a55 per 1,000 calls from 1 Nov 2026. Only DeepSeek\u2019s own channels are estimated; your platform bill is authoritative.",
     "deepseek.progress_cleanup.conflict": "Pacer couldn\u2019t remove its reporting tool because its entry in cordis.patch.yml was edited. Remove both Codex Pacer marker lines and everything between them, then retry.",
     "deepseek.progress_cleanup.failed": "Couldn\u2019t remove the reporting tool. Check the Harness data folder and retry.",
     "deepseek.progress_ring": "Show DeepSeek Task Progress",

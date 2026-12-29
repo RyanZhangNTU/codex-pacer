@@ -418,7 +418,7 @@ Owned background jobs (`job/registered`, `job/settled`, read through `JSONFieldV
 
 ### Cost
 
-Cost is estimated locally from tokens and `DeepSeekPricing` (CNY per million tokens: `deepseek-flash` 0.02 cache hit, 1 miss, 4 output; `deepseek-v4-pro` 0.15, 4.5, 13.5), doubled on Beijing weekdays 09:00–12:00 and 14:00–18:00. Weekends and the 2026 public holidays are off-peak and make-up working days count as weekends; later years have no calendar yet. `web_search`, `web_fetch`, `search` and `fetch` calls add ¥0.005 each from 2026-11-01. Only Harness's own providers (`deepseek`, `deepseek-account`, `deepseek-official`, `deepseek-api-key`, or none) are priced; unknown models have no cost.
+Cost is estimated locally from tokens and `DeepSeekPricing` (CNY per million tokens: `deepseek-flash` 0.02 cache hit, 1 miss, 4 output; `deepseek-v4-pro` 0.15, 4.5, 13.5), doubled on Beijing weekdays 09:00–12:00 and 14:00–18:00. Weekends, including make-up working days, and public holidays in 2026 and 2027 are off-peak. `web_search`, `web_fetch`, `search` and `fetch` calls add ¥0.005 each from 2026-11-01. Only Harness's own providers (`deepseek`, `deepseek-account`, `deepseek-official`, `deepseek-api-key`, or none) are priced; unknown models have no cost.
 
 `DeepSeekSpendLedger` records each response once by ID for eight days, under its root session (following `parentSession` up to eight levels), so sub-agent spend counts toward the root task within the parent turn's observed times. `deepseekShowsTurnCost` (default on) shows the turn's estimate before the model name.
 
