@@ -69,7 +69,7 @@ public actor LocalActivityReader {
         cursors.removeAll(); metadata.removeAll(); originSizes.removeAll(); ignoredIDs.removeAll()
         hooks.reset(); writerChecks.removeAll(); nextRunningExpiry = nil; observingSince = nil
     }
-    /// The next time a running cursor needs a read even if its file stays quiet.
+    /// When a quiet turn needs another read for app access or expiring evidence.
     public private(set) var nextRunningExpiry: Date?
     /// The timestamp of the newest hook row the reader has seen.
     public var lastHookRow: Date? { hooks.lastRowAt }
@@ -310,6 +310,10 @@ public actor LocalActivityReader {
                     if let value = try? JSONSerialization.jsonObject(with: rest[..<end]) as? [String: Any] {
                         if let gap = current.gap { current.activity.recoverCodexEnding(value, after: gap, now: now) }
                         current.activity.consume(value)
+                        if current.gap != nil, current.activity.turnID == nil, let thread = current.activity.threadID,
+                           let hook = hooks.threads[thread], hook.transcript == file {
+                            current.activity.recoverAppAccessTurn(value, hook: hook)
+                        }
                         if let history {
                             initialHistory?.consume(value)
                             if let initial = initialHistory, let turn = initial.turnID, turn == current.activity.turnID {
@@ -404,13 +408,25 @@ public actor LocalActivityReader {
         let activities = CodexSessionOrigin.inheriting(cursors.values.map(projected) + unavailable)
             .filter { !$0.isInternalReview && !$0.isIgnoredCodexSession }.map(closedBySessionEnd)
             .sorted { ($0.lastObserved ?? .distantPast) > ($1.lastObserved ?? .distantPast) }
-        // Questions follow the same closed state as their tasks.
-        let requests = cursors.values.flatMap { $0.attention.requests(for: closedBySessionEnd(projected($0))) } + activities.compactMap { approval(for: $0) }
-        if let history {
-            for file in attachingFiles {
-                guard let cursor = cursors[file], cursor.historyCursor.owns(cursor.activity) else { continue }
-                batch.attach(closedBySessionEnd(projected(cursor)), since: history.since)
+        // A quiet rollout still needs one read when a Computer Use call goes overdue.
+        var requests = [PendingAttentionRequest]()
+        for (file, cursor) in cursors {
+            let activity = closedBySessionEnd(projected(cursor))
+            var appAccess: PendingAttentionRequest?
+            if cursor.attention.hasAppCalls, let thread = activity.threadID, hooks.threads[thread]?.openTurn == activity.turnID,
+               let request = cursors[file]?.attention.nextAppAccess(for: activity, now: now) {
+                if request.detectedAt > now { nextRunningExpiry = min(nextRunningExpiry ?? request.detectedAt, request.detectedAt) }
+                else { appAccess = request; requests.append(request) }
             }
+            requests += cursor.attention.requests(for: activity)
+            guard let history, cursor.historyCursor.owns(cursor.activity) else { continue }
+            if attachingFiles.contains(file) { batch.attach(activity, since: history.since) }
+            if cursor.historyCursor.waitingForApp != (appAccess != nil) {
+                cursors[file]?.historyCursor.appAccess(appAccess, activity: activity, since: history.since, now: now, into: &batch)
+            }
+        }
+        requests += activities.compactMap { approval(for: $0) }
+        if let history {
             let eligible = Set(activities.compactMap(\.threadID)).union(inheritedReviews)
             var owners = CodexHistoryGraph()
             owners.ignored = Set(ignoredIDs.compactMap(AgentProvider.codex.sessionID(in:)))

@@ -1176,6 +1176,20 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         }
     }
 
+    /// A Computer Use call can be many MiB beyond its turn context on attach.
+    /// Bind only a fresh call on the open hook turn, without inferring a reviewer.
+    mutating func recoverAppAccessTurn(_ value: [String: Any], hook: CodexHookState.Thread) {
+        guard turnID == nil, phase == .running, acceptsLogAttention, parentThreadID == nil, !isCodexDelegation,
+              let turn = hook.openTurn, !retiredTurns.contains(turn),
+              value["type"] as? String == "response_item", let payload = value["payload"] as? [String: Any],
+              CodexLogAttention.isComputerUse(payload), CodexProgressEvidence.identifier(payload["call_id"]) != nil,
+              payload["turn_id"].map({ $0 as? String == turn }) ?? true,
+              payload["thread_id"].map({ ($0 as? String)?.lowercased() == threadID }) ?? true,
+              let stamp = value["timestamp"] as? String, let at = Self.parseDate(stamp),
+              at == lastObserved, at >= hook.lastAt else { return }
+        identifyTurn(turn)
+    }
+
     /// An explicit ending can survive when the read window skips its turn anchor.
     mutating func recoverCodexEnding(_ value: [String: Any], after gap: CodexLogGap, now: Date) {
         guard acceptsLogAttention, turnID == nil, threadID != nil,
@@ -1375,7 +1389,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             }
             // Idle status alone cannot prove that a particular turn completed.
             if status == "active", let flags = event["flags"] as? [String],
-               flags.contains("waitingOnApproval") || flags.contains("waitingOnUserInput"), turnID != nil {
+               flags.contains("waitingOnApproval") || flags.contains("waitingOnUserInput"),
+               turnID != nil || (liveStatusOnly && hasLiveEvidence && liveTurnStarted) {
                 phase = .waitingForInput; phaseChangedAt = date
                 waitingForApproval = flags.contains("waitingOnApproval")
                 generationRate.setWaiting(true, at: date)
