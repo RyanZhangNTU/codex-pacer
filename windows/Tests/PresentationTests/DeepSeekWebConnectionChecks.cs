@@ -80,6 +80,23 @@ internal static class DeepSeekWebConnectionChecks
                 "Only the reduced wallet can leave the browser profile");
             if (language == "en" && !dark) await SlowReply(engine, island, site);
             await Recovery(engine, island, site, preferences, ui, language + (dark ? "-dark" : "-light"), output);
+            if (!dark)
+            {
+                async Task SwitchWallet(bool usd)
+                {
+                    site.Dollars = usd;
+                    await engine.SendAsync("retryDeepSeekBalance", new { balanceContext = engine.LatestSnapshot!.DeepseekConnection!.Context });
+                    await Until(() => engine.LatestSnapshot?.Wallet is { Balance: 86.4 } wallet && wallet.UsesUSD == usd &&
+                        engine.LatestSnapshot?.DeepseekConnection?.Refreshing == false);
+                }
+                await settings.ChangeAsync(p => p with { DeepSeekDailyBudget = 12, DeepSeekWeeklyBudget = 48, DeepSeekLowBalanceLine = 8, DeepSeekSpikeLimit = 6 });
+                await SwitchWallet(true);
+                await DeepSeekSettingsChecks.Dollars(window, settings, engine, SwitchWallet);
+                await ReminderSettingsChecks.Dollars(window, settings, engine, SwitchWallet);
+                await settings.ChangeAsync(_ => preferences);
+                await window.NavigateAsync("deepseek");
+                await Pump();
+            }
             await Menu(window, "settings.deepseek.account.switch");
             login = await Login(site); site.NormalBalance = "35.60"; await Continue(login);
             await Until(() => engine.LatestSnapshot?.Wallet?.Balance == 42);

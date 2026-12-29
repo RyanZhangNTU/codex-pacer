@@ -82,6 +82,15 @@ final class HistoryChartTests: XCTestCase {
         XCTAssertEqual([TaskColumn.time, .quota].map { $0.text(usage) }, [HistoryFormat.duration(60_000), HistoryFormat.percentCell(0.4)])
         usage.cny = 3.2
         XCTAssertEqual(TaskColumn.quota.text(usage), HistoryFormat.money(3.2))
+        usage.cny = nil
+        usage.usd = 0.006
+        XCTAssertEqual(TaskColumn.quota.text(usage), "$0.006")
+        usage.usd = 0
+        XCTAssertEqual(HistoryFormat.amount(usage), "$0.00")
+        usage.usd = 0.00075
+        XCTAssertEqual(HistoryFormat.amount(usage), "<$0.001")
+        usage.usd = 8.4
+        XCTAssertEqual(HistoryFormat.amount(usage), "$8.40")
     }
 
     func testSubagentsAtWorkComeFirstThenTheCostliest() {

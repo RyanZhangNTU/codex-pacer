@@ -85,16 +85,53 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertNil(total.shown(tokens: 40_000))
         XCTAssertNil(unknown.shown(tokens: 1000))
 
-        // DeepSeek converts its CNY list price; without a listed model, its
-        // reported spend is converted instead.
+        // A stored yuan charge alone cannot identify an unlisted model's dollar rate.
         let spend = value(.init(input: 1000, read: 0, write: 0, output: 0), model: "unlisted", provider: .deepseek,
                           cost: 2_000_000_000)
-        XCTAssertEqual(spend.total, 2 * HistoryPricing.usdPerCNY, accuracy: 1e-12)
+        XCTAssertEqual(spend.total, 0, accuracy: 1e-12)
+        XCTAssertEqual(spend.unpriced, 1000)
         XCTAssertEqual(value(.init(input: 1000, read: 0, write: 0, output: 0), model: "unlisted", provider: .deepseek).unpriced, 1000)
         let listed = value(.init(input: 0, read: 1_000_000, write: 0, output: 0), model: "deepseek-flash", provider: .deepseek)
         let peak = DeepSeekPricing.isPeak(at: monday.historyDate) ? 2.0 : 1.0
-        XCTAssertEqual(listed.read, 0.02 * peak * HistoryPricing.usdPerCNY, accuracy: 1e-12)
-        XCTAssertEqual(listed.saved, (1 - 0.02) * peak * HistoryPricing.usdPerCNY, accuracy: 1e-12)
+        XCTAssertEqual(listed.read, 0.003 * peak, accuracy: 1e-12)
+        XCTAssertEqual(listed.saved, (0.15 - 0.003) * peak, accuracy: 1e-12)
+    }
+
+    func testWalletChangeRepricesWarmRollupsAndTaskDetails() async throws {
+        let start = monday + 3 * day + 8 * hour
+        var task = segment("d", start, minutes: 20, provider: .deepseek, model: "deepseek-flash")
+        for (model, cost) in [("deepseek-flash", 1_000_000_000), ("deepseek-v4-pro", 4_500_000_000)] {
+            var r = request(model, start, model: model, read: 0, input: 1_000_000, output: 0)
+            r.costNanoCNY = cost
+            task.requests[model] = r
+        }
+        task.tools["t"] = .init(id: "t", name: "fetch", start: start + 5000, costNanoCNY: 5_000_000)
+        let recorder = try await recorder([task])
+        for currency in [DeepSeekCurrency.cny, .usd, .cny] {
+            recorder.setDeepSeekCurrency(currency)
+            let today = try await recorder.today(now: now, calendar: calendar)
+            let stats = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: calendar)
+            let analytics = try await recorder.analytics(.init(.day, anchor: now), now: now, calendar: calendar)
+            let expected = currency == .usd ? 0.81075 : 5.505
+            let detail = try XCTUnwrap(analytics.taskPage(task.id))
+            for usage in [today.usage, try XCTUnwrap(today.ended.first?.usage), try XCTUnwrap(stats.usage), detail.task.usage] {
+                XCTAssertEqual(try XCTUnwrap(usage.cost), expected, accuracy: 1e-12)
+                XCTAssertNil(currency == .usd ? usage.cny : usage.usd)
+                XCTAssertEqual(usage.api.total, 0.81, accuracy: 1e-12)
+            }
+            let spend = try XCTUnwrap(stats.spending.first)
+            XCTAssertEqual(spend.unit, currency == .usd ? .usd : .cny)
+            XCTAssertEqual(spend.total, expected, accuracy: 1e-12)
+        }
+    }
+
+    func testSearchCalledBeforeMidnightIsPaidOnTheDayOfItsResult() throws {
+        var task = segment("d", monday + day, minutes: 1, provider: .deepseek, model: "deepseek-flash")
+        task.tools["search"] = .init(id: "search", end: monday + day + 1000, costNanoCNY: 5_000_000)
+        let data = try HistoryAnalytics(days: [.init(segments: [task.id: task])], query: .init(.day, anchor: (monday + day).historyDate),
+                                        now: now, calendar: calendar, pricing: .bundled())
+        XCTAssertEqual(data.dayPage().summary.usage?.cost, 0.005)
+        XCTAssertEqual(data.rollup().cells.compactMap(\.usage.cost), [0.005])
     }
 
     func testRollupSplitsTimeAtLocalHoursAndMatchesTheDay() throws {

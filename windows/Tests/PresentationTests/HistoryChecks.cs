@@ -43,6 +43,9 @@ internal static class HistoryChecks
     private static void Decode()
     {
         static T Read<T>(string json) => JsonSerializer.Deserialize<T>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        Check(Read<HistoryUsage>("""{"usd":0.012}""") is { Usd: .012, Cny: null } &&
+            Read<HistoryCacheCost>("""{"provider":"deepseek","usd":1.23}""") is { Usd: 1.23, Cny: null },
+            "dollar usage and cache costs decode independently of yuan");
         var stats = Read<HistoryStatsReply>("""
             {"overview":{"period":"week","bins":[{"label":"Mon","start":1800000000000,"end":1800086400000,"days":1}],
              "machines":{"abc":2},"metrics":[{"metric":"tokens","total":5,"values":[null,5],"partial":false,
@@ -246,6 +249,10 @@ internal static class HistoryChecks
             new[] { Time, Tokens, Value, Quota }.All(c => table.Cell(c, null) == "") &&
             table.Cell(Time, usage) == en.Format.Duration(60000) && table.Cell(Quota, usage) == "0.4%" &&
             table.Cell(Quota, usage with { Cny = 3.2 }) == en.Format.Money(3.2), "table cells");
+        foreach (var (amount, text) in new[] { (0.0, "$0.00"), (0.0009, "<$0.001"), (0.001, "$0.001"), (0.032, "$0.032"), (0.10, "$0.10"), (134.5, "$134.50") })
+            Check(table.Cell(Quota, usage with { Usd = amount }) == text && zh.Format.Amount(usage with { Usd = amount }) == text,
+                "dollar task precision and cost before quota share");
+        Check(table.Cell(Quota, usage with { Cny = .032 }) == "¥0.03", "small yuan costs keep two decimals");
         var duplicate = en.List with { Machines = new Dictionary<string, HistoryMachine>
         {
             ["abcd1"] = new("ssh", "Box"), ["abcd2"] = new("ssh", "Box"), ["pqrs"] = new("ssh", "SSH"),

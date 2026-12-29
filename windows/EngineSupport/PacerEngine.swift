@@ -531,7 +531,16 @@ actor EngineRuntime {
     }
     private var walletSource: EngineWalletSource?
     private let balanceServices: DeepSeekBalanceServices?
-    private var balanceState: DeepSeekBalanceState?
+    private var balanceState: DeepSeekBalanceState? {
+        didSet {
+            let currency = balanceState?.currency ?? .cny
+            let previous = oldValue?.currency ?? .cny
+            if previous != currency {
+                history?.recorder.setDeepSeekCurrency(currency)
+                resetWalletHistoryQueries()
+            }
+        }
+    }
     private var webHostPublication = DeepSeekWebHostPublication()
     private var publishedBalanceContext: String?
     private lazy var balanceMonitor: DeepSeekBalanceMonitor? = balanceServices.map { services in
@@ -3887,6 +3896,7 @@ actor EngineRuntime {
                 }, showsDeepSeekTurnCost: deepseekSettings.showsTurnCost,
                 progressRingProviders: progressRingProviders, pageSize: panelOptions.pageSize,
                 showsDelegationRows: true)
+        presentationOptions.deepseekCurrency = wallet?.currency ?? .cny
         presentationOptions.showContextLevel = panelOptions.showContextLevel
         presentationOptions.hiddenTurnCredits = hiddenTurnCredits
         let taskPresentation = selected == nil ? activityState.presentation(at: date, options: presentationOptions) :

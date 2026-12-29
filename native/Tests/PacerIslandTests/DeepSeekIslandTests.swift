@@ -382,6 +382,47 @@ final class DeepSeekIslandTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testDemoDollarTurnAndWalletFollowTheSameCurrency() async throws {
+        let (defaults, _) = try defaults(.init(codexMode: .disabled, claudeMode: .disabled, deepseekMode: .enabled))
+        let model = IslandModel(demo: true, demoArguments: ["--demo", "--demo-usd", "--demo-deepseek"], defaults: defaults)
+        XCTAssertEqual(model.deepseekWallet.currency, .usd)
+        let row = try XCTUnwrap(model.taskPresentation.rows.first { $0.activity.provider == .deepseek })
+        let price = try XCTUnwrap(row.activity.turnCostUSD)
+        XCTAssertEqual(row.cost, DeepSeekWallet.turnAmount(price, currency: .usd))
+        XCTAssertEqual(model.displayedTurnCost(row.activity), price)
+        XCTAssertTrue(model.deepseekSoloPresentation.todayText.hasPrefix("$"))
+        await model.shutdown()
+    }
+
+    func testSavedCurrencyAndTypedAmountsStayWithTheirWallet() async throws {
+        let (defaults, _) = try defaults(.init(codexMode: .disabled, claudeMode: .disabled, deepseekMode: .enabled))
+        defaults.set("web", forKey: DeepSeekBalanceSource.defaultsKey)
+        var history = DeepSeekBalanceHistory()
+        history.record(total: 8, at: Date(), source: "web", currency: .usd)
+        history.save(to: defaults)
+        var yuan = DeepSeekBudgetSettings.load(from: defaults)
+        yuan.budgetMode = true; yuan.daily = 30; yuan.weekly = 100; yuan.lowLine = 11; yuan.spikeLimit = 8
+        yuan.save(to: defaults)
+        let model = IslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
+        XCTAssertEqual(model.deepseekWallet.currency, .usd)
+        XCTAssertTrue(model.deepseekBudgets.isEmpty)
+        XCTAssertEqual(model.deepseekWallet.lowLine, 2)
+        XCTAssertEqual(model.deepseekWallet.spikeLimit, 1)
+        var usd = DeepSeekBudgetSettings.load(from: defaults, currency: .usd)
+        usd.daily = 3; usd.weekly = 15; usd.lowLine = 4; usd.spikeLimit = 2
+        usd.save(to: defaults)
+        XCTAssertEqual(defaults.double(forKey: "deepseekDailyBudgetUSD"), 3)
+        XCTAssertEqual(model.deepseekBudgets, usd.active)
+        XCTAssertEqual(model.deepseekWallet.lowLine, 4)
+        XCTAssertEqual(model.deepseekWallet.spikeLimit, 2)
+        model.deepseekBalance = .init(total: 40, capturedAt: Date(), source: .web)
+        XCTAssertEqual(model.deepseekBudgets, yuan.active)
+        XCTAssertEqual(model.deepseekWallet.lowLine, 11)
+        XCTAssertEqual(model.deepseekWallet.spikeLimit, 8)
+        XCTAssertEqual(DeepSeekBudgetSettings.load(from: defaults), yuan)
+        await model.shutdown()
+    }
+
     func testBudgetModeFillsInSuggestionsOnceAndKeepsAmountsWhenSwitchedOff() throws {
         let (defaults, _) = try defaults(ProviderModules(codexMode: .disabled, claudeMode: .disabled, deepseekMode: .enabled))
         var settings = DeepSeekBudgetSettings.load(from: defaults)

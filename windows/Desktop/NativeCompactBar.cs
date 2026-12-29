@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 namespace CodexPacer.Windows;
 
 internal sealed record CompactEdit(string Kind, string? Component = null, string? Lane = null, string? Before = null, int? Offset = null, string? Field = null, string? Value = null);
-// StripUnit is what StripText counts (%, ¥, k¥), drawn under it on the strip.
+// StripUnit is the engine's unit (percent or currency, including any scale), drawn under StripText.
 internal sealed record CompactEntry(string Provider, string Text, string StripText, bool Dimmed, double? Value = null, bool? Low = null, string? StripUnit = null,
     CompactReadingId? Reading = null);
 internal sealed record CompactRing(string Provider, double? Remaining, bool Dimmed, double? Time = null, bool? Low = null,

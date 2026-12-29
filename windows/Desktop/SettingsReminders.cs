@@ -21,7 +21,7 @@ internal sealed partial class SettingsWindow
     private readonly Dictionary<string, Border> reminderCreditCards = new();
     private readonly Dictionary<string, (TextBox Low, CheckBox Expiry, TextBox Days)> reminderCreditFields = new();
     private bool reminderRebuildPending;
-    private TextBox? reminderLow, reminderSpike;
+    private DeepSeekAmountEditor? reminderLow, reminderSpike;
     private TextBlock? reminderAmountIssue, notificationIssue;
     private CheckBox? popupSwitch, notificationSwitch;
     private CheckBox? alertSoundSwitch;
@@ -29,8 +29,6 @@ internal sealed partial class SettingsWindow
     private Button? soundPicker;
     private IReadOnlyList<string> soundNames = [];
     private ComboBox? reminderRetention;
-    private double? reminderLowValue, reminderSpikeValue;
-    private readonly string?[] reminderPendingAmount = [null, null];
 
     private void ClearReminders()
     {
@@ -38,7 +36,6 @@ internal sealed partial class SettingsWindow
         reminderCreditTitles.Clear(); reminderCreditCards.Clear(); reminderCreditFields.Clear();
         reminderQuotaHeader = reminderWalletHeader = reminderCreditHeader = null; reminderColumns = [];
         reminderLow = reminderSpike = null; reminderAmountIssue = notificationIssue = null; popupSwitch = notificationSwitch = null; reminderRetention = null;
-        reminderLowValue = reminderSpikeValue = null; Array.Clear(reminderPendingAmount);
         alertSoundSwitch = null; soundRow = null; soundPicker = null;
     }
     private const double NotifyColumn = 76;
@@ -328,19 +325,22 @@ internal sealed partial class SettingsWindow
     private FrameworkElement ReminderAmount(bool low)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var currency = Label("¥"); currency.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); currency.Margin = new Thickness(0, 0, 3, 0); row.Children.Add(currency);
+        var currency = Label(""); currency.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); currency.Margin = new Thickness(0, 0, 3, 0); row.Children.Add(currency);
         var field = new TextBox { Width = 76, MaxLength = 320, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Style = (Style)FindResource("SettingsPathInput"), FontSize = 12 };
         Identify(field, "settings.reminders." + (low ? "lowLine" : "spikeLine"), ui.Text(low ? "reminders.low_balance" : "reminders.spike"));
-        field.KeyDown += async (_, e) => { if (e.Key == Key.Enter && !composing) { e.Handled = true; await CommitReminderAmount(low, field); } };
-        field.LostKeyboardFocus += async (_, _) => { if (!composing) await CommitReminderAmount(low, field); };
-        if (low) reminderLow = field; else reminderSpike = field;
+        var editor = new DeepSeekAmountEditor(field, currency);
+        field.KeyDown += async (_, e) => { if (e.Key == Key.Enter && !composing) { e.Handled = true; await CommitReminderAmount(low, editor); } };
+        field.LostKeyboardFocus += async (_, _) => { if (!composing) await CommitReminderAmount(low, editor); };
+        if (low) reminderLow = editor; else reminderSpike = editor;
         editors.Add(field); row.Children.Add(field); return row;
     }
-    private async Task CommitReminderAmount(bool low, TextBox field)
+    private async Task CommitReminderAmount(bool low, DeepSeekAmountEditor editor)
     {
-        if (synchronizing || sourceClosed || activePane != "notifications") return;
-        string text = field.Text.Trim(); int index = low ? 0 : 1;
-        if (reminderPendingAmount[index] == text) return;
+        if (synchronizing || sourceClosed || activePane != "notifications" || editor != (low ? reminderLow : reminderSpike)) return;
+        bool usd = editor.USD;
+        var field = editor.Field;
+        string text = field.Text.Trim();
+        if (editor.Pending == text) return;
         double? value = null;
         if (text.Length > 0)
         {
@@ -352,15 +352,15 @@ internal sealed partial class SettingsWindow
             if (amount > 0) value = amount;
         }
         reminderAmountIssue!.Visibility = Visibility.Collapsed;
-        if (value == (low ? session.Current.DeepSeekLowBalanceLine : session.Current.DeepSeekSpikeLimit)) { field.Text = DeepSeekBudgetText(value); return; }
-        reminderPendingAmount[index] = text;
+        if (value == session.Current.DeepSeekLine(usd, low)) { field.Text = DeepSeekBudgetText(value); return; }
+        editor.Pending = text;
         try
         {
-            var result = await Change(p => low ? p with { DeepSeekLowBalanceLine = value } : p with { DeepSeekSpikeLimit = value });
-            if (!sourceClosed && activePane == "notifications" && ReferenceEquals(field, low ? reminderLow : reminderSpike) && result != PreferencesApplyResult.Applied)
-                field.Text = DeepSeekBudgetText(low ? session.Current.DeepSeekLowBalanceLine : session.Current.DeepSeekSpikeLimit);
+            var result = await Change(p => p.WithDeepSeekLine(usd, low, value));
+            if (!sourceClosed && editor.USD == usd && editor == (low ? reminderLow : reminderSpike) && result != PreferencesApplyResult.Applied)
+                field.Text = DeepSeekBudgetText(session.Current.DeepSeekLine(usd, low));
         }
-        finally { if (reminderPendingAmount[index] == text) reminderPendingAmount[index] = null; }
+        finally { if (editor.USD == usd && editor.Pending == text) editor.Pending = null; }
     }
     private void OnNotificationsChanged() { if (!sourceClosed) RefreshValues(); }
     private void RefreshReminders()
@@ -421,10 +421,14 @@ internal sealed partial class SettingsWindow
         bool system = notifications?.DesiredEnabled ?? preferences.SystemNotifications;
         foreach (var pair in reminderFollows)
             pair.Value.IsChecked = system && (pair.Key is not ("lowBalance" or "spendSpike" or "budget" or "lowCredits" or "resetExpiry") || reminderKinds.TryGetValue(pair.Key, out var bar) && bar.IsChecked == true);
-        if (reminderLowValue != preferences.DeepSeekLowBalanceLine) { reminderLowValue = preferences.DeepSeekLowBalanceLine; reminderLow!.Text = DeepSeekBudgetText(reminderLowValue); }
-        if (reminderSpikeValue != preferences.DeepSeekSpikeLimit) { reminderSpikeValue = preferences.DeepSeekSpikeLimit; reminderSpike!.Text = DeepSeekBudgetText(reminderSpikeValue); }
-        reminderLow!.Tag = snapshot?.Wallet?.Reminders?.LowPlaceholder ?? ""; reminderSpike!.Tag = snapshot?.Wallet?.Reminders?.SpikePlaceholder ?? "";
-        reminderLow.IsEnabled = reminderSpike.IsEnabled = enabled && connected && snapshot?.Wallet != null;
+        var reading = snapshot?.Wallet;
+        bool usd = reading?.UsesUSD == true;
+        reminderLow!.Update(reading, preferences.DeepSeekLine(usd, true), reminderAmountIssue!);
+        reminderSpike!.Update(reading, preferences.DeepSeekLine(usd, false), reminderAmountIssue!);
+        reminderLow.Field.Tag = reading?.Reminders?.LowPlaceholder ?? ""; reminderSpike.Field.Tag = reading?.Reminders?.SpikePlaceholder ?? "";
+        AutomationProperties.SetHelpText(reminderLow.Field, reading?.Reminders?.LowDetail ?? "");
+        AutomationProperties.SetHelpText(reminderSpike.Field, reading?.Reminders?.SpikeDetail ?? "");
+        reminderLow.Field.IsEnabled = reminderSpike.Field.IsEnabled = enabled && connected && reading != null;
         notificationSwitch!.IsChecked = notifications?.DesiredEnabled ?? preferences.SystemNotifications;
         notificationSwitch.IsEnabled = enabled && notifications != null;
         string? issueKey = notifications?.Availability switch { NotificationAvailability.Denied => "windows.settings.notification_denied", NotificationAvailability.Unsupported => "windows.settings.notifications_unsupported", NotificationAvailability.Failed => "windows.settings.notifications_failed", _ => null };

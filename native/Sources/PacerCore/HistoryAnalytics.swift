@@ -8,6 +8,7 @@ package enum HistoryTokenGrouping: String, Codable, Sendable, CaseIterable { cas
 package enum HistorySpeedAxis: String, Codable, Sendable { case date, hour }
 
 package struct HistoryQuery: Sendable {
+    package var deepseekCurrency: DeepSeekCurrency
     package var period: HistoryPeriod
     package var anchor: Date
     package var provider: AgentProvider?
@@ -19,7 +20,9 @@ package struct HistoryQuery: Sendable {
     package var hideProjectNames = false
     /// Local days a Day query covers, for a task that ran on several days.
     package var days = 1
-    package init(_ period: HistoryPeriod, anchor: Date, provider: AgentProvider? = nil, project: String? = nil) {
+    package init(_ period: HistoryPeriod, anchor: Date, provider: AgentProvider? = nil, project: String? = nil,
+                 deepseekCurrency: DeepSeekCurrency = .cny) {
+        self.deepseekCurrency = deepseekCurrency
         self.period = period; self.anchor = anchor; self.provider = provider; self.project = project
     }
 }
@@ -191,7 +194,8 @@ package struct HistoryUsage: Codable, Sendable, Equatable {
     package var runningMS = 0, tasks = 0, requests = 0, peak = 0
     package var tokens = HistoryTokenBreakdown()
     package var partial = false
-    package var cny: Double?
+    package var cny, usd: Double?
+    package var cost: Double? { usd ?? cny }
     package var credits: Double?
     /// Against one provider's weekly cap, so mixed totals have no use for it.
     package var share = HistoryShare()
@@ -202,6 +206,18 @@ package struct HistoryUsage: Codable, Sendable, Equatable {
     /// The API value, unless too many tokens lack a price.
     package var apiDollars: Double? { api.shown(tokens: tokens.total) }
 
+    mutating func addCost(_ nanoCNY: Int, model: String?, currency: DeepSeekCurrency) {
+        guard let cost = currency.estimate(nanoCNY: nanoCNY, model: model) else { partial = true; return }
+        if currency == .usd { usd = (usd ?? 0) + cost }
+        else { cny = (cny ?? 0) + cost }
+    }
+
+    mutating func addToolCost(_ nanoCNY: Int, currency: DeepSeekCurrency) {
+        let cost = Double(nanoCNY) / 1e9
+        if currency == .usd { usd = (usd ?? 0) + cost * (currency.searchCallPrice / DeepSeekCurrency.cny.searchCallPrice) }
+        else { cny = (cny ?? 0) + cost }
+    }
+
     /// Sum independent parts. Running time and tasks add because parts never
     /// share a root on the same local day; the peak keeps the larger value.
     package mutating func add(_ other: Self) {
@@ -210,6 +226,7 @@ package struct HistoryUsage: Codable, Sendable, Equatable {
         tokens.add(other.tokens); api.add(other.api); share.add(other.share)
         partial = partial || other.partial
         if let v = other.cny { cny = (cny ?? 0) + v }
+        if let v = other.usd { usd = (usd ?? 0) + v }
         if let v = other.credits { credits = (credits ?? 0) + v }
     }
 }
@@ -477,7 +494,7 @@ package struct HistoryAnalytics: Sendable {
             for r in s.requests.values where range.contains(r.at) {
                 value.requests += 1; value.tokens.add(r.tokens)
                 value.api.add(pricing.value(r, provider: s.provider))
-                if let cost = r.costNanoCNY { value.cny = (value.cny ?? 0) + Double(cost) / 1e9 }
+                if let cost = r.costNanoCNY { value.addCost(cost, model: r.model ?? s.model, currency: query.deepseekCurrency) }
                 else if s.provider == .deepseek { value.partial = true }
                 if let cost = r.creditMicros { value.credits = (value.credits ?? 0) + Double(cost) / 1e6 }
                 let meter = HistoryQuotaMeter(s.provider, model: r.model), cycle = cycles[meter], known = points[meter]
@@ -488,8 +505,8 @@ package struct HistoryAnalytics: Sendable {
                     share.add(pricing.share(r, provider: s.provider, point: point))
                 }
             }
-            for tool in s.tools.values where range.contains(tool.start ?? 0) {
-                if let cost = tool.costNanoCNY { value.cny = (value.cny ?? 0) + Double(cost) / 1e9 }
+            for tool in s.tools.values where range.contains(tool.start ?? tool.end ?? 0) {
+                if let cost = tool.costNanoCNY { value.addToolCost(cost, currency: query.deepseekCurrency) }
             }
         }
         value.tasks = tasks.count
@@ -561,6 +578,8 @@ extension HistoryRecorder {
         }
         let lost = await lostTimes(now: now)
         try Task.checkCancellation()
+        var query = query
+        query.deepseekCurrency = epoch.deepseekCurrency
         let result = HistoryAnalytics(days: days, query: query, now: now, calendar: calendar, pricing: pricing,
                                       since: epoch.since, earlier: earlier, prices: prices, lost: lost)
         try await checkEpoch(epoch)

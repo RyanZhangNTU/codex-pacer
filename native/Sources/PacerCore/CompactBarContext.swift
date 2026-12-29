@@ -27,6 +27,7 @@ public struct CompactBarContext: Codable, Equatable, Sendable {
         }
     }
     public struct Wallet: Codable, Equatable, Sendable {
+        public let currency: DeepSeekCurrency?
         public let hasBalance: Bool, hasBudget: Bool, dimmed: Bool
         public let balance: String, budget: String?, stripBalance: String, stripBudget: String?
         /// What the strip's balance and budget count, under their numbers.
@@ -43,12 +44,13 @@ public struct CompactBarContext: Codable, Equatable, Sendable {
             self.failed = failed
             let selected = wallet.ringBudget(prefer: preferred)
             budgetWindow = selected?.window
+            currency = wallet.currency
             hasBalance = wallet.balance != nil; hasBudget = selected != nil
             dimmed = [.stale, .disconnected].contains(wallet.state)
-            balance = wallet.balance.map { DeepSeekWallet.compactAmount($0.total) } ?? "¥—"
-            budget = selected.map { DeepSeekWallet.compactRemaining($0.remaining) }
-            let balanceFigure = CompactStripFigure.amount(wallet.balance?.total, symbol: "¥", roundsDown: true)
-            let budgetFigure = selected.map { CompactStripFigure.amount($0.remaining, symbol: "¥", roundsDown: true) }
+            balance = wallet.balance.map { DeepSeekWallet.compactAmount($0.total, currency: wallet.currency) } ?? wallet.currency.symbol + "—"
+            budget = selected.map { DeepSeekWallet.compactRemaining($0.remaining, currency: wallet.currency) }
+            let balanceFigure = CompactStripFigure.amount(wallet.balance?.total, symbol: wallet.currency.symbol, roundsDown: true)
+            let budgetFigure = selected.map { CompactStripFigure.amount($0.remaining, symbol: wallet.currency.symbol, roundsDown: true) }
             stripBalance = balanceFigure.number; stripBalanceUnit = balanceFigure.unit
             stripBudget = budgetFigure?.number; stripBudgetUnit = budgetFigure?.unit
             budgetPercent = selected.map { max(0, $0.remaining) / $0.limit * 100 }

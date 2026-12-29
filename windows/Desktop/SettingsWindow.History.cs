@@ -189,7 +189,7 @@ internal sealed partial class SettingsWindow : IHistoryHost
             JsonSerializer.Serialize(new
             {
                 p.ClaudeOrganization, claude = s?.ClaudeConnection?.Context, cloud = s?.ClaudeCloudConnection?.Context,
-                deepseek = s?.DeepseekConnection?.Context,
+                deepseek = s?.DeepseekConnection?.Context, usd = s?.Wallet?.UsesUSD == true,
                 scopes = s?.GroupedQuota?.Select(q => (q.Provider, q.AccountScope)).Distinct()
                     .OrderBy(q => q.Provider, StringComparer.Ordinal).Select(q => new { q.Provider, q.AccountScope }),
                 accounts = s?.QuotaDashboard?.Providers.OrderBy(q => q.Provider, StringComparer.Ordinal)

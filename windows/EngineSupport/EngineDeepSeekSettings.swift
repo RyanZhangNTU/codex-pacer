@@ -7,6 +7,7 @@ struct EngineDeepSeekSettings: Codable, Equatable, Sendable {
     var mode = "balance"
     var daily: Double?
     var weekly: Double?
+    var dailyUSD, weeklyUSD: Double?
     var ringPeriod = "day"
     var speedSource = "local"
     var showsTurnCost = true
@@ -16,9 +17,12 @@ struct EngineDeepSeekSettings: Codable, Equatable, Sendable {
     var isValid: Bool {
         ["balance", "budget"].contains(mode) && ["day", "week"].contains(ringPeriod) && ["local", "account"].contains(speedSource)
             && (balanceSource == nil || DeepSeekBalanceSelection(rawValue: balanceSource!) != nil)
-            && [daily, weekly].compactMap { $0 }.allSatisfy { $0.isFinite && $0 > 0 }
+            && [daily, weekly, dailyUSD, weeklyUSD].compactMap { $0 }.allSatisfy { $0.isFinite && $0 > 0 }
     }
-    var budgets: DeepSeekBudgets { mode == "budget" ? .init(daily: daily, weekly: weekly) : .init() }
+    func budgets(in currency: DeepSeekCurrency) -> DeepSeekBudgets {
+        guard mode == "budget" else { return .init() }
+        return currency == .usd ? .init(daily: dailyUSD, weekly: weeklyUSD) : .init(daily: daily, weekly: weekly)
+    }
 }
 
 struct EngineDeepSeekConnection: Codable, Equatable {
@@ -47,17 +51,19 @@ struct EngineDeepSeekSettingsReading: Codable, Equatable {
     let runwayText: String?
     let connectionText: String
     let pricingSpans: [EngineWallet.Span]
+    let pricingNote: String?
     let compactBudgetKind: String?
     let compactBudgetPercent: Double?
     let compactBudgetDimmed: Bool
 
     init(wallet: DeepSeekWallet, compactBudget: DeepSeekBudgetPeriod?, freshness: String, now: Date) {
-        let average = wallet.averageDaily.flatMap { $0 >= 0.01 ? $0 : nil }
-        let suggestion = DeepSeekBudgets.suggested(averageDaily: average)
+        let average = wallet.currency.budgetAverage(wallet.averageDaily)
+        let suggestion = DeepSeekBudgets.suggested(averageDaily: average, currency: wallet.currency)
         suggestedDaily = suggestion.daily!; suggestedWeekly = suggestion.weekly!
-        dailyReference = average.map { L10n.text("deepseek.budget.average_day", DeepSeekWallet.compactSpend($0)) }
-        weeklyReference = average.map { L10n.text("deepseek.budget.average_week", DeepSeekWallet.compactSpend($0 * 7)) }
-        balanceText = wallet.balance.map { DeepSeekDialPresentation.amount($0.total) }
+        dailyReference = average.map { L10n.text("deepseek.budget.average_day", DeepSeekWallet.compactSpend($0, currency: wallet.currency)) }
+        weeklyReference = average.map { L10n.text("deepseek.budget.average_week", DeepSeekWallet.compactSpend($0 * 7, currency: wallet.currency)) }
+        balanceText = wallet.balance.map { DeepSeekDialPresentation.amount($0.total, currency: wallet.currency) }
+        pricingNote = L10n.text("windows.deepseek.pricing_note", wallet.currency.searchPriceText)
         connectionText = wallet.balance == nil ? L10n.text("deepseek.signed_out") : L10n.text("deepseek.connected", freshness)
         runwayText = wallet.runwayDays.map { $0 >= 365 ? L10n.text("deepseek.runway_year") : L10n.text("deepseek.runway_short", max(1, Int($0.rounded(.down)))) }
         compactBudgetKind = compactBudget?.kind.rawValue

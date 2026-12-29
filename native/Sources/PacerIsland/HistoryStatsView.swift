@@ -94,8 +94,8 @@ struct HistoryStatsView: View {
             }
             rows.append((historyLabel("rewrites"), F.count(cache.rewrites)))
             for row in cache.extra {
-                rows.append((HistoryQuotaMeter(row.provider, group: row.group).name + " · " + historyLabel(row.cny == nil ? "extra" : "extraCost"),
-                             historyLabel("estimate", row.cny.map(F.money) ?? F.percent(row.points))))
+                rows.append((HistoryQuotaMeter(row.provider, group: row.group).name + " · " + historyLabel(row.cost == nil ? "extra" : "extraCost"),
+                             historyLabel("estimate", row.cost.map { F.money($0, currency: row.usd == nil ? .cny : .usd) } ?? F.percent(row.points))))
             }
         }
         return rows

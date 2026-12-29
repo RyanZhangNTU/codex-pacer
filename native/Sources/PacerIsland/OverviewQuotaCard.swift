@@ -88,11 +88,11 @@ struct OverviewQuotaCard: View {
         var values: [Reading] = []
         if let balance = wallet.balance {
             let old = wallet.state == .stale, short = wallet.state == .low || wallet.state == .exhausted
-            values.append(Reading(id: "deepseek.balance", provider: .deepseek, value: DeepSeekDialPresentation.amount(balance.total),
+            values.append(Reading(id: "deepseek.balance", provider: .deepseek, value: DeepSeekDialPresentation.amount(balance.total, currency: wallet.currency),
                                   label: L10n.text("overview.balance"), caption: old ? L10n.text("common.not_updated") : short ? dial.subtitle : dial.todayText,
                                   warns: short && !old, dimmed: old))
         } else if model.deepseekBalanceError == nil {
-            values.append(Reading(id: "deepseek.balance", provider: .deepseek, value: DeepSeekDialPresentation.amount(wallet.todayTotal), label: L10n.text("deepseek.group.today")))
+            values.append(Reading(id: "deepseek.balance", provider: .deepseek, value: DeepSeekDialPresentation.amount(wallet.todayTotal, currency: wallet.currency), label: L10n.text("deepseek.group.today")))
         }
         for budget in [wallet.daily, wallet.weekly].compactMap({ $0 }).map({ DeepSeekSoloPresentation.budget($0, at: model.now) }) {
             values.append(Reading(id: "deepseek." + budget.kind, provider: .deepseek, value: budget.whole + budget.cents,

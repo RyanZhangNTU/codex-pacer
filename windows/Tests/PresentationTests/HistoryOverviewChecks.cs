@@ -272,6 +272,17 @@ internal static class HistoryOverviewChecks
             "selected provider and grouped windows");
         Click(Find<Button>(host.Header, "overview.refresh"));
         Check(host.Command == "refresh", "refresh asks for discovery");
+        var services = Services(data);
+        var dollars = services.Wallet! with { Currency = "usd", Symbol = "$", Solo = null };
+        host.Snapshot = services with { Wallet = dollars };
+        page.SnapshotChanged(host.Snapshot);
+        var cards = reply.Cards.ToArray();
+        cards[4] = cards[4] with { Usage = new() { Usd = .018 } };
+        reply = reply with { Cards = cards };
+        page.Refresh(); await page.Work;
+        Layout(900);
+        Check(Texts().Contains("$84.23") && Texts().Contains(HistoryLabels.Fill(host.Ui.Text("deepseek.today"), "$4.00"))
+            && Texts().Contains("$0.018"), "dollar balance, today's spend and running turn cost");
         host.Snapshot = Services(data, true);
         page.SnapshotChanged(host.Snapshot);
         Layout(900);

@@ -3,25 +3,34 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// The DeepSeek platform wallet in CNY. Granted credit is spent first.
+/// The DeepSeek platform wallet. Granted credit is spent first.
 public struct DeepSeekBalance: Equatable, Sendable {
     public enum Source: String, Sendable { case web, apiKey }
-    public let total: Double
-    public let granted: Double?
+    private struct Wallet: Equatable, Sendable {
+        let total: Double
+        let granted, alertBound: Double?
+    }
+    private var wallet: Wallet
+    private var alternate: Wallet?
+    public private(set) var currency: DeepSeekCurrency
+    public var total: Double { wallet.total }
+    public var granted: Double? { wallet.granted }
     /// False when the platform reports that requests can no longer be paid.
     public let available: Bool
     /// The platform's own estimate of the tokens the balance buys (web only).
     public let tokenEstimation: Double?
     /// The alert line set on the platform, when enabled there (web only).
-    public let alertBound: Double?
+    public var alertBound: Double? { wallet.alertBound }
     public let capturedAt: Date
     public let source: Source
     /// The existing page-token digest, kept only in memory until HMAC binding.
     public let sessionFingerprint: String?
     public init(total: Double, granted: Double? = nil, available: Bool = true, tokenEstimation: Double? = nil,
-                alertBound: Double? = nil, capturedAt: Date, source: Source, sessionFingerprint: String? = nil) {
-        self.total = total; self.granted = granted; self.available = available; self.tokenEstimation = tokenEstimation
-        self.alertBound = alertBound; self.capturedAt = capturedAt; self.source = source; self.sessionFingerprint = sessionFingerprint
+                alertBound: Double? = nil, capturedAt: Date, source: Source, sessionFingerprint: String? = nil,
+                currency: DeepSeekCurrency = .cny) {
+        wallet = Wallet(total: total, granted: granted, alertBound: alertBound)
+        self.currency = currency; self.available = available; self.tokenEstimation = tokenEstimation
+        self.capturedAt = capturedAt; self.source = source; self.sessionFingerprint = sessionFingerprint
     }
     public var isExhausted: Bool { !available || total <= 0.005 }
     public func isStale(at now: Date) -> Bool { now.timeIntervalSince(capturedAt) > 600 }
@@ -42,20 +51,42 @@ public struct DeepSeekBalance: Equatable, Sendable {
         return number.flatMap { $0.isFinite && $0 >= 0 && $0 < 1e9 ? $0 : nil }
     }
 
-    /// `GET /user/balance`: `{is_available, balance_infos: [{currency, total_balance, granted_balance}]}`.
-    public static func api(_ data: Data, at date: Date = Date()) throws -> Self {
-        guard data.count <= 64 * 1024, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let infos = object["balance_infos"] as? [[String: Any]] else { throw DeepSeekBalanceError.invalidReply }
-        guard let wallet = infos.first(where: { ($0["currency"] as? String)?.uppercased() == "CNY" }) else {
-            throw infos.isEmpty ? DeepSeekBalanceError.invalidReply : DeepSeekBalanceError.unsupportedCurrency
-        }
-        guard let total = amount(wallet["total_balance"]) else { throw DeepSeekBalanceError.invalidReply }
-        return Self(total: total, granted: amount(wallet["granted_balance"]), available: object["is_available"] as? Bool ?? (total > 0),
-            capturedAt: date, source: .apiKey)
+    // A tie can only be resolved after the coordinator has verified the account.
+    private static func select(_ wallets: [DeepSeekCurrency: Wallet], available: Bool? = nil, estimation: Double? = nil,
+                               at date: Date, source: Source, fingerprint: String? = nil) throws -> Self {
+        let funded = wallets.filter { $0.value.total > 0 }
+        let choices = funded.isEmpty ? wallets : funded
+        let currency: DeepSeekCurrency = choices[.cny] == nil ? .usd : .cny
+        guard let wallet = choices[currency] else { throw DeepSeekBalanceError.invalidReply }
+        var result = Self(total: wallet.total, granted: wallet.granted, available: available ?? (wallet.total > 0),
+            tokenEstimation: estimation, alertBound: wallet.alertBound, capturedAt: date, source: source,
+            sessionFingerprint: fingerprint, currency: currency)
+        if choices.count == 2 { result.alternate = choices[.usd] }
+        return result
     }
 
-    /// The numbers the platform page's own summary request returned, already
-    /// reduced inside the page to wallets in CNY, an estimate and the alert line.
+    func preferring(_ previous: DeepSeekCurrency) -> Self {
+        guard previous != currency, let alternate else { return self }
+        var result = self
+        result.currency = previous
+        result.wallet = alternate
+        result.alternate = wallet
+        return result
+    }
+
+    public static func api(_ data: Data, at date: Date = Date()) throws -> Self {
+        guard data.count <= 64 * 1024, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let infos = object["balance_infos"] as? [[String: Any]], !infos.isEmpty else { throw DeepSeekBalanceError.invalidReply }
+        var wallets: [DeepSeekCurrency: Wallet] = [:]
+        for info in infos {
+            guard let code = info["currency"] as? String, let currency = DeepSeekCurrency(rawValue: code.lowercased()) else { continue }
+            guard let total = amount(info["total_balance"]) else { throw DeepSeekBalanceError.invalidReply }
+            wallets[currency] = Wallet(total: total, granted: amount(info["granted_balance"]), alertBound: nil)
+        }
+        guard !wallets.isEmpty else { throw DeepSeekBalanceError.unsupportedCurrency }
+        return try select(wallets, available: object["is_available"] as? Bool, at: date, source: .apiKey)
+    }
+
     public static func web(_ reply: [String: Any], at date: Date = Date()) throws -> Self {
         switch reply["state"] as? String {
         case "signedOut": throw DeepSeekBalanceError.signedOut
@@ -68,14 +99,18 @@ public struct DeepSeekBalance: Equatable, Sendable {
             guard let verified = sessionIdentity(raw) else { throw DeepSeekBalanceError.invalidReply }
             fingerprint = verified
         } else { fingerprint = nil }
-        let normal = (reply["normal"] as? [Any] ?? []).compactMap(amount), bonus = (reply["bonus"] as? [Any] ?? []).compactMap(amount)
-        guard !(normal.isEmpty && bonus.isEmpty) else {
-            throw reply["otherCurrency"] as? Bool == true ? DeepSeekBalanceError.unsupportedCurrency : DeepSeekBalanceError.invalidReply
+        var wallets: [DeepSeekCurrency: Wallet] = [:]
+        for currency in DeepSeekCurrency.allCases {
+            let suffix = currency == .usd ? "USD" : ""
+            let normal = (reply["normal" + suffix] as? [Any] ?? []).compactMap(amount)
+            let bonus = (reply["bonus" + suffix] as? [Any] ?? []).compactMap(amount)
+            guard !normal.isEmpty || !bonus.isEmpty else { continue }
+            let granted = bonus.reduce(0, +)
+            let alert = reply["alertEnabled" + suffix] as? Bool == true ? amount(reply["alertBound" + suffix]) : nil
+            wallets[currency] = Wallet(total: normal.reduce(0, +) + granted, granted: granted, alertBound: alert)
         }
-        let total = normal.reduce(0, +) + bonus.reduce(0, +)
-        let alert = reply["alertEnabled"] as? Bool == true ? amount(reply["alertBound"]) : nil
-        return Self(total: total, granted: bonus.reduce(0, +), available: total > 0, tokenEstimation: amount(reply["estimation"]),
-            alertBound: alert, capturedAt: date, source: .web, sessionFingerprint: fingerprint)
+        if wallets.isEmpty, reply["otherCurrency"] as? Bool == true { throw DeepSeekBalanceError.unsupportedCurrency }
+        return try select(wallets, estimation: amount(reply["estimation"]), at: date, source: .web, fingerprint: fingerprint)
     }
 }
 

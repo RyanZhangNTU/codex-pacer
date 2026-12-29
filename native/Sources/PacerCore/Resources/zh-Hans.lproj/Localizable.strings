@@ -867,7 +867,7 @@
 "deepseek.progress_setup.failed" = "无法配置进度上报。请检查 Harness 数据目录后重试。";
 "deepseek.progress_cleanup.conflict" = "cordis.patch.yml 中 Pacer 的条目已被改动，无法移除上报工具。请删除两行 Codex Pacer 标记及其之间的全部内容后重试。";
 "deepseek.progress_cleanup.failed" = "无法移除上报工具。请检查 Harness 数据目录后重试。";
-"deepseek.pricing_note" = "花费由本机按 token 数和 DeepSeek 公布的单价估算：北京时间工作日 09:00–12:00、14:00–18:00 按两倍计算，周末和法定节假日按平价（调休上班日也按平价，属估算）；联网搜索自 2026 年 11 月 1 日起每千次 ¥5。只估算 DeepSeek 官方渠道，以开放平台账单为准。";
+"deepseek.pricing_note" = "花费由本机按 token 数和 DeepSeek 公布的单价估算：北京时间工作日 09:00–12:00、14:00–18:00 按两倍计算，周末和法定节假日按平价（调休上班日也按平价，属估算）；走 Search API 的联网搜索每千次 %@，模型自带的联网搜索不另收费。只估算 DeepSeek 官方渠道，以开放平台账单为准。";
 "deepseek.login.title" = "登录 DeepSeek 开放平台";
 "deepseek.login.prompt" = "登录 DeepSeek，显示余额";
 "deepseek.login.prompt_detail" = "登录完成后，这个窗口会自动关闭。Pacer 只读取余额。";
@@ -877,7 +877,7 @@
 "deepseek.balance.missing_key" = "请在设置中粘贴 API Key 以读取余额。";
 "deepseek.balance.invalid_key" = "API Key 被拒绝，请在设置中粘贴新的 Key。";
 "deepseek.balance.challenge" = "DeepSeek 开放平台要求验证，请在 Pacer 的窗口中重新登录。";
-"deepseek.balance.currency" = "余额不是人民币，Pacer 无法显示。";
+"deepseek.balance.currency" = "Pacer 支持显示人民币和美元余额。";
 "deepseek.balance.invalid_reply" = "DeepSeek 开放平台返回了无法识别的结果。";
 "deepseek.balance.connection_failed" = "无法连接 DeepSeek，Pacer 会稍后重试。";
 "deepseek.balance.timed_out" = "DeepSeek 回复太慢，Pacer 会稍后重试。";
@@ -919,9 +919,9 @@
 "warning.spendSpike" = "DeepSeek 花费异常";
 "warning.budget" = "DeepSeek 预算";
 "reminders.low_balance" = "余额低于";
-"reminders.low_balance_detail" = "留空时用开放平台设的提醒线，没有就 ¥10；余额用完总会提醒";
+"reminders.low_balance_detail" = "留空时使用开放平台的提醒线，未设置时用 %@。";
 "reminders.spike" = "花费异常：10 分钟超过";
-"reminders.spike_detail" = "按“DeepSeek → 速度”所选依据算；留空时取近 7 天常见高点的 3 倍，至少 ¥5";
+"reminders.spike_detail" = "留空时取近 7 天内 10 分钟花费常见高点的 3 倍，最低为 %@。";
 "reminders.amount_auto" = "自动 %@";
 "reminders.budget" = "预算用到 80%";
 "reminders.budget_detail" = "超出预算时变为实心";
@@ -1346,6 +1346,7 @@
 "warning.label.ssh" = "SSH";
 "warning.label.quotaDelay" = "延迟";
 "warning.label.spike" = "突";
+"warning.label.spike_usd" = "突";
 "layout.warnings_more" = "另有 %d 个警告";
 "layout.badge_average_help" = "%d/%d 个任务有进度，平均 %d%%。";
 "appearance.bar_size" = "折叠栏大小";

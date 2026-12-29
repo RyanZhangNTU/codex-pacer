@@ -176,6 +176,7 @@ struct EngineTask: Codable, Equatable {
     let failed: Bool
     let turnCost: Double?
     let turnPeakCost: Double?
+    let turnCostUSD, turnPeakCostUSD: Double?
 
     init(_ activity: SessionActivity, unread: Bool, hideProjects: Bool, at now: Date) {
         let rate = activity.displayedOutputEstimate(at: now)
@@ -197,6 +198,7 @@ struct EngineTask: Codable, Equatable {
         startedAt = activity.turnStartedAt?.timeIntervalSince1970
         self.unread = unread; failed = activity.turnFailed
         turnCost = activity.turnCost; turnPeakCost = activity.turnPeakCost
+        turnCostUSD = activity.turnCostUSD; turnPeakCostUSD = activity.turnPeakCostUSD
     }
 }
 

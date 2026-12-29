@@ -10,7 +10,7 @@ final class DeepSeekWalletTests: XCTestCase {
         beijing.date(from: DateComponents(year: 2026, month: 10, day: day, hour: hour, minute: minute))!
     }
 
-    func testBalanceRepliesReduceToYuanAndConnectionErrorsAskToReconnect() throws {
+    func testBalanceRepliesAndConnectionErrorsAskToReconnect() throws {
         let now = date(27, 10, 41)
         let api = try DeepSeekBalance.api(Data(#"{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"3.00"},{"currency":"CNY","total_balance":"86.40","granted_balance":"6.40","topped_up_balance":"80.00"}]}"#.utf8), at: now)
         XCTAssertEqual(api.total, 86.4, accuracy: 0.001)
@@ -18,7 +18,10 @@ final class DeepSeekWalletTests: XCTestCase {
         XCTAssertEqual(api.source, .apiKey)
         XCTAssertNil(api.alertBound, "Only the platform page reports an alert line")
         XCTAssertFalse(try DeepSeekBalance.api(Data(#"{"is_available":false,"balance_infos":[{"currency":"CNY","total_balance":"1.20"}]}"#.utf8)).available)
-        XCTAssertThrowsError(try DeepSeekBalance.api(Data(#"{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"3.00"}]}"#.utf8))) {
+        let dollars = try DeepSeekBalance.api(Data(#"{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"3.00"}]}"#.utf8))
+        XCTAssertEqual(dollars.currency, .usd)
+        XCTAssertEqual(dollars.total, 3)
+        XCTAssertThrowsError(try DeepSeekBalance.api(Data(#"{"is_available":true,"balance_infos":[{"currency":"EUR","total_balance":"3.00"}]}"#.utf8))) {
             XCTAssertEqual($0 as? DeepSeekBalanceError, .unsupportedCurrency)
         }
         for invalid in [#"{}"#, #"{"balance_infos":[{"currency":"CNY","total_balance":"-1"}]}"#, "broken"] {
@@ -47,6 +50,56 @@ final class DeepSeekWalletTests: XCTestCase {
         XCTAssertNil(DeepSeekAPIKeyStore.validated("sk-short"))
         XCTAssertNil(DeepSeekAPIKeyStore.validated("sk-0123456789 abcdef0123"))
         XCTAssertNil(DeepSeekAPIKeyStore.validated("sk-0123456789abcdef0123\"};"))
+    }
+
+    func testAPIAndPageChooseFundedWalletThenLastCurrency() throws {
+        let examples: [(Int?, Int?, DeepSeekCurrency, DeepSeekCurrency)] = [
+            (3, 0, .cny, .cny), (0, 4, .usd, .usd), (3, 4, .cny, .usd), (0, 0, .cny, .usd),
+            (nil, 0, .usd, .usd), (0, nil, .cny, .cny), (nil, 4, .usd, .usd), (3, nil, .cny, .cny)
+        ]
+        for (yuan, dollars, first, afterUSD) in examples {
+            var infos: [[String: Any]] = [["currency": "EUR", "total_balance": 50]]
+            var web: [String: Any] = ["state": "ok", "alertEnabled": true, "alertBound": "10",
+                                     "alertEnabledUSD": true, "alertBoundUSD": "1.50", "otherCurrency": true]
+            if let dollars { infos.append(["currency": "USD", "total_balance": dollars]); web["bonusUSD"] = [dollars] }
+            if let yuan { infos.append(["currency": "CNY", "total_balance": yuan]); web["normal"] = [yuan] }
+            let api = try DeepSeekBalance.api(JSONSerialization.data(withJSONObject: ["balance_infos": infos]))
+            let page = try DeepSeekBalance.web(web)
+            for result in [api, page] {
+                XCTAssertEqual(result.currency, first)
+                XCTAssertEqual(result.preferring(.cny).currency, first)
+                let next = result.preferring(.usd)
+                XCTAssertEqual(next.currency, afterUSD)
+                XCTAssertEqual(next.total, Double(try XCTUnwrap(afterUSD == .usd ? dollars : yuan)))
+            }
+            XCTAssertEqual(page.preferring(.usd).alertBound, afterUSD == .usd ? 1.5 : 10)
+        }
+    }
+
+    func testCurrencyChangeResetsChargesAndRestoresWalletBeforeReading() throws {
+        let now = date(27, 11)
+        var history = DeepSeekBalanceHistory()
+        history.record(total: 90, at: now.addingTimeInterval(-120), source: "web")
+        history.record(total: 60, at: now.addingTimeInterval(-60), source: "web")
+        history.record(total: 1, at: now, source: "web", currency: .usd)
+        let restored = try JSONDecoder().decode(DeepSeekBalanceHistory.self, from: JSONEncoder().encode(history))
+        XCTAssertEqual(restored.samples.count, 1)
+        XCTAssertEqual(restored.since, now)
+        let wallet = DeepSeekWallet(balance: nil, connected: true, ledger: .init(), now: now, history: restored)
+        XCTAssertEqual(wallet.currency, .usd)
+        XCTAssertEqual(restored.charged(in: wallet.day), 0)
+        XCTAssertEqual(wallet.elsewhereToday, 0)
+        XCTAssertEqual(wallet.lowLine, 2)
+        XCTAssertEqual(wallet.spikeLimit, 1)
+        XCTAssertEqual(DeepSeekBudgets.suggested(averageDaily: nil, currency: .usd), .init(daily: 2, weekly: 10))
+        XCTAssertEqual(DeepSeekBudgets.suggested(averageDaily: 2, currency: .usd), .init(daily: 3, weekly: 18))
+        XCTAssertEqual(DeepSeekWallet.compactAmount(8.4, currency: .usd), "$8.40")
+        XCTAssertEqual(DeepSeekWallet.compactAmount(86.4, currency: .usd), "$86")
+        XCTAssertEqual(DeepSeekWallet.compactAmount(1234, currency: .usd), "$1.2k")
+        XCTAssertEqual(DeepSeekWallet.turnAmount(0.00099, currency: .usd), "<$0.001")
+        XCTAssertEqual(DeepSeekWallet.turnAmount(0.001, currency: .usd), "≈$0.001")
+        XCTAssertEqual(DeepSeekWallet.turnAmount(0.006, currency: .usd), "≈$0.006")
+        XCTAssertEqual(DeepSeekWallet.turnAmount(0.1, currency: .usd), "≈$0.10")
     }
 
     func testWalletFollowsTheDayAndItsAlertLine() {

@@ -91,8 +91,8 @@ internal sealed partial class HistoryQuotaPage
             if (wallet)
             {
                 freshness.Text = value?.Dial?.Freshness ?? "";
-                amount.Text = value?.Balance is not double n ? "—" : n < 1000 ? page.Format.Money(Math.Max(0, n)) :
-                    "¥" + page.Format.Fixed(n / 1000, 1) + "k";
+                amount.Text = value?.Balance is not double n ? "—" : value.Settings?.BalanceText ??
+                    (n < 1000 ? page.Format.Money(Math.Max(0, n), value.CurrencySymbol) : value.CurrencySymbol + page.Format.Fixed(n / 1000, 1) + "k");
                 history = value?.Solo?.Week ?? history;
             }
             else if (selected) UpdateCredits(accountCredits, status);

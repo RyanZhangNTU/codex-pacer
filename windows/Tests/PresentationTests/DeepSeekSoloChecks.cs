@@ -20,6 +20,7 @@ internal static class DeepSeekSoloChecks
 {
     internal static async Task Run(string language, bool motion, string output)
     {
+        if (!motion) await Dollars(language);
         CultureInfo before = CultureInfo.CurrentUICulture;
         CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
         await using var engine = new EngineClient();
@@ -71,6 +72,60 @@ internal static class DeepSeekSoloChecks
         }
         finally { island.StopPresentation(); island.AllowClose = true; island.Close(); CultureInfo.CurrentUICulture = before; }
     }
+    private static async Task Dollars(string language)
+    {
+        await using var engine = new EngineClient();
+        var settings = new DesktopPreferences { DeepSeekLowBalanceLineUSD = 90,
+            ProviderModes = new() { ["codex"] = "disabled", ["claude"] = "disabled", ["deepseek"] = "enabled" } };
+        var island = new IslandWindow(engine, true, language == "zh-Hans", animationOverride: false)
+            { IsHitTestVisible = false, ShowActivated = false };
+        try
+        {
+            island.ApplyPreferences(settings);
+            island.Show();
+            await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language,
+                settings.EngineConfiguration(), referenceFixture: true, demoUSD: true);
+            await PresentationWait.UntilAsync(() => engine.LatestSnapshot?.Wallet is { Currency: "usd", Symbol: "$", Balance: 86.4 } &&
+                engine.LatestSnapshot?.DeepseekConnection?.Refreshing == false, "The dollar demo must publish its funded wallet");
+            island.Reveal(); await island.SynchronizeExpansionAsync(); await island.WaitForPresentationAsync(); await Pump();
+            var snapshot = engine.LatestSnapshot!;
+            var wallet = snapshot.Wallet!;
+            Check(wallet.Compact == "$86" && island.CompactQuotas(false).Any(q => q.Numbers.ShownText == "$86") &&
+                island.CompactQuotas(true).Any(q => Descendants(q).OfType<TextBlock>().Any(t => t.Text == "$")),
+                "The horizontal balance and the strip unit both show dollars");
+            var dial = Descendants(island).OfType<QuotaDial>().Single();
+            string face = string.Concat(HistoryGallery.Drawings(VisualTreeHelper.GetDrawing(dial)!).OfType<GlyphRunDrawing>()
+                .Select(d => new string(d.GlyphRun.Characters.ToArray())));
+            Check(face.Contains("$86.40") && dial.AccessibleName.Contains("$86.40") && wallet.Settings?.BalanceText == "$86.40" &&
+                wallet.Solo?.TodayText.StartsWith("$", StringComparison.Ordinal) == true, "Dollar dial, balance and daily spend");
+            var preview = new PanelRowPreview(UiText.For(language == "zh-Hans"));
+            preview.Update(PanelOptions.Default, wallet.CurrencySymbol);
+            Check(Descendants(preview.Root).OfType<TextBlock>().Any(t => t.Text == "$0.12"), "Panel sample uses the wallet symbol");
+            var warnings = (CompactWarningsView)island.FindName("WarningGlyphs");
+            Check(wallet.Alert is { Kind: "lowBalance", Label: "$" } &&
+                Descendants(warnings).OfType<TextBlock>().Any(t => t.Text == "$" && t.FontSize == 9.5),
+                "The dollar low line drives the actual wallet badge");
+            var row = snapshot.Presentation!.Rows.Single(r => r.Provider == "deepseek");
+            Check(row.Cost is { Length: 7 } cost && cost.StartsWith("≈$0.", StringComparison.Ordinal) &&
+                snapshot.Tasks.Any(t => t.Provider == "deepseek" && t.TurnCostUSD is > 0 and < .10),
+                "The engine supplies a three-decimal dollar estimate for the demo turn");
+            var spike = settings with { DeepSeekLowBalanceLineUSD = null, DeepSeekSpikeLimitUSD = .01 };
+            await PresentationWait.CommandSnapshotAsync(engine, "configure", spike.EngineConfiguration());
+            await island.WaitForPresentationAsync();
+            string label = UiText.For(language == "zh-Hans").Text("warning.label.spike_usd");
+            Check(engine.LatestSnapshot?.Wallet?.Alert?.Kind == "spike" &&
+                Descendants(warnings).OfType<TextBlock>().Any(t => t.Text == label), "The spike badge follows the wallet and language");
+            await PresentationWait.CommandSnapshotAsync(engine, "configure", (settings with { DeepSeekBalanceSource = "apiKey" }).EngineConfiguration());
+            await PresentationWait.UntilAsync(() => engine.LatestSnapshot?.DeepseekConnection is { Mode: "apiKey", Refreshing: false },
+                "The dollar demo must switch to API mode");
+            await engine.SendAsync("saveDeepSeekKey", new { balanceContext = engine.LatestSnapshot!.DeepseekConnection!.Context,
+                deepseekKey = "sk-synthetic-demo-dollar-key-0000" });
+            await PresentationWait.UntilAsync(() => engine.LatestSnapshot?.DeepseekConnection?.HasKey == true &&
+                engine.LatestSnapshot?.Wallet?.Settings?.BalanceText == "$86.40", "The demo API wallet must also use dollars");
+        }
+        finally { island.StopPresentation(); island.AllowClose = true; island.Close(); }
+    }
+
     private static async Task States(EngineWallet original, UiText ui, string language, string output)
     {
         var solo = original.Solo!;

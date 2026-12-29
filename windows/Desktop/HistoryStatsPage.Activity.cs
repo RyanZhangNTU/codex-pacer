@@ -62,8 +62,8 @@ internal sealed partial class HistoryStatsPage
             yield return (Labels.Text("most"), choices.Project(cache.TopProject, cache.TopHost) + " · " + Format.Count(count));
         yield return (Labels.Text("rewrites"), Format.Count(cache.Rewrites));
         foreach (var row in cache.Extra)
-            yield return (data!.MeterName(new(row.Provider, row.Group)) + " · " + Labels.Text(row.Cny == null ? "extra" : "extraCost"),
-                Labels.Text("estimate", row.Cny is double cost ? Format.Money(cost) : Format.Percent(row.Points)));
+            yield return (data!.MeterName(new(row.Provider, row.Group)) + " · " + Labels.Text(row.Cost == null ? "extra" : "extraCost"),
+                Labels.Text("estimate", row.Cost is double cost ? Format.Money(cost, row.Usd != null ? "$" : EngineWallet.DefaultSymbol) : Format.Percent(row.Points)));
     }
 
     private void UpdateHabits()
@@ -142,7 +142,12 @@ internal sealed partial class HistoryStatsPage
             view.Current = axis.Current;
             view.Labels = axis.Labels;
             view.Caption.Text = captionText;
-            string Amount(double value) => spend.Unit == "cny" ? Format.Money(value) : Format.Number(value, 2) + " " + Labels.Text("credits");
+            string Amount(double value) => spend.Unit switch
+            {
+                "cny" => Format.Money(value),
+                "usd" => Format.Money(value, "$"),
+                _ => Format.Number(value, 2) + " " + Labels.Text("credits")
+            };
             HistoryInk ink = p => p.Service(spend.Provider);
             var bars = spend.Values.Select((v, i) => new HistoryBar(i, provider, ink, v ?? 0)).ToArray();
             var ticks = HistoryScale.Ticks(Math.Max(HistoryColumns.Maximum(bars), spend.Average ?? 0));

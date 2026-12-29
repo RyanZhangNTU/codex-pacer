@@ -22,7 +22,7 @@ internal sealed class PanelRowPreview
     private readonly Run rate = new("48.2") { FontSize = 13, FontWeight = FontWeights.SemiBold }, unit = new(" t/s") { FontSize = 10, FontWeight = FontWeights.Medium },
         separator = new(" · ") { FontSize = 11, FontWeight = FontWeights.Medium }, time = new() { FontSize = 11, FontWeight = FontWeights.Medium };
     private readonly Grid secondLine = new() { Margin = new Thickness(0, 3, 0, 0) };
-    private readonly TextBlock status = Small(""), agents = Small("2"), source = Small("devbox"), cost = Small("¥0.12"), model = Small("V4 Pro");
+    private readonly TextBlock status = Small(""), agents = Small("2"), source = Small("devbox"), cost = Small(""), model = Small("V4 Pro");
     private readonly IconGlyph agentsIcon = new() { Symbol = "person.2", Width = 10, Height = 10, Margin = new Thickness(0, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center },
         sourceIcon = new() { Symbol = "server.rack", Width = 10, Height = 10, Margin = new Thickness(0, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel agentsGroup = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 0, 0, 0) },
@@ -67,8 +67,9 @@ internal sealed class PanelRowPreview
     private static TextBlock Small(string text) => new() { Text = text, FontSize = 11, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
 
     /// Shows the details the options keep, in the island's current colors.
-    internal void Update(PanelOptions options)
+    internal void Update(PanelOptions options, string symbol)
     {
+        cost.Text = symbol + "0.12";
         bool oneLine = options.OneLine;
         root.Background = PacerPalette.Light ? PacerPalette.Ink(242, 242, 245) : new SolidColorBrush(Color.FromRgb(36, 36, 40));
         root.BorderBrush = PacerPalette.Overlay(15); root.BorderThickness = new Thickness(1);

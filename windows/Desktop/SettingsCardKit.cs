@@ -35,7 +35,7 @@ internal sealed partial class SettingsWindow
     private Grid InfoRow(string title, UIElement? trailing, string? info = null, TextBlock? detail = null, string? id = null, double minHeight = 44)
         => InfoRow(ui, title, trailing, info, detail, id, minHeight);
 
-    internal static Grid InfoRow(UiText ui, string title, UIElement? trailing, string? info = null, TextBlock? detail = null, string? id = null, double minHeight = 44)
+    internal static Grid InfoRow(UiText ui, string title, UIElement? trailing, string? info = null, TextBlock? detail = null, string? id = null, double minHeight = 44, Border? infoBox = null)
     {
         var row = new Grid { Margin = new Thickness(14, 0, 14, 0) };
         row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -50,11 +50,11 @@ internal sealed partial class SettingsWindow
         row.Children.Add(text);
         if (trailing is FrameworkElement end) { end.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(end, 1); row.Children.Add(end); }
         else if (trailing != null) { Grid.SetColumn(trailing, 1); row.Children.Add(trailing); }
-        if (info != null)
+        if (info != null || infoBox != null)
         {
-            var box = InfoBox(info); Grid.SetRow(box, 1); Grid.SetColumnSpan(box, 2); row.Children.Add(box);
+            var box = infoBox ?? InfoBox(info!); Grid.SetRow(box, 1); Grid.SetColumnSpan(box, 2); row.Children.Add(box);
             heading.Children.Add(InfoButton(ui, title, box, id));
-            if (trailing != null) AutomationProperties.SetHelpText(trailing, info);
+            if (trailing != null && info != null) AutomationProperties.SetHelpText(trailing, info);
         }
         return row;
     }

@@ -110,7 +110,8 @@ internal static class NativeAccountHttp
     {
         var bridge = Shared.Value ?? throw new InvalidDataException();
         byte[] binding = JsonSerializer.SerializeToUtf8Bytes(new { provider = provider.ID, token = profile.Token,
-            alertBound = profile.AlertBound, selectedAccount = profile.SelectedAccount, userAgent = profile.UserAgent });
+            alertBound = profile.AlertBound, alertBoundUSD = profile.AlertBoundUSD,
+            selectedAccount = profile.SelectedAccount, userAgent = profile.UserAgent });
         IntPtr handle;
         try
         {

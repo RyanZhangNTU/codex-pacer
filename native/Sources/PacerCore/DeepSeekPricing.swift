@@ -13,16 +13,56 @@ public struct DeepSeekUsage: Equatable, Sendable {
     }
 }
 
-/// The published CNY price list (2026-10-27). Weekday 09–12 and 14–18 in
-/// Beijing are peak hours at twice the off-peak price. Weekends and public
+public enum DeepSeekCurrency: String, Codable, Sendable, CaseIterable {
+    case cny, usd
+
+    public var symbol: String { self == .usd ? "$" : "¥" }
+    public var defaultLowLine: Double { self == .usd ? 2 : 10 }
+    public var minimumSpikeLimit: Double { self == .usd ? 1 : 5 }
+    public var searchCallPrice: Double { self == .usd ? 0.00075 : 0.005 }
+    public var searchPriceText: String {
+        symbol + String(format: self == .usd ? "%.2f" : "%.0f", searchCallPrice * 1000)
+    }
+    public func budgetAverage(_ average: Double?) -> Double? {
+        guard let average, average.isFinite, self == .usd ? average > 0 : average >= 0.01 else { return nil }
+        return average
+    }
+    var budgetSteps: (day: Double, week: Double) { self == .usd ? (1, 2) : (5, 10) }
+    var initialBudgets: DeepSeekBudgets {
+        self == .usd ? .init(daily: 2, weekly: 10) : .init(daily: 10, weekly: 50)
+    }
+
+    // Published off-peak prices per million tokens.
+    private static let prices: [Self: [String: DeepSeekPricing.Rate]] = [
+        .cny: [
+            "deepseek-flash": .init(cacheHit: 0.02, cacheMiss: 1, output: 4),
+            "deepseek-v4-pro": .init(cacheHit: 0.15, cacheMiss: 4.5, output: 13.5)
+        ],
+        .usd: [
+            "deepseek-flash": .init(cacheHit: 0.003, cacheMiss: 0.15, output: 0.6),
+            "deepseek-v4-pro": .init(cacheHit: 0.022, cacheMiss: 0.66, output: 1.98)
+        ]
+    ]
+    func rate(for model: String) -> DeepSeekPricing.Rate? {
+        let name = model.lowercased()
+        guard let prices = Self.prices[self] else { return nil }
+        return prices[name] ?? prices.first { name.hasPrefix($0.key + "-") }?.value
+    }
+
+    /// All token kinds share one ratio within each model family.
+    func estimate(nanoCNY: Int, model: String?) -> Double? {
+        let yuan = Double(nanoCNY) / 1e9
+        if self == .cny { return yuan }
+        guard let model, let rate = rate(for: model), let base = Self.cny.rate(for: model) else { return nil }
+        return yuan * (rate.cacheMiss / base.cacheMiss)
+    }
+}
+
+/// Beijing weekdays 09–12 and 14–18 cost twice the off-peak price. Weekends and public
 /// holidays are off-peak; the calendar covers through `calendarYear`, and make-up working days
 /// on weekends are treated as weekends, so peak hours are an estimate.
 public enum DeepSeekPricing {
     struct Rate: Equatable { let cacheHit: Double; let cacheMiss: Double; let output: Double }
-    static let offPeak: [String: Rate] = [
-        "deepseek-flash": Rate(cacheHit: 0.02, cacheMiss: 1, output: 4),
-        "deepseek-v4-pro": Rate(cacheHit: 0.15, cacheMiss: 4.5, output: 13.5)
-    ]
     public static let beijing = TimeZone(identifier: "Asia/Shanghai")!
     private static let peakHours: [Range<Int>] = [9..<12, 14..<18]
     /// Weekday public holidays in the State Council's 2026 and 2027 schedules (Beijing dates).
@@ -37,28 +77,40 @@ public enum DeepSeekPricing {
     /// The last Beijing year whose holidays are known. A test fails once Beijing
     /// reaches the next year, so add that year's State Council schedule first.
     public static let calendarYear = 2027
-    /// Search and fetch tool calls cost ¥5 per 1,000 from 2026-11-01 in Beijing.
-    public static let searchCallPrice = 0.005
     static let searchBillingStart = Date(timeIntervalSince1970: 1_793_462_400)
-    static let searchTools: Set<String> = ["web_search", "web_fetch", "search", "fetch"]
+    private static let freeServerSearch = Date(timeIntervalSince1970: 1_794_974_400) // 2026-11-18 12:00 Beijing
+    static let searchTools: Set<String> = ["web_search", "search"]
     /// Harness's own DeepSeek providers; third-party channels bill differently and get no estimate.
     static let officialProviders: Set<String> = ["deepseek", "deepseek-account", "deepseek-official", "deepseek-api-key"]
     public static func isOfficial(provider: String?) -> Bool { provider.map { officialProviders.contains($0.lowercased()) } ?? true }
-    /// The price of one search or fetch call, or nil for other tools and before billing starts.
-    public static func toolCost(_ name: String, at date: Date) -> Double? {
-        searchTools.contains(name.lowercased()) && date >= searchBillingStart ? searchCallPrice : nil
+    /// Successful web searches: always paid through the Search API, on DeepSeek's server only until `freeServerSearch`.
+    static func searchCost(_ requests: Int, serverSide: Bool, at date: Date) -> (cny: Double, usd: Double)? {
+        guard requests > 0, date >= searchBillingStart, !serverSide || date < freeServerSearch else { return nil }
+        return (Double(requests) * DeepSeekCurrency.cny.searchCallPrice, Double(requests) * DeepSeekCurrency.usd.searchCallPrice)
     }
 
-    static func rate(for model: String) -> Rate? {
-        let name = model.lowercased()
-        if let exact = offPeak[name] { return exact }
-        // Dated or suffixed aliases keep their family's price.
-        return offPeak.first { name.hasPrefix($0.key + "-") }?.value
+    /// Searches waiting for their result. A server request names no call, so it marks every open one.
+    struct Searches: Codable, Sendable {
+        private struct Call: Codable, Sendable {
+            let queries: Int
+            var serverSide = false
+        }
+        private var calls: [String: Call] = [:]
+
+        mutating func start(_ id: String, queries: Int) {
+            if calls.count < 128 { calls[id] = Call(queries: queries) }
+        }
+        mutating func serverRequest() {
+            for id in calls.keys { calls[id]?.serverSide = true }
+        }
+        mutating func finish(_ id: String, isError: Bool, at date: Date) -> (cny: Double, usd: Double)? {
+            guard let call = calls.removeValue(forKey: id), !isError else { return nil }
+            return searchCost(call.queries, serverSide: call.serverSide, at: date)
+        }
     }
 
-    /// Estimated cost in CNY, or nil for a model without a known price.
-    public static func cost(model: String?, usage: DeepSeekUsage, at date: Date) -> Double? {
-        guard let model, let rate = rate(for: model) else { return nil }
+    public static func cost(model: String?, usage: DeepSeekUsage, at date: Date, currency: DeepSeekCurrency = .cny) -> Double? {
+        guard let model, let rate = currency.rate(for: model) else { return nil }
         let multiplier = isPeak(at: date) ? 2.0 : 1.0
         let missed = Double(usage.input + usage.cacheWrite), hit = Double(usage.cacheRead), output = Double(usage.output)
         return (missed * rate.cacheMiss + hit * rate.cacheHit + output * rate.output) * multiplier / 1_000_000

@@ -867,7 +867,7 @@
 "deepseek.progress_setup.failed" = "Couldn’t configure reporting. Check the Harness data folder and retry.";
 "deepseek.progress_cleanup.conflict" = "Pacer couldn’t remove its reporting tool because its entry in cordis.patch.yml was edited. Remove both Codex Pacer marker lines and everything between them, then retry.";
 "deepseek.progress_cleanup.failed" = "Couldn’t remove the reporting tool. Check the Harness data folder and retry.";
-"deepseek.pricing_note" = "Costs are estimated on this Mac from token counts and DeepSeek’s published prices: doubled on Beijing weekdays 09:00–12:00 and 14:00–18:00, off-peak on weekends and Chinese public holidays (make-up working days count as weekends, so this is an estimate). Web search costs ¥5 per 1,000 calls from 1 Nov 2026. Only DeepSeek’s own channels are estimated; your platform bill is authoritative.";
+"deepseek.pricing_note" = "Costs are estimated on this Mac from token counts and DeepSeek’s published prices: doubled on Beijing weekdays 09:00–12:00 and 14:00–18:00, off-peak on weekends and Chinese public holidays (make-up working days count as weekends, so this is an estimate). Searches through the Search API cost %@ per 1,000; the model’s own web search is free. Only DeepSeek’s own channels are estimated; your platform bill is authoritative.";
 "deepseek.login.title" = "Sign in to DeepSeek Platform";
 "deepseek.login.prompt" = "Sign in to show your DeepSeek balance";
 "deepseek.login.prompt_detail" = "This window closes by itself once you’re signed in. Pacer reads only the balance.";
@@ -877,7 +877,7 @@
 "deepseek.balance.missing_key" = "Paste an API key in Settings to read the balance.";
 "deepseek.balance.invalid_key" = "The API key was rejected. Paste a new one in Settings.";
 "deepseek.balance.challenge" = "The DeepSeek platform asked for verification. Sign in again in Pacer’s window.";
-"deepseek.balance.currency" = "The balance is not in yuan, so Pacer cannot show it.";
+"deepseek.balance.currency" = "Pacer shows balances in yuan and US dollars.";
 "deepseek.balance.invalid_reply" = "The DeepSeek platform returned an unexpected reply.";
 "deepseek.balance.connection_failed" = "Could not reach DeepSeek. Pacer will try again.";
 "deepseek.balance.timed_out" = "DeepSeek took too long to reply. Pacer will try again.";
@@ -919,9 +919,9 @@
 "warning.spendSpike" = "DeepSeek spend spike";
 "warning.budget" = "DeepSeek budget";
 "reminders.low_balance" = "Balance below";
-"reminders.low_balance_detail" = "Empty uses the platform’s alert line, or ¥10; an empty balance always shows";
+"reminders.low_balance_detail" = "Leave blank to use your platform alert or %@ if none is set.";
 "reminders.spike" = "Spend spike: 10 minutes over";
-"reminders.spike_detail" = "Counted as set in DeepSeek → Speed. Empty uses 3× a busy 10 minutes of the last 7 days, at least ¥5";
+"reminders.spike_detail" = "Leave blank to use three times a busy 10 minutes from the last seven days, with a minimum of %@.";
 "reminders.amount_auto" = "Auto %@";
 "reminders.budget" = "Budget 80% used";
 "reminders.budget_detail" = "Turns solid once a budget is exceeded";
@@ -1346,6 +1346,7 @@
 "warning.label.ssh" = "SSH";
 "warning.label.quotaDelay" = "Late";
 "warning.label.spike" = "↑¥";
+"warning.label.spike_usd" = "↑$";
 "layout.warnings_more" = "%d more warnings";
 "layout.badge_average_help" = "%d of %d tasks report progress; average %d%%.";
 "appearance.bar_size" = "Collapsed bar size";

@@ -463,6 +463,7 @@ package struct HistoryDetailLookup: Sendable {
 
     private func project(_ line: Data, provider: AgentProvider, thread: String, task: [HistorySegment],
                          key: HistoryKey, commands: Bool, into live: inout HistoryLiveDetail) {
+        if provider == .deepseek, DeepSeekSessionLog.type(of: line) == DeepSeekSessionLog.serverSearch { return }
         guard let doc = try? JSONFieldView.document(line, maximumBytes: 1 << 20),
               let row = try? doc.fields(["type", "sessionId", "customTitle", "sessionTitle", "message", "payload", "data", "isSidechain",
                                           "name", "callId", "arguments"]) else { return }

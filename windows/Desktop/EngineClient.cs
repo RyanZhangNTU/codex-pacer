@@ -76,7 +76,7 @@ internal sealed class EngineClient : IAsyncDisposable
             () => { connectionClosed = true; job?.Dispose(); });
     }
 
-    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false, bool demoCodexWindows = false, bool demoAlertSound = false, string? historyFixture = null)
+    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false, bool demoCodexWindows = false, bool demoAlertSound = false, string? historyFixture = null, bool demoUSD = false)
     {
         if (process != null) throw new InvalidOperationException("Engine already started.");
         this.crashLog = crashLog;
@@ -97,6 +97,7 @@ internal sealed class EngineClient : IAsyncDisposable
         };
         if (demo) start.ArgumentList.Add("--demo");
         if (demo && demoSubagents) start.ArgumentList.Add("--demo-subagents");
+        if (demo && demoUSD) start.ArgumentList.Add("--demo-usd");
         if (demo && demoCodexWindows) start.ArgumentList.Add("--demo-codex-windows");
         DemoAlertSound = demo && demoAlertSound;
         if (DemoAlertSound) start.ArgumentList.Add("--demo-alert-sound");

@@ -248,7 +248,11 @@ final class IslandModel: ObservableObject {
     var harnessCreditsAttention = HarnessCreditsNoticePolicy()
     var resetExpiryAttention = ResetExpiryNoticePolicy()
     /// Successive balance readings, for what the account was charged beyond this Mac.
-    var deepseekHistory = DeepSeekBalanceHistory()
+    var deepseekHistory = DeepSeekBalanceHistory() {
+        didSet {
+            if oldValue.currency != deepseekHistory.currency { historyRecorder?.setDeepSeekCurrency(deepseekCurrency) }
+        }
+    }
     /// Spend-spike notices stay quiet until this moment after "Not for an hour".
     var deepseekSpikeSnoozedUntil = Date.distantPast
     var deepseekFailureCount = 0
@@ -267,7 +271,11 @@ final class IslandModel: ObservableObject {
     var deepseekBalanceStarting = false
     @Published var deepseekStreamStatuses: [String: RuntimeStreamStatus] = [:]
     @Published var deepseekUsage = DeepSeekLocalUsage()
-    @Published var deepseekBalance: DeepSeekBalance?
+    @Published var deepseekBalance: DeepSeekBalance? {
+        didSet {
+            if oldValue?.currency != deepseekBalance?.currency { historyRecorder?.setDeepSeekCurrency(deepseekCurrency) }
+        }
+    }
     @Published var deepseekBalanceError: DeepSeekBalanceError?
     @Published var deepseekRefreshing = false
     @Published private(set) var selectedProvider: AgentProvider = .codex
@@ -374,6 +382,7 @@ final class IslandModel: ObservableObject {
             sourceNames: streamStatuses.compactMapValues(\.sourceName), showsDeepSeekTurnCost: showsDeepSeekTurnCost,
             progressRingProviders: progressRingProviders, pageSize: panelOptions.pageSize,
             showsDelegationRows: true)
+        options.deepseekCurrency = deepseekCurrency
         options.showContextLevel = panelOptions.showContextLevel
         options.hiddenTurnCredits = hiddenTurnCredits
         return options
@@ -1899,7 +1908,9 @@ final class IslandModel: ObservableObject {
     private var durableAccountScope: String?
     private var lastRemoteDiscovery = Date.distantPast
     // Only the real app installs a recorder. Demo, tests and diagnostics stay isolated.
-    var historyRecorder: HistoryRecorder?
+    var historyRecorder: HistoryRecorder? {
+        didSet { historyRecorder?.setDeepSeekCurrency(deepseekCurrency) }
+    }
     var historyImportSources: HistoryImportSources {
         var homes: [AgentProvider: [URL]] = [:]
         var cycles: [AgentProvider: QuotaCycleHistory] = [:]
@@ -3928,7 +3939,7 @@ final class IslandModel: ObservableObject {
         if demoArguments?.contains("--demo-antigravity") == true {
             localQuota[.antigravity] = DemoScenario.antigravityQuota(at: now)
         }
-        makeDeepSeekDemo()
+        makeDeepSeekDemo(currency: demoArguments?.contains("--demo-usd") == true ? .usd : .cny)
         configureHarnessAccounts()
         guard demoArguments != nil else { return }
         setDemoStage(demoArguments?.contains("--demo-cloud") == true ? .tool : .thinking)

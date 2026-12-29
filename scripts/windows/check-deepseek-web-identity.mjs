@@ -40,6 +40,25 @@ for (const encode of [value => value, JSON.stringify, value => JSON.stringify({ 
   checks++;
 }
 const storage = { getItem: key => key === 'userToken' ? first : null };
+const wallets = response();
+wallets.json = async () => ({ data: { biz_data: {
+  normal_wallets: [{ currency: 'USD', balance: '8' }, { currency: 'CNY', balance: '0' }],
+  bonus_wallets: [{ currency: 'USD', balance: 0.4 }]
+} } });
+for (const line of [null, '3.50']) {
+  const balanceAlert = { CNY: { enabled: true, alertBound: '10' } };
+  if (line) balanceAlert.USD = { enabled: true, alertBound: line };
+  const page = { getItem: key => key === '__appKit_userInfo' ? JSON.stringify({ balanceAlert }) : storage.getItem(key) };
+  const result = await summary(page, async () => wallets, webcrypto, TextEncoder);
+  assert.deepEqual(result.normal, ['0']);
+  assert.deepEqual(result.normalUSD, ['8']);
+  assert.deepEqual(result.bonusUSD, ['0.4']);
+  assert.equal(result.otherCurrency, false);
+  assert.equal(result.alertBound, '10');
+  assert.equal(result.alertEnabledUSD, !!line);
+  assert.equal(result.alertBoundUSD, line);
+  checks++;
+}
 assert.deepEqual(await summary({ getItem: () => null }, () => { throw new Error('must not fetch'); }, webcrypto, TextEncoder), { state: 'signedOut' }); checks++;
 assert.deepEqual(await summary(storage, async () => { throw new Error('synthetic offline'); }, webcrypto, TextEncoder), { state: 'offline' }); checks++;
 const challenge = response(); challenge.headers.get = () => 'challenge';

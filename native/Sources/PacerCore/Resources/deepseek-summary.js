@@ -27,10 +27,13 @@ try {
 } catch (error) { return { state: 'invalid' }; }
 if (stored('userToken') !== token) return { state: 'invalid' };
 const wallets = (list) => (Array.isArray(list) ? list : []);
-const cny = (list) => wallets(list).filter((w) => w && w.currency === 'CNY').map((w) => String(w.balance));
-const other = wallets(data.normal_wallets).concat(wallets(data.bonus_wallets)).some((w) => w && w.currency && w.currency !== 'CNY');
-const info = stored('__appKit_userInfo');
-const alert = info && info.balanceAlert && info.balanceAlert.CNY;
-return { state: 'ok', sessionFingerprint, normal: cny(data.normal_wallets), bonus: cny(data.bonus_wallets), otherCurrency: other,
+const amounts = (list, currency) => wallets(list).filter((w) => w && w.currency === currency).map((w) => String(w.balance));
+const other = wallets(data.normal_wallets).concat(wallets(data.bonus_wallets)).some((w) => w && w.currency && !['CNY', 'USD'].includes(w.currency));
+const alerts = stored('__appKit_userInfo')?.balanceAlert;
+const bound = (alert) => alert?.alertBound != null ? String(alert.alertBound) : null;
+return { state: 'ok', sessionFingerprint, otherCurrency: other,
+  normal: amounts(data.normal_wallets, 'CNY'), bonus: amounts(data.bonus_wallets, 'CNY'),
+  normalUSD: amounts(data.normal_wallets, 'USD'), bonusUSD: amounts(data.bonus_wallets, 'USD'),
   estimation: data.total_available_token_estimation == null ? null : String(data.total_available_token_estimation),
-  alertEnabled: !!(alert && alert.enabled), alertBound: alert && alert.alertBound != null ? String(alert.alertBound) : null };
+  alertEnabled: !!alerts?.CNY?.enabled, alertBound: bound(alerts?.CNY),
+  alertEnabledUSD: !!alerts?.USD?.enabled, alertBoundUSD: bound(alerts?.USD) };

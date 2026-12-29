@@ -4,6 +4,30 @@ import XCTest
 @testable import PacerCore
 
 final class DeepSeekWebBridgeTests: XCTestCase {
+    func testDollarReplyAndOptionalWalletSettings() throws {
+        let reply = DeepSeekWebReply(state: "ok", normal: ["0"], alertEnabled: true, alertBound: "10",
+                                     normalUSD: ["8"], bonusUSD: ["0.4"], alertEnabledUSD: true, alertBoundUSD: "3")
+        let balance = try reply.balance(at: date)
+        XCTAssertEqual(balance.currency, .usd)
+        XCTAssertEqual(balance.total, 8.4)
+        let source = EngineWalletSource(balance: balance, connected: true, ledger: .init(), titles: [:])
+        var settings = EngineDeepSeekSettings(mode: "budget", daily: 15)
+        var reminders = EngineReminderSettings(lowLine: 20, spikeLine: 8)
+        let automatic = source.wallet(at: date, configuration: settings, reminders: reminders)
+        XCTAssertNil(automatic.daily)
+        XCTAssertEqual(automatic.lowLine, 3)
+        XCTAssertEqual(automatic.spikeLimit, 1)
+        settings.dailyUSD = 5; reminders.lowLineUSD = 4; reminders.spikeLineUSD = 2
+        let wallet = source.wallet(at: date, configuration: settings, reminders: reminders)
+        XCTAssertEqual(wallet.daily?.limit, 5)
+        XCTAssertEqual(wallet.lowLine, 4)
+        XCTAssertEqual(wallet.spikeLimit, 2)
+        let shown = EngineWallet(wallet, at: date)
+        XCTAssertEqual(shown.currency, .usd)
+        XCTAssertEqual(shown.settings?.balanceText, "$8.40")
+        XCTAssertEqual(shown.compact, "$8.40")
+    }
+
     func testLoginRevokesOnlyOldContextAndRejectsItsLateReply() async throws {
         let capture = Capture(), at = date
         let bridge = DeepSeekWebBridge(now: { at }, output: { await capture.add($0) }); await bridge.setAvailable(true)

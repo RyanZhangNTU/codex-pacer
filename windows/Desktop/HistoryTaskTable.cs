@@ -48,7 +48,7 @@ internal sealed class HistoryTaskTable(HistoryFormat format)
         HistoryColumn.Time => usage.RunningMS > 0 ? format.Duration(usage.RunningMS) : "—",
         HistoryColumn.Tokens => format.TokensCell(usage.Tokens.Total),
         HistoryColumn.Value => format.Dollars(usage.ApiDollars),
-        HistoryColumn.Quota => usage.Cny == null && usage.Credits == null ? format.PercentCell(usage.EstimatedPoints) : format.Amount(usage),
+        HistoryColumn.Quota => usage.Cost == null && usage.Credits == null ? format.PercentCell(usage.EstimatedPoints) : format.Amount(usage),
         _ => ""
     };
     internal FrameworkElement ColumnNames(HistoryColumn[] columns, HistoryColumn? sorted = null, double end = Button)

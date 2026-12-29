@@ -149,6 +149,13 @@ extension EngineRuntime {
         failure(id: item.id, code: EngineHistoryFailure.historyCancelled.rawValue)
     }
 
+    func resetWalletHistoryQueries() {
+        for slot in [EngineHistorySlot.overview, .stats, .tasks, .task] {
+            cancelHistoryReads(slot, leaving: false)
+            historyQueries.commit(.init(), for: slot)
+        }
+    }
+
     func resetHistoryQueries(suspending: Bool = false) {
         forgetHistoryTitles()
         for slot in EngineHistorySlot.allCases { cancelHistoryReads(slot, leaving: true, stopObserver: suspending) }

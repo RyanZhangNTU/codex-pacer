@@ -625,10 +625,10 @@ struct HistoryOverviewBuilder {
                           bins: [HistoryOverviewBin], index: (Int) -> Int?) -> [HistorySpend] {
         var result: [HistorySpend] = []
         var providers = Set<AgentProvider>()
-        for day in days { for cell in day.cells where selected(cell.key) && (cell.usage.cny != nil || cell.usage.credits != nil) { providers.insert(cell.key.provider) } }
+        for day in days { for cell in day.cells where selected(cell.key) && (cell.usage.cost != nil || cell.usage.credits != nil) { providers.insert(cell.key.provider) } }
         for p in providers.sorted(by: HarnessRegistry.orderedBefore) {
             let wallet = HarnessRegistry.descriptor(for: p)?.balance == .wallet
-            func amount(_ u: HistoryUsage) -> Double? { wallet ? u.cny : u.credits }
+            func amount(_ u: HistoryUsage) -> Double? { wallet ? u.cost : u.credits }
             var values = Array(repeating: Double?.none, count: bins.count)
             var total: Double?, partial = false
             for day in days {
@@ -645,7 +645,7 @@ struct HistoryOverviewBuilder {
             for day in earlier { for cell in day.cells where cell.key.provider == p && selected(cell.key) { if let v = amount(cell.usage) { prior = (prior ?? 0) + v } } }
             let measured = values.indices.filter { values[$0] != nil }
             let highest = measured.max { (values[$0] ?? 0) < (values[$1] ?? 0) }
-            result.append(HistorySpend(provider: p, unit: wallet ? .cny : .credits, total: total, previous: earlier.isEmpty ? nil : prior ?? 0,
+            result.append(HistorySpend(provider: p, unit: wallet ? .init(query.deepseekCurrency) : .credits, total: total, previous: earlier.isEmpty ? nil : prior ?? 0,
                                        average: measured.isEmpty ? nil : total / Double(measured.count),
                                        highestAt: highest.map { bins[$0].start }, values: values, partial: partial))
         }
@@ -653,7 +653,8 @@ struct HistoryOverviewBuilder {
     }
 
     private func cache(_ days: [HistoryDayRollup]) -> HistoryCache? {
-        HistoryCache(days.map { $0.cache.filter { selected($0.provider, $0.project, $0.host) } }, hideProjectNames: query.hideProjectNames)
+        HistoryCache(days.map { $0.cache.filter { selected($0.provider, $0.project, $0.host) } },
+                     hideProjectNames: query.hideProjectNames, currency: query.deepseekCurrency)
     }
 }
 
@@ -663,6 +664,8 @@ extension HistoryRecorder {
     /// covers 53 weeks ending this week.
     package func overview(_ query: HistoryQuery, now: Date, calendar: Calendar = .current) async throws -> HistoryOverview {
         let expected = await currentEpoch()
+        var query = query
+        query.deepseekCurrency = expected.deepseekCurrency
         let bounds = HistoryBounds(query, calendar: calendar, now: now)
         var cal = calendar
         cal.firstWeekday = 2
@@ -688,7 +691,7 @@ extension HistoryOverview {
         let from = max(first, since).historyDate
         let interval = DateInterval(start: from, end: max(from, now))
         let rollups = HistoryRecorder.localDays(interval, calendar: calendar).map { day in
-            HistoryAnalytics(days: days, query: HistoryQuery(.day, anchor: day.start), now: now, calendar: calendar,
+            HistoryAnalytics(days: days, query: HistoryQuery(.day, anchor: day.start, deepseekCurrency: query.deepseekCurrency), now: now, calendar: calendar,
                              pricing: pricing, since: since).rollup()
         }
         return HistoryOverviewBuilder(query: query, bounds: bounds, calendar: calendar, now: now.historyMS,

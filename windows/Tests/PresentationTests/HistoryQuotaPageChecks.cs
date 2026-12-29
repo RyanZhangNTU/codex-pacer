@@ -255,6 +255,17 @@ internal static class HistoryQuotaPageChecks
                 disclosure.IsExpanded = true;
                 page.SnapshotChanged(host.Snapshot);
                 Check(AutomationProperties.GetName(view) == "Sample week" && disclosure.IsExpanded, "last seven days survive a snapshot");
+                if (provider == "deepseek")
+                {
+                    var current = host.Snapshot!;
+                    var dollars = current.Wallet! with { Currency = "usd", Symbol = "$" };
+                    host.Snapshot = current with { Wallet = dollars };
+                    page.SnapshotChanged(host.Snapshot);
+                    Check(host.Says("$86.40") && !host.Says("¥86.40"), "wallet currency changes at the same balance");
+                    host.Snapshot = current with { Wallet = dollars with { Balance = 1234 } };
+                    page.SnapshotChanged(host.Snapshot);
+                    Check(host.Says("$1.2k"), "thousands keep the wallet symbol");
+                }
             }
             page.Leave();
         }

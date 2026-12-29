@@ -161,6 +161,7 @@ public struct TaskPresentationOptions: Equatable, Sendable {
     public var hostApplications: [String: TaskHostLabel]
     public var sourceNames: [String: String]
     public var showsDeepSeekTurnCost: Bool
+    public var deepseekCurrency: DeepSeekCurrency = .cny
     /// Modules whose rows leave out the credits each turn used.
     public var hiddenTurnCredits: Set<AgentProvider> = []
     public var showContextLevel = true
@@ -207,7 +208,7 @@ public struct ActivityTaskRowPresentation: Sendable {
     public let peakCost: Bool
     public var costAccessibility: String? {
         guard let cost else { return nil }
-        if case .estimatedYuan? = activity.turnCharge { return L10n.text("deepseek.turn_cost_accessibility", cost) }
+        if case .estimated? = activity.turnCharge { return L10n.text("deepseek.turn_cost_accessibility", cost) }
         return cost
     }
     public let contextLevel: TaskContextLevel?
@@ -457,9 +458,10 @@ public struct ActivityTaskRowPresentation: Sendable {
         ratePlaceholder = phase == .running && activity.claudeCloud == nil && HarnessRegistry.descriptor(for: activity.provider)?.hasRateDisplay == true
             ? L10n.text("performance.awaiting_usage") : nil
         switch activity.turnCharge {
-        case .estimatedYuan(let total, let peak) where options.showsDeepSeekTurnCost:
-            cost = DeepSeekWallet.turnAmount(total)
-            peakCost = peak >= 0.005
+        case .estimated(let total, let peak, let usd, let peakUSD) where options.showsDeepSeekTurnCost:
+            let currency = options.deepseekCurrency
+            cost = DeepSeekWallet.turnAmount(currency == .usd ? usd : total, currency: currency)
+            peakCost = currency == .usd ? peakUSD >= 0.0005 : peak >= 0.005
         case .credits(let amount) where !options.hiddenTurnCredits.contains(activity.provider):
             cost = Self.creditAmount(amount)
             peakCost = false

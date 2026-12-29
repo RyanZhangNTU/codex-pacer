@@ -4,6 +4,7 @@ import PacerCore
 public struct MacAccountCredential: Codable, Sendable {
     public var token: String?
     public var alertBound: String?
+    public var alertBoundUSD: String?
     public var selectedAccount: String?
     public var cookies: [MacAccountCookie]
     public let userAgent: String?
@@ -11,10 +12,11 @@ public struct MacAccountCredential: Codable, Sendable {
     var browserOnly = false
     var browserUntil: Date?
 
-    public init(token: String? = nil, alertBound: String? = nil, selectedAccount: String? = nil,
+    public init(token: String? = nil, alertBound: String? = nil, alertBoundUSD: String? = nil, selectedAccount: String? = nil,
                 cookies: [MacAccountCookie] = [], userAgent: String? = nil) {
         self.token = token
         self.alertBound = alertBound
+        self.alertBoundUSD = alertBoundUSD
         self.selectedAccount = selectedAccount
         self.cookies = cookies
         self.userAgent = Self.validatedUserAgent(userAgent)
@@ -70,7 +72,8 @@ public final class MacNativeAccountSession<Value: Sendable> {
                             transport: @escaping ClaudeWebQuotaClient.Transport = MacNativeAccountHTTP.transport,
                             now: @escaping () -> Date = { Date() }) where Value == DeepSeekBalance {
         self.init(store: store, transport: transport, now: now, sendsCookies: false, makeRead: { credential, date in
-            NativeAccountRead(deepSeekToken: credential.token ?? "", alertBound: credential.alertBound, now: date)
+            NativeAccountRead(deepSeekToken: credential.token ?? "", alertBound: credential.alertBound,
+                              alertBoundUSD: credential.alertBoundUSD, now: date)
         }, project: { step, date in
             guard let wallet = step.wallet else { return .invalid }
             return .ready(try wallet.balance(at: date))

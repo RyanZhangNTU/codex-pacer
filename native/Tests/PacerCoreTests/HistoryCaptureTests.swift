@@ -602,9 +602,15 @@ final class HistoryCaptureTests: XCTestCase {
             usage: .init(input: 42, cacheRead: 18000, cacheWrite: 500, output: 100),
             firstChunkAt: start.addingTimeInterval(4), lastChunkAt: start.addingTimeInterval(6), hasText: true,
             hasReasoning: false, toolCalls: 1)))
-        send(7, .toolCall(turn: 2, call: "c", kind: .search("search")))
+        send(7, .toolCall(turn: 2, call: "c", kind: .search(queries: 1)))
+        guard case .tool(let opening) = state.history?.rows.last?.fact else { return XCTFail("Missing tool call") }
+        XCTAssertNil(opening.costNanoCNY)
         send(8, .jobStarted(id: "j", owner: thread, rootCall: "c"))
-        send(9, .toolResult(call: "c")); send(10, .turnEnd(turn: 2, outcome: .completed))
+        send(9, .toolResult(call: "c"))
+        guard case .tool(let result) = state.history?.rows.last?.fact else { return XCTFail("Missing tool result") }
+        XCTAssertEqual(result.end, start.addingTimeInterval(9).historyMS)
+        XCTAssertEqual(result.costNanoCNY, 5_000_000)
+        send(10, .turnEnd(turn: 2, outcome: .completed))
         send(11, .jobSettled(id: "j", owner: thread))
         _ = state.finishSettledWaits(now: start.addingTimeInterval(35))
         state.publishHistory(); await recorder.flush()

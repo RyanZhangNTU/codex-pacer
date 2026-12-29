@@ -82,6 +82,8 @@ internal sealed record HistoryUsage
     public HistoryTokenBreakdown Tokens { get; init; } = new();
     public bool Partial { get; init; }
     public double? Cny { get; init; }
+    public double? Usd { get; init; }
+    internal double? Cost => Usd ?? Cny;
     public double? Credits { get; init; }
     public HistoryShare Share { get; init; } = new();
     public HistoryValue Api { get; init; } = new();
@@ -119,7 +121,10 @@ internal sealed record HistoryProjectStat(string Project, string? Host, HistoryU
 internal sealed record HistorySaving(string Provider, double Saved, double? Previous);
 internal sealed record HistorySpend(string Provider, string Unit, double Total, double? Previous, double? Average,
     long? HighestAt, double?[] Values, bool Partial);
-internal sealed record HistoryCacheCost(string Provider, double? Points, double? Cny, string? Group = null);
+internal sealed record HistoryCacheCost(string Provider, double? Points, double? Cny, string? Group = null, double? Usd = null)
+{
+    internal double? Cost => Usd ?? Cny;
+}
 internal sealed record HistoryCache(int Automatic, string? TopProject, string? TopHost, int? TopCount,
     int Rewrites, int Eligible, HistoryCacheCost[] Extra);
 internal sealed record HistoryInsight(string Kind, string Severity, string? Provider, string? Model, int? WindowMinutes,

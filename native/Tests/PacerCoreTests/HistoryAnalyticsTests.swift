@@ -570,6 +570,13 @@ final class HistoryAnalyticsTests: XCTestCase {
         let page = try source([c,d], q).periodPage()
         XCTAssertEqual(page.summary.spending.first { $0.unit == .credits }?.total, 2.5)
         XCTAssertEqual(page.summary.spending.first { $0.unit == .cny }?.total, 0.125)
+        d.requests["x"]?.model = "deepseek-v4-pro-2026"
+        q.deepseekCurrency = .usd
+        let dollars = try source([c,d], q).periodPage()
+        XCTAssertEqual(dollars.summary.spending.first { $0.unit == .credits }?.total, 2.5)
+        XCTAssertEqual(try XCTUnwrap(dollars.summary.spending.first { $0.unit == .usd }?.total), 0.01835, accuracy: 1e-12)
+        XCTAssertNil(dollars.summary.usage?.cny)
+        q.deepseekCurrency = .cny
         q.provider = .deepseek; q.metric = .quota; q.hideProjectNames = true
         let filtered = try source([c,d], q).periodPage()
         XCTAssertFalse(filtered.summary.quotaEnabled); XCTAssertEqual(filtered.summary.metric, .time)
@@ -633,6 +640,11 @@ final class HistoryAnalyticsTests: XCTestCase {
         let cache = try source([ds], q).periodPage().cache
         let multiplier = DeepSeekPricing.isPeak(at: (monday + 3703000).historyDate) ? 2.0 : 1.0
         XCTAssertEqual(try XCTUnwrap(cache?.extra.first?.cny), multiplier * 0.0147, accuracy: 1e-9)
+        var usd = q
+        usd.deepseekCurrency = .usd
+        let dollarCache = try source([ds], usd).periodPage().cache
+        XCTAssertEqual(try XCTUnwrap(dollarCache?.extra.first?.usd), multiplier * 0.002205, accuracy: 1e-9)
+        XCTAssertNil(dollarCache?.extra.first?.cny)
     }
 
     func testInsightsUseComparableMeasurementsThresholdsAndThreeLineLimit() throws {

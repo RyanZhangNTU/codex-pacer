@@ -221,7 +221,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         codexApprovalReviewer?.kind == .auto && codexApprovalReviewer?.turn == turnID
     }
     enum Charge: Equatable, Sendable {
-        case estimatedYuan(total: Double, peak: Double)
+        case estimated(total: Double, peak: Double, usd: Double, peakUSD: Double)
         case credits(Double)
     }
     private struct TurnCharge: Equatable, Sendable {
@@ -237,18 +237,26 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     /// DeepSeek's estimated cost of the current turn in CNY, from local token
     /// counts and the published price list; the platform bill is authoritative.
     public var turnCost: Double? {
-        guard case .estimatedYuan(let total, _)? = turnCharge else { return nil }
+        guard case .estimated(let total, _, _, _)? = turnCharge else { return nil }
         return total
     }
     /// The part of `turnCost` billed at the doubled peak price.
     public var turnPeakCost: Double? {
-        guard case .estimatedYuan(_, let peak)? = turnCharge else { return nil }
+        guard case .estimated(_, let peak, _, _)? = turnCharge else { return nil }
         return peak
     }
-    mutating func setTurnCost(_ value: Double, peak: Double = 0, turnID: String) {
+    public var turnCostUSD: Double? {
+        guard case .estimated(_, _, let usd, _)? = turnCharge else { return nil }
+        return usd
+    }
+    public var turnPeakCostUSD: Double? {
+        guard case .estimated(_, _, _, let peak)? = turnCharge else { return nil }
+        return peak
+    }
+    mutating func setTurnCost(_ value: Double, peak: Double = 0, usd: Double = 0, peakUSD: Double = 0, turnID: String) {
         guard provider == .deepseek, value.isFinite, value >= 0, self.turnID == turnID else { return }
         let peakCost = peak.isFinite ? min(value, max(0, peak)) : 0
-        reportedCharge = TurnCharge(turnID: turnID, amount: .estimatedYuan(total: value, peak: peakCost))
+        reportedCharge = TurnCharge(turnID: turnID, amount: .estimated(total: value, peak: peakCost, usd: usd, peakUSD: peakUSD))
     }
     mutating func setTurnCredits(_ value: Double, turnID: String) {
         guard (0...1_000_000).contains(value), self.turnID == turnID else { return }

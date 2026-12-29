@@ -131,9 +131,8 @@ public enum CompactWarningPresentation {
             result.append(item)
         }
         if enabled.contains(.deepseek), let wallet {
-            let label = wallet.kind == .spike ? L10n.text("warning.label.spike") : wallet.label
-            result.append(.init(kind: .init(wallet.kind), provider: "deepseek", solid: wallet.solid, label: label,
-                symbol: label == nil ? wallet.symbol : nil, help: wallet.help))
+            result.append(.init(kind: .init(wallet.kind), provider: "deepseek", solid: wallet.solid, label: wallet.label,
+                symbol: wallet.label == nil ? wallet.symbol : nil, help: wallet.help))
         }
         return Self.ordered(result)
     }
