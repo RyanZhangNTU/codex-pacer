@@ -353,6 +353,16 @@ final class DeepSeekActivityTests: XCTestCase {
         XCTAssertFalse(DeepSeekPricing.isOfficial(provider: "openrouter"))
     }
 
+    func test2027HolidayPricing() throws {
+        let holiday = try XCTUnwrap(SessionActivity.parseDate("2027-02-12T10:00:00+08:00"))
+        let makeUpSunday = try XCTUnwrap(SessionActivity.parseDate("2027-02-14T10:00:00+08:00"))
+        let monday = try XCTUnwrap(SessionActivity.parseDate("2027-02-15T10:00:00+08:00"))
+        XCTAssertFalse(DeepSeekPricing.isPeak(at: holiday))
+        XCTAssertFalse(DeepSeekPricing.isPeak(at: makeUpSunday))
+        XCTAssertTrue(DeepSeekPricing.isPeak(at: monday))
+        XCTAssertEqual(DeepSeekPricing.holidays.filter { $0.hasPrefix("2027-") }.count, 18)
+    }
+
     func testHolidayCalendarCoversTheCurrentBeijingYear() {
         XCTAssertTrue(DeepSeekPricing.holidays.allSatisfy { Int($0.prefix(4)).map { $0 <= DeepSeekPricing.calendarYear } == true },
             "Listed holidays cannot extend past calendarYear")

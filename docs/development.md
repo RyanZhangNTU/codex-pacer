@@ -419,7 +419,7 @@ Owned background jobs (`job/registered`, `job/settled`, read through `JSONFieldV
 
 ### Cost
 
-Off-peak prices per million tokens (cache hit, miss, output) are ¥0.02/1/4 or $0.003/0.15/0.60 for `deepseek-flash` and ¥0.15/4.5/13.5 or $0.022/0.66/1.98 for `deepseek-v4-pro`. Token prices double on Beijing weekdays 09:00–12:00 and 14:00–18:00. Weekends and the 2026 public holidays are off-peak and make-up working days count as weekends; later years have no calendar yet. `web_search`, `web_fetch`, `search` and `fetch` calls add ¥0.005 or $0.00075 each from 2026-11-01. Only Harness's own providers (`deepseek`, `deepseek-account`, `deepseek-official`, `deepseek-api-key`, or none) are priced; unknown models have no cost.
+Off-peak prices per million tokens (cache hit, miss, output) are ¥0.02/1/4 or $0.003/0.15/0.60 for `deepseek-flash` and ¥0.15/4.5/13.5 or $0.022/0.66/1.98 for `deepseek-v4-pro`. Token prices double on Beijing weekdays 09:00–12:00 and 14:00–18:00. Weekends, including make-up working days, and public holidays in 2026 and 2027 are off-peak. `web_search`, `web_fetch`, `search` and `fetch` calls add ¥0.005 or $0.00075 each from 2026-11-01. Only Harness's own providers (`deepseek`, `deepseek-account`, `deepseek-official`, `deepseek-api-key`, or none) are priced; unknown models have no cost.
 
 `DeepSeekSpendLedger` records both estimates once per response ID for eight days, under its root session (following `parentSession` up to eight levels), so sub-agent spend counts toward the root task within the parent turn's observed times. `deepseekShowsTurnCost` (default on) shows the turn's estimate before the model name.
 
