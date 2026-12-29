@@ -415,7 +415,7 @@ internal static class DisplayWindowChecks
         var right = new DisplayMonitor(physical.Handle, "qa-places-right", "QA Right", "QA2", rb, Work(rb), false);
         var topology = new MutableDisplayTopology(left, right);
         await using var engine = new DisplayEngine();
-        Point Center(DisplayMonitor display) => new((display.Work.Left + display.Work.Right) / 2, (display.Work.Top + display.Work.Bottom) / 2);
+        System.Windows.Point Center(DisplayMonitor display) => new((display.Work.Left + display.Work.Right) / 2, (display.Work.Top + display.Work.Bottom) / 2);
         var pointer = Center(right);
         int reads = 0;
         var window = new IslandWindow(engine.Client, true, false, animationOverride: false, displayTopologyFactory: () => topology)
@@ -482,7 +482,7 @@ internal static class DisplayWindowChecks
             Check(reads == before, "A single display skips the pointer read");
             topology.Set(left, right);
             await Until(() => window.SelectedDisplay.Display == right && current.IslandPlacement == top, "Reconnection samples the pointer");
-            window.BeginMoveGesture(pointer, new Point(.5, .5), window.Header);
+            window.BeginMoveGesture(pointer, new(.5, .5), window.Header);
             pointer = Center(left);
             Check(window.MovePointerTo(pointer), "The drag crosses to another display");
             window.FollowPointer();
