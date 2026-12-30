@@ -33,7 +33,7 @@ Pacer keeps an eye on every task for you, so you stay focused and get more done.
 
 [Features](#features) · [Supported agents](#supported-agents) · [Install](#install) · [User Guide](docs/guide.md) · [Community](#community) · [简体中文](README.zh-CN.md)
 
-<p><img src="docs/assets/readme-hero.png" width="100%" alt="Codex Pacer in the Mac menu bar with sample data: the task count and total speed beside the system icons, and the task list open below with tasks from Antigravity, DeepSeek, Codex on an SSH host and Claude Code, each with a progress ring, speed and model"></p>
+<p><img src="docs/assets/readme-hero.png" width="100%" alt="Codex Pacer in the Mac menu bar with sample data: the task count and total speed beside the system icons, and the task list open below with running tasks from Antigravity, Claude Code and Codex on an SSH host, each with a progress ring, speed and model, and a finished DeepSeek task"></p>
 
 </div>
 
@@ -66,6 +66,42 @@ Every agent's tasks share one list, whether they run on this computer, an SSH ho
 
 <p><img src="docs/assets/readme-switch.png" width="100%" alt="Clicking the Claude task in Pacer's list brings its conversation window to the front"></p>
 
+## Your usage by day, model and project
+
+Pacer keeps each task's time, tokens and speed, and **Stats** sums them up. You can import work from before you installed Pacer. Everything stays on your computer.
+
+<p><img src="docs/assets/readme-stats.png" width="100%" alt="Pacer's Stats page with sample data: tokens, API value, quota used, task time and cache hit rate for the last 7 days, and a bar chart of API value per day for Codex, Claude and Antigravity"></p>
+
+## Compare how fast each model is
+
+See each model's speed day by day, whether it got faster or slower than last week, and which hours are fastest. Fast mode has its own numbers, and so does the wait for the first token.
+
+<p><img src="docs/assets/readme-speed.png" width="100%" alt="Models and speed, with sample usage and speeds measured in real work: Astra 6.3's median speed and the range of most requests on each of the last 7 days, above a table comparing tokens, API value, speed and time to first token for Astra 6.3, Astra 6.3 in Fast mode, Opus, Gemini, Sonnet and Haiku"></p>
+
+## Open a task to see every step
+
+One timeline shows when the model was replying, how long each command ran, how fast it went, and how the context filled up and was compacted. Click any request for its time, tokens and cache hit rate.
+
+<p><img src="docs/assets/readme-task.png" width="100%" alt="A Codex task's page with sample data: its time, tokens, API value, quota used, speed and cache hit rate, then a timeline of your messages, the model, tools, speed, context and output, with two automatic compactions marked on the context chart and request 20 selected below"></p>
+
+## Your activity over the year
+
+The brighter the day, the longer your tasks ran. Click a day to see what you worked on.
+
+<p><img src="docs/assets/readme-activity.png" width="100%" alt="The activity calendar with sample data: one square per day from February to December, brighter with more task time"></p>
+
+## What your weekly limit is worth
+
+Codex, Claude and Antigravity only show you a percentage. From your own usage, Pacer estimates what the whole week is worth in API value, and how many tokens of the newest models that is.
+
+<p><img src="docs/assets/readme-limit.png" width="100%" alt="An estimate of Claude's weekly limit with sample data: the API value of each 1% of quota on the left, and on the right about $99 per week with the matching tokens for Fable 5.2, Opus 5.6 and Sonnet 5.6"></p>
+
+## See what each task uses
+
+**Overview** lists every running task: what it's doing, and the tokens, API value and quota it has used this turn. Subagents and Codex runs sit below their task.
+
+<p><img src="docs/assets/readme-overview.png" width="100%" alt="Pacer's Overview with sample data: today's tokens, API value, quota used, task time and cache hits, then two running tasks with their time, tokens, API value, quota used, speed and model; one waits for approval, the other has two Codex runs below it"></p>
+
 ## How much is left, and how fast it's going
 
 Each quota is one ring: the 5-hour window on top, the week below. A tick marks an even pace, so you know early when you're using it too fast. DeepSeek balance, WorkBuddy credits and Antigravity quota are here too.
@@ -85,20 +121,6 @@ Subagents from Claude Code, Codex and Antigravity sit under their task, each wit
 Turn on **Claude calls Codex** in **Settings → Collaboration**, then just ask Claude, for example "have Codex review this change". Each Codex run shows under the Claude task that started it, with its own progress, speed and model.
 
 <p><img src="docs/assets/readme-collab.png" width="100%" alt="A Claude task with two Codex runs under it, a review and a task, each with its own progress ring, speed and model"></p>
-
-## See what each task uses
-
-**Overview** lists every running task: what it's doing, and the tokens, API value and quota it has used this turn. Subagents and Codex runs sit below their task.
-
-<p><img src="docs/assets/readme-overview.png" width="100%" alt="Pacer's Overview with sample data: today's tokens, API value, quota used, task time and cache hits, then two running tasks with their time, tokens, API value, quota used, speed and model; one waits for approval, the other has two Codex runs below it"></p>
-
-## Your usage by day, model and project
-
-Pacer keeps each task's time, tokens and speed, and **Stats** sums them up. You can import work from before you installed Pacer. Everything stays on your computer.
-
-<p><img src="docs/assets/readme-stats.png" width="100%" alt="Pacer's Stats page with sample data: tokens, API value, quota used, task time and cache hit rate for the last 7 days, and a bar chart of API value per day for Codex, Claude and Antigravity"></p>
-
-**How much is your weekly limit worth?** From your own usage, **Quota** estimates it for Codex, Claude and Antigravity, in API value and in tokens.
 
 ## Put it anywhere, make it yours
 
