@@ -2,10 +2,17 @@ import AppKit
 import PacerCore
 import SwiftUI
 
+private struct IslandLayoutProbeKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     /// True inside the hidden copy that measures the collapsed row, which must
     /// size like the real row without running its own animations.
-    @Entry var islandLayoutProbe = false
+    var islandLayoutProbe: Bool {
+        get { self[IslandLayoutProbeKey.self] }
+        set { self[IslandLayoutProbeKey.self] = newValue }
+    }
 }
 
 /// One quota value that takes turns between providers, each a number with its

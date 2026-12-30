@@ -132,9 +132,17 @@ package struct LocalHarnessDefinition: Sendable {
     package var connectorsPath: String?
     package var progressConfigFile: String?
     package var installsProgressPlugin = false
+    /// OpenCode V2 loads one owned server plugin from its config folder. It
+    /// carries both the progress tool and the attention journal.
+    package var installsOpenCodePlugin = false
+    /// Any Pacer-owned plugin installed through the shared setup queue.
+    package var installsOwnedPlugin: Bool { installsProgressPlugin || installsOpenCodePlugin }
 
     package func progressTarget(dataHome: URL, reporter: String, enabled: Bool,
                                 userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> LocalHarnessProgressSetup.Target? {
+        if installsOpenCodePlugin {
+            return .init(openCodeProfile: userHome, dataHome: dataHome, reporter: reporter, enabled: enabled)
+        }
         if installsProgressPlugin {
             return .init(pluginProfile: userHome, reporter: reporter, enabled: enabled)
         }
@@ -195,11 +203,15 @@ package struct LocalHarnessIO: Sendable {
     let antigravityCLIHome: URL?
     /// SSH for Antigravity's App and CLI folders on hosts; nil reads none.
     let antigravityRemote: AntigravityRemoteIO?
+    /// OpenCode's CLI bridge for Go usage limits; nil disables that quota source.
+    let openCode: (any OpenCodeLocalHost)?
 
     package init(files: any PlatformFileSystem, events: any ActivityFileEvents, antigravity: (any AntigravityLocalHost)? = nil,
-                 antigravityCLIHome: URL? = nil, antigravityRemote: AntigravityRemoteIO? = nil, now: @escaping @Sendable () -> Date) {
+                 antigravityCLIHome: URL? = nil, antigravityRemote: AntigravityRemoteIO? = nil,
+                 openCode: (any OpenCodeLocalHost)? = nil, now: @escaping @Sendable () -> Date) {
         self.files = files; self.events = events; self.now = now; self.antigravity = antigravity
         self.antigravityCLIHome = antigravityCLIHome; self.antigravityRemote = antigravityRemote
+        self.openCode = openCode
     }
 }
 
@@ -293,7 +305,8 @@ package struct LocalHarnessMonitors: Sendable {
         if let monitor = monitors[id] { return monitor }
         let events = HarnessWatchBudget.Events(provider: id, underlying: io.events, budget: budget)
         let monitor = definition.makeMonitor(.init(files: io.files, events: events, antigravity: io.antigravity,
-                                                   antigravityCLIHome: io.antigravityCLIHome, antigravityRemote: io.antigravityRemote, now: io.now))
+                                                   antigravityCLIHome: io.antigravityCLIHome, antigravityRemote: io.antigravityRemote,
+                                                   openCode: io.openCode, now: io.now))
         monitors[id] = monitor
         return monitor
     }

@@ -524,8 +524,8 @@ struct QuotaProviderStatusView: View {
         let status = QuotaConnectionPresentation(provider: provider, snapshot: model.providerQuota(provider),
             error: model.providerQuotaError(provider), refreshing: model.providerRefreshing(provider))
         VStack(spacing: 6) {
-            if let groups = provider.quotaGroups, model.fullQuota(provider) != nil {
-                Text(groups.name(model.selectedGroup(provider, groups))).font(.system(size: 11)).foregroundStyle(PacerPalette.secondary)
+            if let caption = model.providerQuotaLabel(provider) {
+                Text(caption).font(.system(size: 11)).foregroundStyle(PacerPalette.secondary)
             }
             if status.state == .error, let error = status.message {
                 Text(error).font(.system(size: 11)).foregroundStyle(PacerPalette.attention)

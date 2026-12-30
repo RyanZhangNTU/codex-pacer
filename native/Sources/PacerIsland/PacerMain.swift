@@ -452,6 +452,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
             return showDemoDestination(title: L10n.text("demo.chat_title")) { DemoConversationView(activity: activity, onReturn: $0) }
         }
+        if activity.provider == .opencode {
+            guard model.canOpen(activity) else { return .failed(L10n.text("activity.open_failed")) }
+            let openCodeHome = model.localHarnessHome(.opencode)
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/opencode", isDirectory: true)
+            let outcome = await OpenCodeConversationOpener.open(activity, openCodeHome: openCodeHome,
+                                                               recordedHost: model.hostApplication(for: activity))
+            if case .failed = outcome { return outcome }
+            model.close()
+            return outcome
+        }
         if activity.provider == .antigravity, let session = activity.threadID, AntigravitySession.isCLI(session) {
             // A CLI task opens in the terminal running agy, never in the app.
             guard activity.sourceHostID == nil, let cliHome = model.antigravityCLIHome else {

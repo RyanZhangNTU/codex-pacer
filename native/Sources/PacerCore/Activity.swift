@@ -1545,6 +1545,15 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         rememberRate()
     }
 
+    /// OpenCode reports cumulative generated tokens per request, including
+    /// Pacer's bounded estimate from streaming text lengths. Feeds the same
+    /// output-rate meter as the other local monitors.
+    mutating func observeOpenCodeOutput(total: Int, at date: Date) {
+        guard provider == .opencode, phase == .running, total >= 0, total <= 1_000_000_000 else { return }
+        outputRate.observe(totalOutput: total, at: date)
+        rememberRate()
+    }
+
     public mutating func markSourceUnavailable() { markUnconfirmed() }
 
     /// An initial log/spool baseline is historical even when it contains live-shaped events.

@@ -38,7 +38,7 @@ extension SessionActivity {
     /// A task whose app Pacer finds from the process running it: a terminal or
     /// another embedding app. An Antigravity CLI task runs in a terminal.
     package var tracksHostApplication: Bool {
-        provider == .claude || launchedByEmbeddingApp || (provider == .antigravity && AntigravitySession.isCLI(threadID))
+        provider == .claude || (provider == .opencode && parentThreadID == nil) || launchedByEmbeddingApp || (provider == .antigravity && AntigravitySession.isCLI(threadID))
     }
 }
 

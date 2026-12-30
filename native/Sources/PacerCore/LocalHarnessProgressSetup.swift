@@ -34,6 +34,7 @@ package enum LocalHarnessProgressSetup {
 
     package struct Target: Equatable, Sendable {
         package let pluginProfile: URL?
+        package let openCodeProfile: URL?
         package let home: URL
         let configFile: String
         let ruleDirectory: String?
@@ -42,13 +43,25 @@ package enum LocalHarnessProgressSetup {
 
         package init(home: URL, configFile: String, reporter: String, enabled: Bool, ruleDirectory: String? = nil) {
             self.pluginProfile = nil
+            self.openCodeProfile = nil
             self.home = home; self.configFile = configFile; self.reporter = reporter; self.enabled = enabled; self.ruleDirectory = ruleDirectory
         }
 
         package init(pluginProfile: URL, reporter: String, enabled: Bool) {
             self.pluginProfile = pluginProfile
+            self.openCodeProfile = nil
             self.home = pluginProfile.appendingPathComponent(".gemini/config", isDirectory: true)
             self.configFile = "mcp_config.json"
+            self.ruleDirectory = nil
+            self.reporter = reporter
+            self.enabled = enabled
+        }
+
+        package init(openCodeProfile: URL, dataHome: URL, reporter: String, enabled: Bool) {
+            self.pluginProfile = openCodeProfile
+            self.openCodeProfile = openCodeProfile
+            self.home = dataHome
+            self.configFile = ""
             self.ruleDirectory = nil
             self.reporter = reporter
             self.enabled = enabled
@@ -124,6 +137,11 @@ package enum LocalHarnessProgressSetup {
                              prepare: (@Sendable (URL) async -> CodexProgressCommand?)? = nil,
                              owns: @Sendable (String, [String], URL) -> Bool = { _, _, _ in false }) async -> State? {
         await ticket.waitForPrevious()
+        if let profile = ticket.target.openCodeProfile {
+            guard let storage = storage as? any ProgressPluginStorage else { return State(.failed) }
+            return OpenCodeProgressPlugin(profile: profile, home: ticket.target.home, enabled: ticket.target.enabled,
+                                          storage: storage).sync()
+        }
         if ticket.target.pluginProfile != nil {
             guard let storage = storage as? any ProgressPluginStorage else { return State(.failed) }
             let plugin = AntigravityProgressPlugin(target: ticket.target, storage: storage)

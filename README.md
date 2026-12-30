@@ -149,6 +149,7 @@ All of them get the progress ring, alerts, speed and model.
 | **DeepSeek Harness** | App, CLI | Balance, today's spend by the hour, budgets, estimated cost of each turn |
 | **WorkBuddy** | WorkBuddy and WorkBuddy AI | Monthly and extra credits, expiry reminders, credits of each turn |
 | **Antigravity** | App, CLI, SSH | Short-term and weekly quota by model group |
+| **OpenCode** | Local OpenCode V2 tasks and subagents | Go plan 5-hour and weekly quota |
 
 <sub>¹ On Windows.</sub>
 

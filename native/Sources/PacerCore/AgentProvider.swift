@@ -15,12 +15,14 @@ public struct AgentProvider: RawRepresentable, Hashable, CaseIterable, Codable, 
     public static let antigravity = Self(registeredID: "antigravity")
     public static let workbuddy = Self(registeredID: "workbuddy")
     public static let workbuddyAI = Self(registeredID: "workbuddy-ai")
+    public static let opencode = Self(registeredID: "opencode")
     public static var allCases: [Self] { HarnessRegistry.ids }
 
     public var id: String { rawValue }
     package var quotaGroups: HarnessQuotaGroups? { HarnessRegistry.descriptor(for: self)?.quotaGroups }
     package var opensApplicationForTasks: Bool {
-        HarnessRegistry.localHarnesses.contains { $0.descriptor.id == self && $0.conversationScheme == nil }
+        guard self != .opencode else { return false }
+        return HarnessRegistry.localHarnesses.contains { $0.descriptor.id == self && $0.conversationScheme == nil }
     }
     package var taskOpenLabel: String {
         opensApplicationForTasks ? L10n.text("activity.open_app", displayName) : L10n.text("common.open_chat")

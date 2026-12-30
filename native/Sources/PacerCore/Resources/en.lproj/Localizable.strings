@@ -1914,6 +1914,17 @@
 "collab.intro.demo.codex_model" = "Sol 6.2 high";
 
 "module.antigravity.summary" = "See Antigravity tasks, subagents and remaining quota.";
+"module.opencode.summary" = "See OpenCode tasks, subagents, progress and Go quota.";
+"welcome.module.opencode_missing" = "OpenCode not found";
+"main.search.opencode" = "OpenCode task subagent approval question progress ring model quota speed folder Go";
+"panel.block.opencode" = "OpenCode Go quota";
+"panel.block_detail.opencode" = "See how much of your OpenCode Go 5-hour and weekly allowance is left.";
+"opencode.progress_ring_help" = "Keep Pacer’s OpenCode plugin loaded to see progress around each task and let Pacer show when OpenCode needs you.";
+"activity.opencode_host_missing" = "OpenCode isn’t running in a terminal Pacer can identify, and OpenCode Desktop isn’t installed.";
+"opencode.quota.signed_out" = "Sign in to OpenCode to show your Go quota.";
+"opencode.quota.no_plan" = "This OpenCode account has no active Go plan.";
+"opencode.quota.unavailable" = "Pacer couldn’t read your OpenCode Go quota.";
+"opencode.quota.timed_out" = "OpenCode took too long to answer.";
 "welcome.module.antigravity_missing" = "Antigravity not found";
 "main.search.antigravity" = "Google Antigravity tasks subagents approval questions progress ring model quota speed folder";
 "panel.block.antigravity" = "Antigravity quota";
