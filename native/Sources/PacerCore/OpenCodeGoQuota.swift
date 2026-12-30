@@ -146,6 +146,7 @@ package actor OpenCodeGoQuotaCoordinator: LocalHarnessQuotaCoordinator {
                         state.snapshot = raw; state.error = nil; state.failures = 0
                         state.warning = L10n.text("quota.no_identity")
                         completed = state
+                        completed.refreshing = false
                         if current { await output(completed, []) }
                         return
                     }
@@ -186,6 +187,10 @@ package actor OpenCodeGoQuotaCoordinator: LocalHarnessQuotaCoordinator {
             if state.snapshot == nil { state.error = L10n.text("opencode.quota.unavailable") }
             completed = state
         }
+        // `state.refreshing` is still true until `defer` runs; every terminal
+        // publication must explicitly clear it, including success paths.
+        completed = state
+        completed.refreshing = false
         if current { await output(completed, delivery) }
     }
 

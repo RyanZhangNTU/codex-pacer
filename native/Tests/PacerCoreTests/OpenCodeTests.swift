@@ -87,6 +87,42 @@ final class OpenCodeTests: XCTestCase {
         XCTAssertEqual(L10n.text("panel.block.opencode", language: .english), "OpenCode Go quota")
     }
 
+    private struct FixedHost: OpenCodeLocalHost {
+        let outcome: OpenCodeCommandOutcome
+        func runOpenCode(_ arguments: [String], timeout: TimeInterval) async -> OpenCodeCommandOutcome { outcome }
+    }
+
+    private actor QuotaOutput {
+        var states: [LocalHarnessQuotaState] = []
+        func receive(_ state: LocalHarnessQuotaState) { states.append(state) }
+    }
+
+    func testQuotaRefreshAlwaysPublishesIdleAfterSuccessAndFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("opencode-quota-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let credential = DeepSeekHistoryCredential(loadSalt: { Data(repeating: 7, count: 32) }, saveSalt: { _ in })
+        let store = QuotaHistoryStore(directory: root.appendingPathComponent("history"))
+        let data = goJSON(), now = self.now
+        let success = QuotaOutput()
+        let coordinator = OpenCodeGoQuotaCoordinator(host: FixedHost(outcome: .output(data, status: 0)), home: root,
+            credential: credential, history: store, now: { now }) { state, _ in await success.receive(state) }
+        await coordinator.refresh(expanded: true, force: true)
+        let states = await success.states
+        XCTAssertGreaterThanOrEqual(states.count, 1)
+        XCTAssertEqual(states.map(\.refreshing), [true, false], "a finished refresh must clear the busy state")
+        XCTAssertEqual(states.last?.snapshot?.buckets.first?.name, "Go")
+        XCTAssertNil(states.last?.error)
+
+        let failed = QuotaOutput()
+        let failing = OpenCodeGoQuotaCoordinator(host: FixedHost(outcome: .timedOut), home: root, credential: credential,
+            history: store, now: { now }) { state, _ in await failed.receive(state) }
+        await failing.refresh(expanded: true, force: true)
+        let failedStates = await failed.states
+        XCTAssertEqual(failedStates.last?.refreshing, false)
+        XCTAssertEqual(failedStates.last?.failures, 1)
+    }
+
     // MARK: Plugin journal
 
     private func parse(_ json: String) -> OpenCodeJournalRecord? { OpenCodeJournal.parse(Data(json.utf8)) }
