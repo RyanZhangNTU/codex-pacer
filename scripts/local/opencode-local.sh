@@ -109,7 +109,13 @@ fi
 # (the .app root), while the release script copies the bundle into Contents/Resources.
 # Keep both for this local ad-hoc build; no full Xcode installation is required.
 ditto --norsrc --noextattr "$RESOURCE_BUNDLE" "$APP/CodexPacerIsland_PacerCore.bundle"
-codesign --force --sign - "$APP" >/dev/null 2>&1
+# codesign exits 1 with "unsealed contents present in the bundle root" for this
+# local-only resource placement, but still writes a usable ad-hoc signature.
+codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+if ! codesign -dv "$APP" >/dev/null 2>&1; then
+    echo "error: ad-hoc signing the local app failed" >&2
+    exit 1
+fi
 if [ "${PACER_LOCAL_BUILD_ONLY:-0}" = 1 ]; then
     echo "App: $APP"
     KEEP_WORKTREE=1
