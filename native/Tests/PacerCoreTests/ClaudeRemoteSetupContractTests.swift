@@ -11,6 +11,19 @@ final class ClaudeRemoteSetupContractTests: XCTestCase {
     private let success = #"{"hooksConfigured":true,"telemetryConfigured":true,"statusLineConfigured":true,"telemetryConflict":false,"telemetryConflictReason":"none"}"#
     private var target: RemoteActivityTarget { RemoteActivityTarget(id: "fixture-host", name: "Fixture", alias: "fixture-host", home: "/private-codex-home") }
 
+    /// A host's shell takes each program as one argument, which Linux limits.
+    /// A longer one is not sent, and the host's tasks would stay unseen.
+    func testHelperProgramsFitOneArgument() {
+        let limit = 127 * 1024 // Leaves room for the home folder and the options.
+        let lines = ClaudeActivityProbe.sshScript.replacingOccurrences(of: "\r\n", with: "\n")
+        XCTAssertEqual(ClaudeActivityProbe.compacted(lines.replacingOccurrences(of: "\n", with: "\r\n")), ClaudeActivityProbe.compacted(lines),
+                       "A Windows checkout ends the lines of the bundled scripts with CR LF")
+        XCTAssertLessThan(ClaudeActivityProbe.sshCommand.utf8.count, limit)
+        for script in [ClaudeActivityProbe.script, RealtimeProbe.script] {
+            XCTAssertLessThan(Data(script.utf8).base64EncodedString().utf8.count, limit)
+        }
+    }
+
     func testDelegationPythonResourcesStayCompatibleWithPython36() throws {
         #if os(Windows)
         throw XCTSkip("This compatibility check uses the Mac's /usr/bin/python3.")
@@ -180,6 +193,12 @@ final class ClaudeRemoteSetupContractTests: XCTestCase {
         let options = try XCTUnwrap(privateFields["settings"] as? [String: Any])
         XCTAssertEqual(options["instructions"] as? String, "PRIVATE sentinel")
         for key in ["codex", "command", "codexHome", "quotaFloor"] { XCTAssertNil(options[key]) }
+        var unlimited = original.settings
+        unlimited.maxConcurrent = 0
+        let choice = ClaudeRemoteSetup.Delegation(settings: unlimited, remoteCodexHome: nil)
+        XCTAssertNotEqual(choice.digest(adapter: base), digest)
+        let payload = try XCTUnwrap(try envelope(choice)["delegation"] as? [String: Any])
+        XCTAssertEqual((payload["settings"] as? [String: Any])?["maxConcurrent"] as? Int, 0)
         let arguments = try ClaudeRemoteSetup.arguments(target: target)
         let publicPayload = try XCTUnwrap(arguments.last?.split(separator: " ").last.flatMap { Data(base64Encoded: String($0)) })
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: publicPayload) as? [String: Any])

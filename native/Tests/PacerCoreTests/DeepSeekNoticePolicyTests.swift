@@ -11,6 +11,30 @@ final class DeepSeekNoticePolicyTests: XCTestCase {
         let reading = balance.map { DeepSeekBalance(total: $0, capturedAt: date.addingTimeInterval(stale ? -601 : 0), source: .web) }
         return DeepSeekWallet(balance: reading, connected: reading != nil, ledger: ledger, now: date, budgets: .init(daily: 10), spikeLimit: 5)
     }
+    func testDollarWarningsAndCrossingsUseTheirOwnBaseline() throws {
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        func wallet(_ spent: Double, _ currency: DeepSeekCurrency) -> DeepSeekWallet {
+            var ledger = DeepSeekSpendLedger()
+            ledger.record(id: "task", at: date.addingTimeInterval(-5), cost: spent, costUSD: spent)
+            return .init(balance: .init(total: 1.5, capturedAt: date, source: .web, currency: currency),
+                         connected: true, ledger: ledger, now: date, budgets: .init(daily: 2))
+        }
+        var policy = DeepSeekNoticePolicy()
+        func notices(_ value: DeepSeekWallet) -> [IslandNotice] {
+            policy.spendNotices(value, spike: true, budget: true, snoozedUntil: .distantPast, now: date)
+        }
+        XCTAssertTrue(notices(wallet(0, .cny)).isEmpty)
+        let high = wallet(3, .usd)
+        XCTAssertTrue(notices(high).isEmpty)
+        XCTAssertEqual(DeepSeekAlertPresentation(wallet: high, lowBalance: true, spike: true, budget: true)?.label, "↑$")
+        XCTAssertEqual(DeepSeekAlertPresentation(wallet: high, lowBalance: true, spike: false, budget: false)?.label, "$")
+        XCTAssertTrue(try XCTUnwrap(policy.balanceNotices(high).first).detail.contains("$1.50"))
+        XCTAssertTrue(notices(wallet(0, .usd)).isEmpty)
+        let next = notices(high)
+        XCTAssertEqual(next.count, 2)
+        XCTAssertTrue(next.allSatisfy { $0.detail.contains("$3.00") })
+    }
+
     func testBalancesNotifyOnceAndExhaustionDoesNotNeedTheLowBalanceSwitch() {
         var policy = DeepSeekNoticePolicy()
         XCTAssertEqual(policy.balanceNotices(wallet(balance: 9)).map(\.category), [DeepSeekNoticePolicy.balanceCategory])

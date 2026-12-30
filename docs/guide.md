@@ -8,6 +8,7 @@
 - [The expanded island](#the-expanded-island)
 - [Progress rings](#progress-rings)
 - [Quota and balance](#quota-and-balance)
+- [History](#history)
 - [Services](#services)
 - [The main window](#the-main-window)
 - [Privacy](#privacy)
@@ -51,7 +52,7 @@ Codex quota needs nothing extra.
 
 With the island at the top center or moved against a screen edge, **Position & Expand → Hide when collapsed** lets it tuck into a Mac’s notch or shrink to a thin line along that edge. A moved island that floats away from the edges doesn’t hide. **When idle** keeps the bar visible while a task runs or a result is unread. **Always** hides it even while tasks run. In either mode, the full bar returns when a task needs your approval or reply and stays until you handle the last request. Rest the pointer on the line or notch for a moment to open the panel, or click it if you use **On click**.
 
-Turn on **Alerts & Notifications → Pop-up alerts** for a brief alert when a task ends or needs your approval, reply or decision. It names the task and its app: beside a camera notch, the task appears to the left of the camera and its app to the right; on other displays, one line shows the app and then the task. The row below shows the status, model, thinking level, average speed and time when available. If the task needs you, the status tells you what it’s waiting for. A line below counts other tasks still waiting or unread. If you’ve moved the island, the alert appears where it is and grows away from the screen edge.
+Turn on **Alerts & Notifications → Pop-up alerts** for a brief alert when a task ends or needs your approval, reply or decision, including when Codex asks to use an app. It names the task and its app: beside a camera notch, the task appears to the left of the camera and its app to the right; on other displays, one line shows the app and then the task. The row below shows the status, model, thinking level, average speed and time when available. If the task needs you, the status tells you what it’s waiting for. A line below counts other tasks still waiting or unread. If you’ve moved the island, the alert appears where it is and grows away from the screen edge.
 
 Alerts stay for about five seconds. Point at one to pause it, rest a moment to see the task in the panel, or click to open its conversation. Pacer can also play a sound when a task ends or needs you. It starts on for new installs; turn it on or off and pick a sound to preview in **Alerts & Notifications → Alert sound**. Pop-ups, sound and system notifications sit together at the top of that page, each with its own switch.
 
@@ -60,6 +61,8 @@ Open **Layout → Collapsed Bar**. Drag items on the live preview to reorder the
 Use the **+** on **Quota** to add one or more quota components. Each can track one service with a ring split between its 5-hour and 7-day quotas, or two services with a ring for each. Choose rings, a number, or both. The number shows quota left or pace for a period or a service, and can alternate between them. The pace tick and low-quota color settings apply to every quota component.
 
 To move the island, choose **Free Move** in **Position & Expand**, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header. Open **Layout → Expanded Panel**, select **Buttons**, and turn on **Return to Top Center**. With several displays, each one remembers its own place.
+
+Choose **Position & Expand → Display → Follow Pointer** to open alerts on the display with the pointer. The island also moves when you click or switch apps or Spaces on Mac, or switch windows on Windows. It waits while the panel or an alert is open and while you drag it.
 
 ### Menu bar and taskbar
 
@@ -126,17 +129,37 @@ Turn on **Dot Tasks** on the Codex page to see Dot Durable tasks. It is off by d
 
 **Codex and Claude.** Each service has one ring: the upper arc is the 5-hour quota and the lower arc the weekly quota, each with its percentage left and a reset countdown. A white tick marks how much of the time is left: if the arc reaches past the tick, you're ahead of an even pace. Values turn amber when they run low or fast. With only one service on, Pacer also shows its pace and a forecast for the reset.
 
-**Codex banked resets.** A small capsule under the Codex quota shows your available banked resets and when the next one expires; click it to open every expiry in **History**. When a reset is about to expire, the collapsed bar warns you and a system notification follows; set how many days ahead on the **Notifications** page (three days by default). To hide the capsule, select the Codex block in **Layout → Expanded Panel** and turn off **Banked resets**.
+**Codex banked resets.** A small capsule under the Codex quota shows your available banked resets and when the next one expires; click it to see every expiry in **Quota**. When a reset is about to expire, the collapsed bar warns you and a system notification follows; set how many days ahead on the **Alerts & Notifications** page (three days by default). To hide the capsule, select the Codex block in **Layout → Expanded Panel** and turn off **Banked resets**.
 
-**DeepSeek.** DeepSeek uses a balance instead of quota. Its dial shows today on a 24-hour face, with what each hour cost and the peak hours, when prices double. The balance sits in the middle. Switch to **Budget** on the DeepSeek page to set daily and weekly budgets, which the dial then paces like quota. Budgets only remind you; Pacer never blocks a request. Each DeepSeek task also shows an estimated cost for its turn.
+**DeepSeek.** DeepSeek uses a balance instead of quota. Its dial shows today on a 24-hour face, with what each hour cost and the peak hours, when prices double. The balance sits in the middle. Switch to **Budget** on the DeepSeek page to set daily and weekly budgets, which the dial then paces like quota. Budgets only remind you; Pacer never blocks a request. Each DeepSeek task also shows an estimated cost for its turn. If your account is billed in US dollars, all amounts are in dollars.
 
 ![DeepSeek alone: the day dial with the balance, beside today's spend, recent speed and where the money went, above the last 7 days](assets/deepseek.png)
 
 Spend made elsewhere on your account, such as web searches or another device, is included in today's total and budgets.
 
-**Antigravity.** Gemini has its own quota, and Claude and GPT share another pool. On the Antigravity settings page, choose which pool supplies the island’s short-term and weekly readings. An unused pool can show its full quota with no reset date. History shows both pools and plots weekly usage when a reset date is available. Pacer reads this quota from Antigravity while it runs. Once Antigravity is closed, Pacer keeps showing the last reading, which is marked as late like any other quota that stops updating. To keep quota updating after you close the last window, turn on **Keep in menu bar** in Antigravity. Open Settings with **⌘,** on Mac or **Ctrl+,** on Windows and choose **Application**. The default is on for Mac and off for Windows. When it’s off, Pacer shows these steps on the Antigravity settings page.
+**Antigravity.** Gemini has its own quota, and Claude and GPT share another pool. On the Antigravity settings page, choose which pool supplies the island’s short-term and weekly readings. An unused pool can show its full quota with no reset date. **Quota** shows both pools and plots weekly usage when a reset date is available. Pacer reads this quota from Antigravity while it runs. Once Antigravity is closed, Pacer keeps showing the last reading, which is marked as late like any other quota that stops updating. To keep quota updating after you close the last window, turn on **Keep in menu bar** in Antigravity. Open Settings with **⌘,** on Mac or **Ctrl+,** on Windows and choose **Application**. The default is on for Mac and off for Windows. When it’s off, Pacer shows these steps on the Antigravity settings page.
 
 **WorkBuddy.** WorkBuddy uses account credits. Once you sign in, its ring shows what is left of this month's credits, which refresh every plan cycle. Above the figure, the ring counts down to the refresh, or shows extra credits about to expire. Rewards and top-ups never refresh, so the ring's gap shows them as an amount, such as **+1,300**. When you have none, it says **This month**. In **Layout → Expanded Panel**, you can set the number in the middle to this month's share, this month's credits or everything available. The bar shows everything available by default. Each WorkBuddy task shows the credits its turn used.
+
+## History
+
+**Tasks** starts with the last seven days. Choose the last 30 days or all saved records and page through older tasks. Sort by newest, highest API value, most tokens, longest or slowest, and filter by service, source, project, model or result. Search finds folders, models, source labels and titles you’ve already seen. Each task shows its time, tokens, **API value** (what the same usage would cost at API prices), **quota used** (its share of the weekly limit) and speed. Tasks still running sit in their own card at the top; open one to watch it work. Click a task to see its requests, tools and time to first token (TTFT). A task that used subagents lists each one with the same numbers; click one to see its own requests and tools. **Back** returns to your place. **Export CSV…** saves the selected range with your filters.
+
+Every service is recorded the same way: Codex, Claude Code, Antigravity, WorkBuddy and DeepSeek. WorkBuddy tasks show the credits they used instead of a share of a quota. Pacer records tasks on SSH machines, tasks in WSL on Windows and Codex for Claude runs like other tasks, and shows the server and **Via Claude** next to them. Work done on a server while Pacer was disconnected is added once it reconnects. **Import** reads only this computer, without WSL.
+
+**Stats** shows the last 7 days, a month or a year. Pick tokens, API value, quota, task time or cache hits to chart it by day or by hour, grouped by service, model, project or source, and compared with the same point of the previous period. Tokens and API value can also be split between main conversations and subagents. **Models and speed** charts one model at a time, with its typical speed each day and the range most requests fall in; click another model in the table to see its own. One bolt beside a model means Fast mode and two mean Ultrafast mode. Below are your projects, your active days and what the cache saved. Filter by service or project. Click a bar, a day, a project or the arrow beside a model to open those tasks in **Tasks**. Two tasks running for an hour count as two hours. Time spent waiting for your reply is excluded.
+
+![Stats with sample data: totals for the last 7 days above a bar chart of API value per day for Codex, Claude and Antigravity](assets/readme-stats.png)
+
+**Quota** shows one service at a time. For Antigravity, switch between Gemini and Claude and GPT, which have limits of their own. Check the current cycle, reset dates, usage over the last 24 hours, the last week's 5-hour windows, past cycles and the estimated weekly limit. When enough readings are available, the bars separate this computer’s usage from other devices. Click a 5-hour window to see its tasks. Past cycles show what their usage would cost at API prices and mark reset cards, early resets and plan changes; after a plan change, the average and the weekly limit start over. Select DeepSeek for its wallet or a credit-based service for its balance.
+
+Each time quota rises, Pacer compares the rise with the tokens used on this computer. Other devices make that result come out low, so Pacer uses similar results near the high end. Until a week has enough results of its own, it uses the level of your recent weeks. The weekly limit is shown as what it would cost at API prices, with how many tokens it covers on the service's three newest models at your recent usage. A model with extra included usage, such as Astra 6.3 with three times the usage, counts for less against the limit. The chart shows every result, so you can spot unusual ones. While automatic update checks are on, Pacer keeps the model list and API prices current without an app update.
+
+Recording starts once you install or update to 5.0.0. Tasks that ran on this computer while Pacer was closed are added when it starts again. Times, services, project folder names, models, usage, speed, costs, quota readings and tool names stay on this computer. For local tasks, History reads titles and commands from the original conversation only while you view them. **Hide Project Names** turns that lookup off. History stores no conversation text, titles or commands.
+
+To bring in earlier records, check the size under **General → History** and click **Import**. You can stop and resume. Pacer imports records for enabled services only. These include local Claude Code conversations and subagents, Codex threads including archived ones, and dated requests from DeepSeek Harness. It also imports Antigravity conversations, including the CLI’s, and WorkBuddy tasks. Cloud tasks and Claude’s and Antigravity’s quota readings from earlier cycles are excluded. When timestamps are available, imported requests appear on the task timeline and in the speed charts. Speed counts a reply’s output tokens from sending the request to the end of the reply, including the wait for the first token. Time to first token is measured only while Pacer is running.
+
+Under **General → History**, keep records for 30, 90 or 180 days, one year (the default) or two years. Older records expire automatically. **Clear…** removes all History records across services. Original conversations, current quota curves, wallet history and your exports stay in place.
 
 ## Services
 
@@ -144,15 +167,15 @@ Spend made elsewhere on your account, such as web searches or another device, is
 
 **Claude Code.** Task tracking sets itself up when the Claude module is on. Restart running Claude Code sessions once afterwards. With **Show Claude cloud Projects** on, Pacer also follows your cloud Project threads and tells you when one ends or waits for you.
 
-**Codex for Claude.** Enable both the Claude and Codex modules, then turn on **Claude calls Codex** in **Settings → Collaboration**. Claude Code can hand a task, an investigation, a review or a fix to Codex through Pacer's `/pacer:codex` skill. Just ask Claude, for example "have Codex review this change". Claude works and replies as it always does; Pacer only adds the tool. To use it with Claude on a monitored SSH host, install Codex and sign in there, then restart Claude Code on that host. Each run shows under the Claude task that started it, with its progress, speed and model; hover over a running one to stop it. While Codex works, a green light runs around the task ring in the collapsed bar. A task shows up to three runs, the ones still working first; older finished runs fold into one line. The first time you open **Settings → Collaboration**, a short guide shows what happens in a looping demo and walks you through three steps: turn it on, ask in Claude, and watch it in Pacer. Each step ticks once you have done it. Close the guide when you like; **How It Works** next to **Pairs** brings it back, and **Help → Collaboration** shows the same guide.
+**Codex for Claude.** Enable both the Claude and Codex modules, then turn on **Claude calls Codex** in **Settings → Collaboration**. Claude Code can hand a task, an investigation, a review or a fix to Codex through Pacer's `/pacer:codex` skill. Just ask Claude, for example "have Codex review this change". Claude works and replies as it always does; Pacer only adds the tool. To use it with Claude on a monitored SSH host, install Codex and sign in there, then restart Claude Code on that host. Codex runs appear under the Claude task that started them, with progress, speed and model. Hover over a running one to stop it. The island normally shows up to three runs per task, active ones first. If four are running, you see all four. With five or more, the three longest-running stay visible and the rest share one line. While Codex works, a green light runs around the task ring in the collapsed bar. The first time you open **Settings → Collaboration**, a short guide shows what happens in a looping demo and walks you through three steps: turn it on, ask in Claude, and watch it in Pacer. Each step ticks once you have done it. Close the guide when you like; **How It Works** next to **Pairs** brings it back, and **Help → Collaboration** shows the same guide.
 
-The Collaboration page lists the pairs, each with its switch; Claude calls Codex is the first. Its basic settings choose when Claude may call Codex, the model, reasoning effort and fast mode (or follow Codex's own), and when the conversations Pacer leaves in Codex are cleared. The advanced settings set Codex's file access, whether it works in the project or a separate worktree, standing instructions added to every request, Codex's memories, how many runs go at once and a quota floor below which Claude won't start new runs. The quota floor applies only on this computer.
+The Collaboration page lists the pairs, each with its switch; Claude calls Codex is the first. Its basic settings choose when Claude may call Codex, the model, reasoning effort and fast mode (or follow Codex's own), and when the conversations Pacer leaves in Codex are cleared. The advanced settings set Codex's file access, whether it works in the project or a separate worktree, standing instructions added to every request, and Codex's memories. Under **Most runs at once**, choose 1 to 4 (3 by default) or **No Limit**. Only one run can change files in the same folder at a time. You can also set a quota floor below which Claude won't start new runs on this computer.
 
 **DeepSeek Harness.** Pacer follows local Harness sessions, their speed and cost.
 
 **Antigravity.** Each task shows its stage, time to first output, and the roles and states of its subagents. The island tells you when a task is waiting for a child, an answer or an approval. An ended task keeps its last measured response speed. Tasks you run with the agy command line show up too, and so do tasks on your SSH hosts. Click an app task or its notification to open Antigravity and select the conversation there; click an agy task to return to its terminal. Clicking also clears an ended task.
 
-**WorkBuddy.** Pacer follows WorkBuddy's tasks on this computer: running work, questions waiting for you and finished turns. Click a task to return to its conversation. To see your credits, click **Sign In** on the WorkBuddy page; the window closes by itself once you're signed in. The page lists this month's credits, extra credits and the total, then what each kind has left and when it refreshes or expires. The **⋯** menu next to the account refreshes, switches account or signs out. History shows the credits you used each day of the last week. WorkBuddy AI, the international version, works the same way on its own page and account.
+**WorkBuddy.** Pacer follows WorkBuddy's tasks on this computer: running work, questions waiting for you and finished turns. Click a task to return to its conversation. To see your credits, click **Sign In** on the WorkBuddy page; the window closes by itself once you're signed in. The page lists this month's credits, extra credits and the total, then what each kind has left and when it refreshes or expires. The **⋯** menu next to the account refreshes, switches account or signs out. See daily credits for the last week in **Quota**. WorkBuddy AI, the international version, works the same way on its own page and account.
 
 The progress ring is on by default. The first time, the WorkBuddy page shows the steps under the switch, and each one ticks itself:
 
@@ -178,8 +201,10 @@ Click the gear in the expanded island to open the main window.
 
 | Page | What's there |
 | --- | --- |
-| **Overview** | Anything that needs you, each service at a glance and the running tasks. |
-| **History** | Each service's quota over the current period, and the last 7 days of DeepSeek spend and WorkBuddy credits. |
+| **Overview** | Anything that needs you, what is left of each quota and the running tasks, with what each one is doing, the tasks that ended last and today's usage. |
+| **Tasks** | Find and sort tasks, watch running ones, review requests and export filtered records. |
+| **Stats** | Compare usage, speed and spending over the last 7 days, a month or a year. |
+| **Quota** | Quota curves, past cycles and the estimated weekly limit, DeepSeek wallet history and WorkBuddy credits. |
 | **Codex, Claude, DeepSeek, WorkBuddy, Antigravity** | Turn each service on or off. Every service page starts with the same status: **Task monitoring** (whether Pacer reads its tasks on this computer), **Account** and **Usage**; then what it shows, its usage settings if it has any, and custom folders. Only services found on this computer, or turned on, are listed. |
 | **Module Library** | Browse services found on this computer and those you can add. Click ⓘ to see what a service shows in Pacer (and, for one that isn't installed, a link to get it), or use the round button to turn it on or off. |
 | **Collaboration** | Pairs like Claude calls Codex: the switch, and how Codex runs for Claude. |
@@ -188,18 +213,22 @@ Click the gear in the expanded island to open the main window.
 | **Position & Expand** | Choose Island, Free Move, Menu Bar on Mac, or Taskbar on Windows. Set the display and remembered position for the island, whether to show Pacer in full-screen spaces, when the island hides and how it opens. |
 | **Layout** | Choose and arrange components for **Collapsed Bar**, **Menu Bar** on Mac or **Taskbar** on Windows, and blocks for **Expanded Panel**. Pacer remembers the tab you last used. |
 | **Alerts & Notifications** | Pop-up alerts, alert sound, system notifications and how long ended tasks stay, together at the top. Below, choose warnings and set DeepSeek alerts, the low WorkBuddy credit threshold and reminders for expiring credits and Codex banked resets. |
-| **General** | Open at Login, the Dock icon, language and **Hide Project Names** for screen sharing. |
+| **General** | Open at Login, the Dock icon, language, **Hide Project Names** for screen sharing, and **History**: import earlier records, choose how long to keep them or clear them. |
 | **Help & Updates** | Updates, What's New and help. |
+
+Keep **Overview** open to follow your agents. What you used today is at the top. Below it, every running task shows this turn's time, tokens, API value and share of your weekly quota, its speed, model and effort, the server and project it runs in, and what it's doing now, such as the command it runs or what it waits for, and for how long. The subagents and Codex runs that work for it are listed below with the same numbers, and those that have finished share one line. What a Codex run uses counts toward your Codex quota. Tasks waiting for you come first. Click a task or one of its Codex runs to see all of it, or the button at the end of a task to go to the conversation. Further down are what is left of each quota and the tasks that ended last.
+
+![Overview with sample data: today’s usage, then a task that waits for approval and a Claude task on a server with two Codex runs below it](assets/readme-overview.png)
 
 Changes apply right away. When an update is available, it shows in the sidebar and on Overview; **Update and Restart** installs it.
 
 ## Privacy
 
 - Pacer has no account and sends no analytics.
-- It reads the logs your agents already write and keeps only what the island shows: task titles, stages, timing and token counts. It never keeps your prompts or replies.
+- Pacer reads the logs your agents already write. It never saves prompts or replies. See [History](#history) for what it records.
 - Sign-ins happen in Pacer's own window. Pacer never reads other apps' passwords or browser cookies.
 - **Hide Project Names** replaces task titles on screen and in notifications.
-- Codex for Claude's conversations are cleared when Claude's turn ends, unless you choose a later time or to keep them. Pacer keeps no history of the runs.
+- Codex for Claude's conversations are cleared when Claude's turn ends, unless you choose a later time or to keep them. Pacer keeps the usage it already recorded in **Stats**.
 
 ## Troubleshooting
 

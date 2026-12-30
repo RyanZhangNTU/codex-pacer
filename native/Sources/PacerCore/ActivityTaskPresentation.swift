@@ -161,6 +161,7 @@ public struct TaskPresentationOptions: Equatable, Sendable {
     public var hostApplications: [String: TaskHostLabel]
     public var sourceNames: [String: String]
     public var showsDeepSeekTurnCost: Bool
+    public var deepseekCurrency: DeepSeekCurrency = .cny
     /// Modules whose rows leave out the credits each turn used.
     public var hiddenTurnCredits: Set<AgentProvider> = []
     public var showContextLevel = true
@@ -186,6 +187,9 @@ public struct ActivityTaskRowPresentation: Sendable {
     public let phase: ActivityPhase
     public let title: String
     public let status: String
+    /// What the activity itself does, without what `status` adds: a run's mode
+    /// and access, or the task's other work.
+    package let detail: String
     public let symbol: TaskSymbol
     public let attention: PendingAttentionRequest.Kind?
     public let unread: Bool
@@ -194,6 +198,7 @@ public struct ActivityTaskRowPresentation: Sendable {
     public let rate: OutputEstimate?
     public let model: String
     public let effort: String?
+    package let speedMode: HistorySpeed
     public let turnTime: String?
     public let source: String?
     public let sourceLabel: String?
@@ -203,7 +208,7 @@ public struct ActivityTaskRowPresentation: Sendable {
     public let peakCost: Bool
     public var costAccessibility: String? {
         guard let cost else { return nil }
-        if case .estimatedYuan? = activity.turnCharge { return L10n.text("deepseek.turn_cost_accessibility", cost) }
+        if case .estimated? = activity.turnCharge { return L10n.text("deepseek.turn_cost_accessibility", cost) }
         return cost
     }
     public let contextLevel: TaskContextLevel?
@@ -219,8 +224,7 @@ public struct ActivityTaskRowPresentation: Sendable {
     public var modeTag: String? { delegation.map { Self.modeText($0.mode) } }
     /// The Codex for Claude runs of this Claude task still running.
     public let delegatedCount: Int
-    /// Its run lines, oldest first, when `TaskPresentationOptions.showsDelegationRows` is on:
-    /// every running run, then the most recent ended ones, `delegationLineLimit` lines in all.
+    /// Keep every live run for Overview and fill any remaining island lines with recent endings.
     public let delegations: [ActivityTaskRowPresentation]
     /// The older ended runs folded into one line above them.
     public let foldedDelegations: FoldedDelegations?
@@ -240,8 +244,20 @@ public struct ActivityTaskRowPresentation: Sendable {
     /// Lines under a task; dots in a two-line row and in a one-line row.
     public static let subagentLineLimit = 3, subagentDotLimit = 8, compactSubagentDotLimit = 5
     public var delegatedCountText: String { L10n.text("delegation.badge", delegatedCount) }
-    /// How many run lines a Claude task shows; running runs always show, up to the runs allowed at once.
+    /// Recent endings fill up to three lines. Four live runs all fit. Beyond
+    /// four, keep Stop on the three longest-running jobs as new ones start.
     public static let delegationLineLimit = 3
+    public var islandDelegations: ArraySlice<ActivityTaskRowPresentation> {
+        delegatedCount > 4 ? delegations.prefix(Self.delegationLineLimit) : delegations[...]
+    }
+    public var islandDelegationsFolded: String? {
+        let extra = delegations.count - islandDelegations.count
+        guard extra > 0 else { return foldedDelegations?.text }
+        guard let folded = foldedDelegations else { return L10n.text("overview.more_running", extra) }
+        let key = folded.failed > 0 || folded.stopped > 0 ? "delegation.running_ended" : "delegation.running_finished"
+        let summary = L10n.text(key, extra, folded.ended)
+        return folded.failed > 0 ? summary + " · " + L10n.text("overview.failed_count", folded.failed) : summary
+    }
     public struct FoldedDelegations: Equatable, Sendable {
         public let ended: Int
         /// Failed or timed out, and stopped; a stopped run was stopped on purpose, so it is no failure.
@@ -298,7 +314,7 @@ public struct ActivityTaskRowPresentation: Sendable {
             [row.progressRing?.accessibilityText, row.contextAccessibilityValue].compactMap { $0 }.joined(separator: ", ")
         }
         public var accessibilityText: String {
-            [typeTag, nameTag, title.isEmpty ? nil : title, rateText.map { $0 + " t/s" }, statusText, time, model].compactMap { $0 }.joined(separator: ", ")
+            [typeTag, nameTag, title.isEmpty ? nil : title, rateText.map { $0 + " t/s" }, statusText, time, model, row.speedMode.name].compactMap { $0 }.joined(separator: ", ")
         }
     }
     public struct FoldedSubagents: Equatable, Sendable {
@@ -357,7 +373,7 @@ public struct ActivityTaskRowPresentation: Sendable {
     public static func isRunningDelegation(_ activity: SessionActivity) -> Bool {
         activity.codexDelegation?.status == .running && ![.completed, .interrupted].contains(activity.phase)
     }
-    /// Every running run and the most recent ended ones, up to `delegationLineLimit`, oldest first.
+    /// All live runs and any recent endings that fit, oldest first.
     static func shownDelegations(_ runs: [SessionActivity]) -> [SessionActivity] {
         let running = Set(runs.filter(isRunningDelegation).map(\.id))
         let recent = Set(runs.filter { !running.contains($0.id) }.suffix(max(0, delegationLineLimit - running.count)).map(\.id))
@@ -419,7 +435,8 @@ public struct ActivityTaskRowPresentation: Sendable {
         contextLevel = options.showContextLevel && !needsUser ? parent.contextLevel : nil
         compactingSince = needsUser ? nil : parent.compactingSince(at: now)
         title = Self.title(activity, hideProjects: options.hideProjects)
-        var text = phase == .completed ? activity.endingLabel : activity.detail(at: now)
+        detail = phase == .completed ? activity.endingLabel : activity.detail(at: now)
+        var text = detail
         if let link = activity.codexDelegation { text = Self.delegationStatus(link, title: title, phase: phase, detail: text) }
         if group?.waitingForSubagents == true {
             text = L10n.text("subagent.waiting_parent")
@@ -443,6 +460,7 @@ public struct ActivityTaskRowPresentation: Sendable {
         rate = group?.displayedRate(at: now) ?? activity.displayedOutputEstimate(at: now)
         model = activity.modelName.map { Self.shortened(ModelDisplay.name($0, provider: activity.provider), limit: 22) } ?? activity.provider.displayName
         effort = activity.modelName == nil ? nil : activity.reasoningEffort.flatMap { ModelDisplay.effortLabel($0) }
+        speedMode = activity.speedMode == .unspecified ? activity.codexDelegation?.fast.map { $0 ? .fast : .standard } ?? .unspecified : activity.speedMode
         turnTime = Self.turnTimeText(activity, phase: phase, now: now)
         source = Self.sourceName(activity, options: options)
         sourceLabel = source.map { Self.middleTruncated($0, limit: 16) }
@@ -451,9 +469,10 @@ public struct ActivityTaskRowPresentation: Sendable {
         ratePlaceholder = phase == .running && activity.claudeCloud == nil && HarnessRegistry.descriptor(for: activity.provider)?.hasRateDisplay == true
             ? L10n.text("performance.awaiting_usage") : nil
         switch activity.turnCharge {
-        case .estimatedYuan(let total, let peak) where options.showsDeepSeekTurnCost:
-            cost = DeepSeekWallet.turnAmount(total)
-            peakCost = peak >= 0.005
+        case .estimated(let total, let peak, let usd, let peakUSD) where options.showsDeepSeekTurnCost:
+            let currency = options.deepseekCurrency
+            cost = DeepSeekWallet.turnAmount(currency == .usd ? usd : total, currency: currency)
+            peakCost = currency == .usd ? peakUSD >= 0.0005 : peak >= 0.005
         case .credits(let amount) where !options.hiddenTurnCredits.contains(activity.provider):
             cost = Self.creditAmount(amount)
             peakCost = false
@@ -464,15 +483,20 @@ public struct ActivityTaskRowPresentation: Sendable {
         progressRing = TaskProgressRing.make(activity, phase: phase, enabled: options.progressRingProviders.contains(activity.provider), at: now,
             hasAttention: attention != nil, waitingForDependents: group?.isRunning == true && [.completed, .interrupted].contains(activity.phase))
         if let link = activity.codexDelegation {
-            delegationDetail = Self.delegationDetail(link, activity: activity, phase: phase, model: model, effort: effort, at: now)
+            delegationDetail = Self.delegationDetail(link, activity: activity, phase: phase, model: model, effort: effort, speed: speedMode, at: now)
         } else { delegationDetail = [] }
     }
     static func delegationDetail(_ link: CodexDelegationLink, activity: SessionActivity, phase: ActivityPhase,
-                                 model: String, effort: String?, at now: Date) -> [DelegationDetailLine] {
+                                 model: String, effort: String?, speed: HistorySpeed, at now: Date) -> [DelegationDetailLine] {
         func line(_ key: String, _ value: String) -> DelegationDetailLine { .init(label: L10n.text("delegation.detail." + key), value: value) }
         let access = L10n.text(link.worktree ? "delegation.worktree" : link.write ? "delegation.write" : "delegation.read_only")
         var lines = [line("mode", modeText(link.mode) + " · " + access)]
-        let speed = link.fast.map { L10n.text($0 ? "delegation.detail.fast" : "delegation.detail.standard") }
+        let speed: String? = switch speed {
+        case .unspecified: nil
+        case .standard: L10n.text("delegation.detail.standard")
+        case .fast: L10n.text("delegation.detail.fast")
+        case .ultrafast: speed.name
+        }
         lines.append(line("model", ([model] + [effort, speed].compactMap { $0 }).joined(separator: " · ")))
         let clock = L10n.format(link.started, Date.FormatStyle().hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
         let finished = phase != .running && link.status.finished
@@ -662,8 +686,7 @@ public struct ActivityTaskPresentation: Sendable {
         let running = Set(overview.running.map(\.id))
         let tasks = rows.filter { running.contains($0.activity.id) }.map { row in
             let ring = unfinished(row.progressRing)
-            let helpers = groups.first { $0.primary.id == row.activity.id }?.delegations.filter(ActivityTaskRowPresentation.isRunningDelegation).count ?? 0
-            return HeaderActivity.TaskShare(provider: row.activity.provider, fraction: ring?.fraction, stale: ring?.stale ?? false, helpers: helpers)
+            return HeaderActivity.TaskShare(provider: row.activity.provider, fraction: ring?.fraction, stale: ring?.stale ?? false, helpers: row.delegatedCount)
         }
         var value = HeaderActivity(core: core, activeCount: active, orbit: orbit, attention: attention, ending: ending, progress: progress,
             tasks: tasks)

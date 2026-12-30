@@ -52,6 +52,10 @@ package struct MacProgressPluginStorage: ProgressPluginStorage {
             }
         } catch let error as POSIXError where error.code == .ENOENT { return nil }
     }
+    func requirePrivate(_ url: URL, directory: Bool) throws {
+        guard let value = try info(url), value.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG),
+              value.st_mode & 0o077 == 0 else { throw unsafe }
+    }
     package func validate(_ url: URL) throws { _ = try info(url) }
     package func exists(_ url: URL) -> Bool { (try? info(url)) != nil }
     package func isDirectory(_ url: URL) -> Bool {
@@ -61,7 +65,7 @@ package struct MacProgressPluginStorage: ProgressPluginStorage {
     package func isReadable(_ url: URL) -> Bool { exists(url) }
 
     package func read(_ url: URL) throws -> Data { try read(url, maximumBytes: 2 * 1024 * 1024) }
-    private func read(_ url: URL, maximumBytes: Int) throws -> Data {
+    func read(_ url: URL, maximumBytes: Int) throws -> Data {
         try parent(url) { fd, name in
             let file = openat(fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
             guard file >= 0 else { throw failure() }

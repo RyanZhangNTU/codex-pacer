@@ -39,6 +39,21 @@ final class ActivityOpeningTests: XCTestCase {
         XCTAssertEqual(model.activityRefreshPolicy.interval, 1)
         XCTAssertEqual(model.activities, before)
     }
+    func testAnAppAccessReminderReadsTheCodexLogSoonerUntilItIsAnswered() throws {
+        let (model, _, clock) = try completion()
+        func request(_ id: String, _ kind: PendingAttentionRequest.Kind) -> PendingAttentionRequest {
+            .init(id: id, threadID: "thread", sourceHostID: nil, sourceName: nil, kind: kind, detectedAt: clock.now)
+        }
+        model.close()
+        XCTAssertEqual(model.codexLogInterval, 5)
+        model.receiveLocalUpdate([], requests: [request("codex-app-access:call", .approval)])
+        XCTAssertEqual(model.codexLogInterval, 1)
+        XCTAssertEqual(model.activityRefreshPolicy.interval, 5, "Other sources keep the collapsed cadence")
+        model.receiveLocalUpdate([], requests: [request("question", .input), request("approval", .approval)])
+        XCTAssertEqual(model.codexLogInterval, 5, "Only an app access request needs the log to go away")
+        model.setExpanded(true)
+        XCTAssertEqual(model.codexLogInterval, 1)
+    }
     func testUnchangedCloseAndDiagnosticCountersDoNotRedrawTheModel() throws {
         let (model, _, _) = try completion()
         model.close()

@@ -6,6 +6,10 @@ package enum AntigravityQuotaGroup: String, CaseIterable, Sendable {
     package static let defaultsKey = "antigravityQuotaGroup"
     static let options = HarnessQuotaGroups(ids: allCases.map(\.rawValue), defaultsKey: defaultsKey, labelPrefix: "antigravity.quota")
     package var name: String { L10n.text("antigravity.quota." + rawValue) }
+    /// A reply that names no model came from the service's own.
+    package init(model: String?) {
+        self = model.map { $0.lowercased().hasPrefix("gemini") } ?? true ? .gemini : .thirdParty
+    }
 
     package static func selected(_ snapshot: QuotaSnapshot?, saved: String?) -> QuotaSnapshot? {
         options.selected(snapshot, saved: saved)

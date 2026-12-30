@@ -151,6 +151,24 @@ final class CodexDelegationHostTests: XCTestCase {
         XCTAssertTrue(CodexDelegationPreferences.validModel("gpt-5.5-codex"))
     }
 
+    func testRunLimitChoicesAndDamagedPreferences() throws {
+        let defaults = try fixture().defaults
+        var choices = CodexDelegationPreferences()
+        for limit in [1, 2, 3, 4, 0] {
+            choices.maxConcurrent = limit
+            choices.save(to: defaults)
+            let loaded = CodexDelegationPreferences(defaults: defaults)
+            XCTAssertEqual(loaded.settings(codex: nil).maxConcurrent, limit)
+            XCTAssertEqual(loaded.advancedIsDefault, limit == 3)
+        }
+        XCTAssertEqual(choices.restoringDefaults().maxConcurrent, 3)
+        for damaged in [false, true, "0", -1, 5] as [Any] {
+            defaults.removeObject(forKey: CodexDelegationPreferences.concurrencyKey)
+            defaults.set(damaged, forKey: CodexDelegationPreferences.concurrencyKey)
+            XCTAssertEqual(CodexDelegationPreferences(defaults: defaults).maxConcurrent, 3)
+        }
+    }
+
     func testDefaultValuedPicksSurviveFollowingAndReloading() throws {
         let defaults = try fixture().defaults
         var choices = CodexDelegationPreferences()

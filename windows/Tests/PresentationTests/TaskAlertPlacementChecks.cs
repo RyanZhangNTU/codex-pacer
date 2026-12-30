@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -105,6 +106,7 @@ internal static class TaskAlertPlacementChecks
                         shell.ActualHeight == expected.Height && island.AlertLayers.RenderSize == shell.RenderSize,
                         "the shell, container and alert canvas must fit the landed alert");
                     if (display != null) CheckDisplayFrame(island, expected, display);
+                    CheckDecorationRegion(island, alert: true);
                     if (example.Place.Vertical)
                     {
                         var header = island.AlertLayers.Children.OfType<TaskAlertView>().Single().Children.OfType<Grid>().Single(g => g.Name == "AlertHeader");
@@ -154,6 +156,7 @@ internal static class TaskAlertPlacementChecks
                     Check(island.LogicalTarget == bar && Near(island.SurfaceBounds, bar) && shell.ActualHeight == bar.Height &&
                         (!example.Place.Vertical || island.Strip.ActualHeight == bar.Height), "retraction must restore the original bar or strip");
                     if (display != null) CheckDisplayFrame(island, bar, display);
+                    if (example.Place.Edge == IslandEdge.Free) CheckDecorationRegion(island, alert: false);
                     if (material == "liquidGlass" && example.Place.Edge != IslandEdge.Free)
                     {
                         var hidden = prefs with { IslandHideMode = "always" };
@@ -196,6 +199,47 @@ internal static class TaskAlertPlacementChecks
         }
         finally { island.Close(); }
     }
+
+    private static void CheckDecorationRegion(IslandWindow island, bool alert)
+    {
+        var window = island.DecorationWindowHandle;
+        var bounds = ScreenNative.Read(window);
+        var face = island.VisibleScreenBounds;
+        var region = CreateRectRgn(0, 0, 0, 0);
+        try
+        {
+            Check(region != IntPtr.Zero && ScreenNative.IsWindowVisible(window), "The decoration window must be visible");
+            int kind = GetWindowRgn(window, region);
+            if (!alert)
+            {
+                Check(kind == 0, "The floating bar must drop the alert region on retraction");
+                return;
+            }
+            int x = (int)(face.Left + face.Width / 2 - bounds.Left);
+            int y = (int)(face.Top + face.Height / 2 - bounds.Top);
+            bool outside = PtInRegion(region, x, (int)(face.Bottom - bounds.Top) + 5)
+                || PtInRegion(region, x, (int)(face.Top - bounds.Top) - 5);
+            Check(kind > 1 && !PtInRegion(region, x, y) && outside,
+                "The native decoration must leave the alert face uncovered and keep its shadow");
+            // The face's smooth edge blends with the shadow, so the hard native edge stays just inside it.
+            int left = (int)Math.Floor(face.Left - bounds.Left), right = (int)Math.Ceiling(face.Right - bounds.Left) - 1;
+            int top = (int)Math.Floor(face.Top - bounds.Top), bottom = (int)Math.Ceiling(face.Bottom - bounds.Top) - 1;
+            foreach (char side in island.RimSides)
+            {
+                var (startX, startY, stepX, stepY) = side switch
+                { 't' => (x, top, 0, 1), 'b' => (x, bottom, 0, -1), 'l' => (left, y, 1, 0), _ => (right, y, -1, 0) };
+                int covered = 0;
+                while (covered < 8 && PtInRegion(region, startX + covered * stepX, startY + covered * stepY)) covered++;
+                Check(covered is 1 or 2, $"The native decoration must stop one pixel inside side {side} of the face, not {covered}");
+            }
+        }
+        finally { DeleteObject(region); }
+    }
+
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("user32.dll")] private static extern int GetWindowRgn(IntPtr window, IntPtr region);
+    [DllImport("gdi32.dll")] private static extern bool PtInRegion(IntPtr region, int x, int y);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr region);
 
     private static MotionBounds ExpectedFrame(MotionBounds bar, MotionBounds work, Example example, double width, double height)
     {

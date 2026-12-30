@@ -4,7 +4,7 @@ import PacerEngineSupport
 
 private struct AccountBinding: Decodable {
     let provider: String
-    let token, alertBound, selectedAccount, userAgent: String?
+    let token, alertBound, alertBoundUSD, selectedAccount, userAgent: String?
 }
 
 @_cdecl("pacer_account_read_create_v1")
@@ -56,7 +56,7 @@ public func pacerWalletStart(_ bytes: UnsafePointer<UInt8>?, _ count: Int32, _ c
           profile.provider == "deepseek", let token = profile.token else { return nil }
     let task = Task.detached(priority: .utility) {
         do {
-            let result = try await WindowsAccountBalance.read(token: token, alertBound: profile.alertBound)
+            let result = try await WindowsAccountBalance.read(token: token, alertBound: profile.alertBound, alertBoundUSD: profile.alertBoundUSD)
             let data = try JSONEncoder().encode(result)
             data.withUnsafeBytes { buffer in complete(context, buffer.bindMemory(to: UInt8.self).baseAddress, Int32(buffer.count)) }
         } catch { complete(context, nil, 0) }

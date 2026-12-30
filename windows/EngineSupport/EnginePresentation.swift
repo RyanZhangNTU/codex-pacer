@@ -40,6 +40,7 @@ struct EngineTaskRow: Codable, Equatable {
     let symbol: String
     let attention: String?
     let model: String
+    let speedMode: HistorySpeed
     let effort: String?
     let tokensPerSecond: Double?
     let rateText: String?
@@ -64,11 +65,13 @@ struct EngineTaskRow: Codable, Equatable {
     let progressStale: Bool?
     let progressText: String?
     /// Codex for Claude, on a Claude task: how many runs are still running ("Codex 2"),
-    /// and the run lines when the list shows them: every running run, then the most
-    /// recent ended ones. Absent without runs.
+    /// and the live runs with any recent endings that fit, in start order.
     var delegatedText: String? = nil
     var delegations: [EngineTaskRow]? = nil
-    /// The older ended runs, folded into one line above the others ("2 more finished").
+    /// The island shows this many rows from the start, or all when absent.
+    /// History and Overview still use every live run.
+    var islandDelegationCount: Int? = nil
+    /// The summary above those rows, including folded live runs and endings.
     var delegationsFolded: String? = nil
     /// On a run's row: the Claude task it opens, and whether Stop shows.
     var parentID: String? = nil
@@ -95,7 +98,8 @@ struct EngineTaskRow: Codable, Equatable {
         id = value.activity.id; provider = value.activity.provider.rawValue; title = value.title; status = value.status
         source = value.source; sourceLabel = value.sourceLabel; sourceKind = value.sourceKind
         phase = value.phase.rawValue; symbol = Self.symbol(value.symbol); attention = value.attention?.rawValue
-        model = value.model; effort = value.effort; tokensPerSecond = value.rate?.value; rateIsFresh = value.rate?.isFresh == true
+        model = value.model; speedMode = value.speedMode; effort = value.effort
+        tokensPerSecond = value.rate?.value; rateIsFresh = value.rate?.isFresh == true
         rateText = value.rateText; subagentText = value.subagentText
         ratePlaceholder = value.ratePlaceholder; turnTime = value.turnTime; subagents = value.subagents
         unread = value.unread; failed = value.activity.turnFailed; dimmed = value.dimmed; cost = value.cost; peakCost = value.peakCost
@@ -106,7 +110,9 @@ struct EngineTaskRow: Codable, Equatable {
         progressStale = value.progressRing?.stale; progressText = value.progressRing?.accessibilityText
         if value.delegatedCount > 0 { delegatedText = value.delegatedCountText }
         if !value.delegations.isEmpty { delegations = value.delegations.map(EngineTaskRow.init) }
-        delegationsFolded = value.foldedDelegations?.text
+        let shown = value.islandDelegations.count
+        if shown < value.delegations.count { islandDelegationCount = shown }
+        delegationsFolded = value.islandDelegationsFolded
         if !value.subagentDotStates.isEmpty {
             subagentDots = value.subagentDotStates.map(\.rawValue); subagentDotsText = value.subagentDotsAccessibility
         }

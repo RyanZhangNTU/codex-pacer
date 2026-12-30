@@ -25,6 +25,7 @@ struct SettingsExpandedPanelPane: View {
     let providers: [AgentProvider]
     /// DeepSeek's former Content choice, which the automatic blocks follow.
     let deepseekDetailed: Bool
+    var currency: DeepSeekCurrency = .cny
     let openGeneral: () -> Void
     let openDeepSeek: () -> Void
     /// A credits module's page, for its account.
@@ -392,7 +393,7 @@ struct SettingsExpandedPanelPane: View {
             segments(L10n.text("main.panel.row_style"), help: L10n.text("main.panel.row_style_help"),
                      selection: $options.rowStyle, options: [(.twoLine, L10n.text("main.panel.row_two")),
                                                              (.oneLine, L10n.text("main.panel.row_one"))])
-            PanelRow(title: L10n.text("main.panel.fields"), stacked: true) { RowFieldsEditor(options: $options) }
+            PanelRow(title: L10n.text("main.panel.fields"), stacked: true) { RowFieldsEditor(options: $options, currency: currency) }
             switchRow(L10n.text("main.panel.context_level"), help: L10n.text("main.panel.context_level_help"), isOn: $options.showContextLevel)
             link(L10n.text("settings.hide_projects"), to: L10n.text("main.panel.in_general"), action: openGeneral)
         case .block(.deepseek):
@@ -625,10 +626,11 @@ private struct RowFieldsEditor: View {
     @Environment(\.pacerAccent) private var accent
     @Environment(\.colorScheme) private var colorScheme
     @Binding var options: ExpandedPanelOptions
+    let currency: DeepSeekCurrency
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            RowPreview(options: options)
+            RowPreview(options: options, currency: currency)
             FlowRow(spacing: 6, lineSpacing: 6) {
                 ForEach(ExpandedPanelOptions.RowField.allCases, id: \.self) { chip($0) }
             }
@@ -637,14 +639,14 @@ private struct RowFieldsEditor: View {
         }
     }
 
-    static func symbol(_ field: ExpandedPanelOptions.RowField) -> String {
+    private func symbol(_ field: ExpandedPanelOptions.RowField) -> String {
         switch field {
         case .rate: "speedometer"
         case .turnTime: "timer"
         case .model: "cpu"
         case .source: "server.rack"
         case .subagents: "person.2"
-        case .cost: "yensign.circle"
+        case .cost: currency == .usd ? "dollarsign.circle" : "yensign.circle"
         }
     }
 
@@ -657,7 +659,7 @@ private struct RowFieldsEditor: View {
             if options.rowFields.contains(field) { options.rowFields.remove(field) } else { options.rowFields.insert(field) }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: Self.symbol(field)).font(.system(size: 11, weight: .medium))
+                Image(systemName: symbol(field)).font(.system(size: 11, weight: .medium))
                 Text(L10n.text("panel.chip." + field.rawValue)).font(.system(size: 12.5, weight: on ? .semibold : .medium))
             }
             .foregroundStyle(on ? onInk : Color.primary.opacity(0.8))
@@ -677,6 +679,7 @@ private struct RowFieldsEditor: View {
 /// A dark sample task row with only the chosen readings, in DeepSeek's blue.
 private struct RowPreview: View {
     let options: ExpandedPanelOptions
+    let currency: DeepSeekCurrency
     private static let label = Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255)
     private static let secondary = Color(red: 152 / 255, green: 152 / 255, blue: 157 / 255)
     private static let time = Color(red: 199 / 255, green: 199 / 255, blue: 204 / 255)
@@ -723,7 +726,7 @@ private struct RowPreview: View {
                         .foregroundStyle(Self.secondary).lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            if shows(.cost) { Text("¥0.12").foregroundStyle(Self.cost) }
+                            if shows(.cost) { Text(currency.symbol + "0.12").foregroundStyle(Self.cost) }
                             if shows(.model) { Text(ModelDisplay.name("deepseek-v4-pro")).foregroundStyle(tint) }
                         }
                         .fixedSize()

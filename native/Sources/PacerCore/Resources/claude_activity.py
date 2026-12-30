@@ -3,9 +3,11 @@
 No prompts, messages, tool arguments/output, account data or absolute paths are
 emitted. The owner's stdin EOF stops watches/listener without a heartbeat wait.
 """
-import base64, datetime, json, math, os, pathlib, re, select, socket, stat, struct, sys, time
+import base64, datetime, heapq, json, math, os, pathlib, re, select, socket, stat, struct, sys, time
 
 MAX_FRAME = 1024 * 1024
+# The most one append, or one line of it, may hold (ClaudeActivityReader).
+MAX_BACKLOG = 8 * 1024 * 1024
 ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$')
 # Stands in for the owner of a record whose parent has not been read yet.
 PENDING_OWNER = 'pacer-pending-owner'
@@ -17,6 +19,8 @@ def ident(value):
     except ValueError: return value
 
 AGENT_TOOLS = ('Agent', 'Skill', 'SendMessage')
+# Calls with which a subagent hands its result back, the second in a Workflow.
+HANDBACK_TOOLS = ('SubagentHandback', 'StructuredOutput')
 
 def agent_status(response):
     # A forked Skill such as /code-review runs in a sub-agent and reports
@@ -79,6 +83,24 @@ def agent_notification(text):
     if '</task-notification>' in report:return None
     return agent,item,status
 
+# Keep the projected fields only on the deferred, owned copy. The live
+# unowned copy still carries display and observed-rate evidence as before.
+HISTORY_FIELDS = ('historyModel','input','read','write','write5m','write1h','speed','historyTool','isBackground','historyEnd','agentId','trigger')
+def strip_history(row):
+    if row['kind'] in ('modelBlock','toolStart','toolEnd','compactBoundary'):
+        for key in HISTORY_FIELDS:row.pop(key,None)
+
+def project_usage(row,model,usage):
+    creation=usage.get('cache_creation',{})
+    if not isinstance(creation,dict):return
+    counts=dict(input=usage.get('input_tokens'),read=usage.get('cache_read_input_tokens',0),write=usage.get('cache_creation_input_tokens',0))
+    for key,field in (('ephemeral_5m_input_tokens','write5m'),('ephemeral_1h_input_tokens','write1h')):
+        if key in creation:counts[field]=creation[key]
+    if not all(type(n) is int and 0<=n<=10**12 for n in counts.values()):return
+    if counts.get('write5m',0)+counts.get('write1h',0)>counts['write']:return
+    row.update(counts,historyModel=model)
+    if usage.get('speed') in ('fast','standard'):row['speed']=usage['speed']
+
 def unowned_rows(owned):
     # Generated prompts keep their own UUID but still carry unknown ownership.
     # Reply-box endings are emitted for owned turns alone.
@@ -87,10 +109,12 @@ def unowned_rows(owned):
         if row.get('kind')=='prompt':rows.append(dict(row,unownedTurn=True))
         elif row.get('promptId')!=PENDING_OWNER:rows.append(row)
         elif not row.get('awaitsReply'):
-            row=dict(row,unownedTurn=True);del row['promptId'];rows.append(row)
+            row=dict(row,unownedTurn=True);del row['promptId']
+            strip_history(row)
+            rows.append(row)
     return rows
 
-def transcript_record(value, owner, parent=None, prompt=None, failures_only=False, at=None):
+def transcript_record(value, owner, parent=None, prompt=None, failures_only=False, at=None, history=False):
     # The tailer shares this one decoded line with its ID-only parent context.
     # No parsed record is stored on a cursor; only IDs enter its context.
     if not isinstance(value, dict): return []
@@ -123,9 +147,14 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
     if isinstance(title, str): meta['title'] = title[:240]
     entry = value.get('entrypoint')
     if isinstance(entry, str): meta['embedded'] = entry.startswith('sdk-')
-    rows = [meta]; starts = []; ends = []; model_kinds = set()
+    rows = [meta]; starts = []; ends = []; failed = set(); model_kinds = set()
     content = message.get('content')
     kind = value.get('type')
+    # The parent chain may still be pending. Only its resolved form can
+    # carry history fields over the wire.
+    history = history and owned_prompt and 'sessionId' in value and (
+        agent is not None if parent else 'agentId' not in value and value.get('isSidechain',False) is False)
+    if history and 'promptId' in value and not ident(value['promptId']):history=False
     if (agent is not None if parent else value.get('isSidechain') is not True):
         usage=message.get('usage')
         if kind=='assistant' and 'model' in meta and isinstance(usage,dict) and 'input_tokens' in usage and 'output_tokens' in usage:
@@ -141,6 +170,8 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
                 # A precomputed summary is installed later, so only a live auto
                 # compaction's count shows where Claude compacts.
                 if counts.get('trigger')=='auto' and counts.get('precomputed') is not True:boundary['autoCompact']=True
+                if history and counts.get('trigger') in ('auto','manual'):boundary['trigger']=counts['trigger']
+            if history and agent:boundary['agentId']=owner
             rows.insert(0,boundary)
     origin=value.get('origin');origin=origin if isinstance(origin,dict) else {}
     human=origin.get('kind')=='human' and origin.get('producer')!='session-task'
@@ -167,12 +198,17 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
         marker=content[0]
         if isinstance(marker,dict) and marker.get('type')=='text' and marker.get('text') in ('[Request interrupted by user]','[Request interrupted by user for tool use]'):
             rows.append(dict(base,kind='interrupt',promptId=ident(value['promptId']),engineInterrupt=True));return rows
+    background=set()
     if isinstance(content, list):
         for item in content[:128]:
             if not isinstance(item, dict): continue
             block_kind = item.get('type')
-            if block_kind == 'tool_use' and ident(item.get('id')): starts.append((ident(item['id']), item.get('name')))
-            elif block_kind == 'tool_result' and ident(item.get('tool_use_id')): ends.append(ident(item['tool_use_id']))
+            if block_kind == 'tool_use' and ident(item.get('id')):
+                tool=ident(item['id']);starts.append((tool,item.get('name')))
+                if history and isinstance(item.get('input'),dict) and item['input'].get('run_in_background') is True:background.add(tool)
+            elif block_kind == 'tool_result' and ident(item.get('tool_use_id')):
+                ends.append(ident(item['tool_use_id']))
+                if parent and item.get('is_error') is True: failed.add(ident(item['tool_use_id']))
             elif block_kind in ('text', 'thinking'): model_kinds.add(block_kind)
     if kind == 'user' and not ends and not value.get('isMeta') and not value.get('isSynthetic'):
         prompt = ident(value.get('promptId')) or ident(value.get('uuid'))
@@ -180,7 +216,13 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
             row=dict(base,kind='prompt',promptId=prompt)
             if sdk:row['sdkPrompt']=True
             rows.append(row)
-    for item in ends: rows.append(dict(base, kind='toolEnd', itemId=item))
+    for item in ends:
+        row=dict(base,kind='toolEnd',itemId=item)
+        if item in failed:row['failed']=True
+        if history and kind=='user':
+            row['historyEnd']=True
+            if agent:row['agentId']=owner
+        rows.append(row)
     response=value.get('toolUseResult')
     child,status=agent_launch(response) if isinstance(response,dict) else (None,None)
     if kind=='user' and len(ends)==1 and status:
@@ -197,11 +239,18 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
             # Claude Code knows a response's stop reason only after it ends.
             stop=message.get('stop_reason',value.get('stop_reason'))
             if isinstance(stop,str) and stop:row['terminal']=True
+            if history and tool_name(model):
+                project_usage(row,model,usage)
+                if agent and 'historyModel' in row:row['agentId']=owner
             rows.append(row)
         for model_kind in sorted(model_kinds): rows.append(dict(base, kind='thinking' if model_kind == 'thinking' else 'response', itemId=item))
         for item, name in starts:
             row=dict(base, kind='toolStart', itemId=item, attention='input' if name == 'AskUserQuestion' else 'approval' if name == 'ExitPlanMode' else 'none')
             if name in AGENT_TOOLS:row['agentTool']=True
+            if parent and name in HANDBACK_TOOLS:row['handback']=True
+            if history and 'model' in meta and tool_name(name):
+                row.update(historyTool=name,isBackground=item in background)
+                if agent:row['agentId']=owner
             rows.append(row)
         if message.get('stop_reason', value.get('stop_reason')) in ('end_turn', 'stop_sequence', 'refusal'):
             # A request that failed for good ends the turn with a generated error reply.
@@ -218,6 +267,19 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
         error=stop_hook_error(value)
         if error and error[1]:rows.append(dict(base,kind='stopUnconfirmed'))
     return rows
+
+def time_reply(value,at,rows,cursor):
+    # The app times a finished conversation's replies the same way: from the
+    # last input, or the end of the reply before, to the reply's last block.
+    if value.get('type') in ('user','attachment','system'):
+        if rows or ident(value.get('sessionId',cursor['session']))==(cursor['parent'] or cursor['session']):cursor['input']=at
+        return
+    for row in rows:
+        if row['kind']!='modelBlock':continue
+        ended=cursor.get('ended',0)
+        if row['requestId']!=cursor.get('reply'):cursor.update(reply=row['requestId'],sent=cursor['input'] and max(cursor['input'],ended))
+        if cursor['sent'] and cursor['sent']<at>=ended:row['sentAt']=cursor['sent']
+        cursor['ended']=max(at,ended)
 
 def stop_hook_error(value):
     # The Stop hook error attachment written before its stop summary: the stop's
@@ -266,6 +328,7 @@ def sanitized(raw):
     except (ValueError, UnicodeError): return []
     if not isinstance(value, dict) or value.get('kind') not in KINDS or not ident(value.get('sessionId')) or number(value.get('at')) is None: return []
     out = {k:v for k,v in value.items() if k in ALLOWED_RECORD}
+    if out['kind']=='request':out['origin']='hook'
     for key in ('sessionId','promptId','parentId','itemId','agentId','parentAgentId','requestId','messageId','displayTurnId'):
         if key in out:
             valid = ident(out[key])
@@ -488,9 +551,10 @@ def otlp_respond(stream,status):
     except OSError:pass
 
 class Tailer:
+    history = False
     @staticmethod
     def reset_transcript_context(cursor):
-        for key in ('context', 'contextOrder', 'deferred', 'awaiting', 'released', 'stopHookErrors', 'stopHookOrder', 'latestStamp'):
+        for key in ('context', 'contextOrder', 'latestPrompt', 'deferred', 'awaiting', 'released', 'stopHookErrors', 'stopHookOrder', 'latestStamp'):
             cursor.pop(key, None)
 
     def __init__(self, home):
@@ -702,11 +766,13 @@ class Tailer:
                 budget=512*1024 if cursor['offset']==0 else 128*1024
                 # Large normal attachment appends must drain sequentially;
                 # the per-read budget is not an actual missing-data boundary.
-                gap=s.st_size-cursor['offset']>(budget if cursor['offset']==0 else 8*1024*1024)
+                gap=s.st_size-cursor['offset']>(budget if cursor['offset']==0 else MAX_BACKLOG)
                 if gap:
+                    # A first read skips what came before this connection.
+                    before=cursor['offset']==0
                     self.reset_transcript_context(cursor)
                     cursor.update(offset=s.st_size-budget,fragment=b'',discardingOversize=False)
-                    if not cursor['owned']:rows.append({'kind':'discontinuity','origin':'reader','sessionId':cursor['session'],'at':time.time()})
+                    if not cursor['owned']:rows.append({'kind':'discontinuity','origin':'reader','sessionId':cursor['session'],'at':time.time(),'historical':before})
                 fragment_start=cursor['offset']-len(cursor['fragment'])
                 with file.open('rb') as handle: handle.seek(cursor['offset']);data=handle.read(budget)
                 cursor['offset']+=len(data);fragment=cursor['fragment']+data
@@ -723,27 +789,13 @@ class Tailer:
                 cursor['fragment']=fragment
                 for line in lines:
                     historical=cursor['historicalEnd'] is not None and fragment_start<cursor['historicalEnd'];fragment_start+=len(line)+1
-                    if len(line)>MAX_FRAME:
+                    if len(line)>MAX_BACKLOG:
                         self.reset_transcript_context(cursor)
                         if not cursor['owned']:rows.append({'kind':'discontinuity','origin':'reader','sessionId':cursor['session'],'at':time.time()})
                         continue
-                    if cursor['owned']: values=sanitized(line)
-                    else:
-                        try: value=json.loads(line)
-                        except (ValueError,UnicodeError): continue
-                        prompt=self.prompt_context_record(value,cursor)
-                        note_stop_hook_error(cursor,value);only=stop_hook_failures_only(cursor,value)
-                        at=stamp(value.get('timestamp')) if isinstance(value,dict) else None
-                        if not cursor['parent'] and at is not None and at<=time.time()+300 and ident(value.get('sessionId',cursor['session']))==cursor['session']:
-                            cursor['latestStamp']=max(at,cursor.get('latestStamp',at))
-                        if prompt is None and cursor.get('awaiting'):
-                            owned=transcript_record(value,cursor['session'],cursor['parent'],PENDING_OWNER,only,at)
-                            values=unowned_rows(owned);self.defer_record(cursor,owned,historical)
-                        else:values=transcript_record(value,cursor['session'],cursor['parent'],prompt,only,at)+cost_checkpoint(value,cursor,s.st_mtime if fragment_start==s.st_size else None)
-                    rows.extend(dict(row,historical=historical) for row in values)
-                    # A late parent proves the owner of descendants read before it.
-                    rows.extend(cursor.pop('released',[]))
-                if len(cursor['fragment'])>MAX_FRAME:
+                    if cursor['owned']:rows.extend(dict(row,historical=historical) for row in sanitized(line))
+                    else:rows.extend(self.project(line,cursor,historical,s.st_mtime if fragment_start==s.st_size else None))
+                if len(cursor['fragment'])>MAX_BACKLOG:
                     self.reset_transcript_context(cursor)
                     cursor.update(fragment=b'',discardingOversize=True)
                     if not cursor['owned']:rows.append({'kind':'discontinuity','origin':'reader','sessionId':cursor['session'],'at':time.time()})
@@ -755,6 +807,21 @@ class Tailer:
                 if cursor['historicalEnd'] is not None and cursor['offset']>=cursor['historicalEnd'] and (not cursor['fragment'] or cursor['offset']-len(cursor['fragment'])>=cursor['historicalEnd']):cursor['historicalEnd']=None
             except OSError:self.cursors.pop(file,None)
         return rows
+    def project(self,line,cursor,historical=False,file_ended_at=None):
+        try: value=json.loads(line)
+        except (ValueError,UnicodeError): return []
+        prompt=self.prompt_context_record(value,cursor)
+        note_stop_hook_error(cursor,value);only=stop_hook_failures_only(cursor,value)
+        at=stamp(value.get('timestamp')) if isinstance(value,dict) else None
+        if not cursor['parent'] and at is not None and at<=time.time()+300 and ident(value.get('sessionId',cursor['session']))==cursor['session']:
+            cursor['latestStamp']=max(at,cursor.get('latestStamp',at))
+        waits=prompt is None and cursor.get('awaiting')
+        values=transcript_record(value,cursor['session'],cursor['parent'],PENDING_OWNER if waits else prompt,only,at,self.history)
+        if 'input' in cursor and at is not None:time_reply(value,at,values,cursor)
+        if waits:owned=values;values=unowned_rows(owned);self.defer_record(cursor,owned,historical)
+        else:values=values+cost_checkpoint(value,cursor,file_ended_at)
+        # A late parent proves the owner of descendants read before it.
+        return [dict(row,historical=historical) for row in values]+cursor.pop('released',[])
     def prompt_context(self,raw,cursor):
         try:value=json.loads(raw)
         except (ValueError,UnicodeError):return None
@@ -795,6 +862,12 @@ class Tailer:
             if len(order)>512:context.pop(order.pop(0),None)
             self.settle_deferred(cursor,node,prompt,missing)
         if prompt is None:cursor['awaiting']=missing
+        else:cursor['latestPrompt']=prompt
+        # A compaction names no prompt and no parent. One that Claude starts by
+        # itself belongs to the turn it interrupts, written just before it.
+        # /compact is a prompt of its own, often typed long after that turn.
+        counts=value.get('compactMetadata')
+        if prompt is None and parent is None and value.get('subtype')=='compact_boundary' and isinstance(counts,dict) and counts.get('trigger')=='auto':return cursor.get('latestPrompt')
         return prompt
     def defer_record(self,cursor,values,historical):
         # Hold the owned form until the awaited parent arrives. Metadata
@@ -825,27 +898,173 @@ class Tailer:
     def close(self):
         if self.fd >= 0: os.close(self.fd);self.fd=-1
 
+class CatchUp(SecondRead):
+    # It has its own cursors, so the live tail and its turn context stay as
+    # they are, and it stops where the tail delivers the rest.
+    # A hook reads its clock only after its interpreter starts, so a
+    # subagent's first record can be older than the hook of its start.
+    START_SKEW=5
+    TURN_STATES={'waiting','stopRequested','stop','failure','interrupt','subagentStop','unavailable'}
+    time=staticmethod(stamp)
+
+    def __init__(self,tailer,request,since):
+        self.tailer=tailer
+        SecondRead.__init__(self,'claudeCatchUp',request,since)
+
+    def read(self):
+        # All sessions report in the order things happened, so a turn's hooks,
+        # its transcript and its subagents fit together again.
+        streams=[self.hooks()];found=[];total=0
+        for row in self.files():
+            if row:found.append(row)
+            else:yield None
+        for index,(_,file,session,parent) in enumerate(sorted(found,key=lambda row:row[0],reverse=True)):
+            yield None
+            try:
+                limit=self.limit(file)
+                with file.open('rb') as handle:window=self.window(handle,limit)
+            except OSError:self.complete=False;continue
+            if window is None:continue
+            total+=window[1]-window[0]
+            if total>self.TOTAL:self.complete=False;break
+            cursor={'session':session,'parent':parent,'input':None};live=self.tailer.cursors.get(file,{})
+            for key in ('registered','registrationEndedAt'):cursor[key]=live.get(key)
+            streams.append(self.rows(index+1,file,cursor,*window))
+        rows=[]
+        for _,_,batch in heapq.merge(*streams):
+            rows.extend(batch)
+            if len(rows)<512:yield None;continue
+            for frame in batch_frames(rows,False,self.prefix):yield frame
+            rows=[]
+        for frame in batch_frames(rows,False,self.prefix):yield frame
+
+    def files(self):
+        # Every transcript written since, not only the latest that the tail follows.
+        tailer=self.tailer
+        def written(folder,parent=None):
+            for file,changed in tailer.entries(folder):
+                if changed<self.since*1e9 or parent and not file.stem.startswith('agent-'):continue
+                session=ident(file.stem[6:] if parent else file.stem)
+                if session:yield changed,file,session,parent
+        for project,_ in tailer.entries(tailer.home/'projects',directories=True):
+            for row in written(project):yield row
+            for folder,_ in tailer.entries(project,directories=True):
+                yield None
+                session=ident(folder.name);agents=folder/'subagents'
+                if not session:continue
+                for run in [agents]+[run for run,_ in tailer.entries(agents/'workflows',directories=True)]:
+                    for row in written(run,session):yield row
+
+    def limit(self,file):
+        # Where the live tail goes on. What it still holds of an unfinished
+        # line is new to it, whatever the file's size was at first sight.
+        info=file.stat();live=self.tailer.cursors.get(file)
+        if live is None or live['inode']!=info.st_ino:return info.st_size
+        live['historicalEnd']=None
+        return min(info.st_size,live['offset']-len(live['fragment']))
+
+    def rows(self,index,file,cursor,start,limit,first):
+        # Yields a file's rows with their time, which never goes back.
+        if start and cursor['parent']:
+            # Its head names the turn in which a subagent started.
+            head=self.head(file,cursor)
+            if head:yield min(head['at'],first),index,[head]
+        yield first,index,[]
+        at=first;position=start;rest=b'';skipping='line' if start else None
+        while position<limit:
+            try:
+                with file.open('rb') as handle:handle.seek(position);data=handle.read(min(self.BLOCK,limit-position))
+            except OSError:data=b''
+            if not data:self.complete=False;return
+            position+=len(data);data=rest+data;rest=b''
+            if skipping:
+                _,newline,data=data.partition(b'\n')
+                if not newline:continue
+                if skipping=='oversize':
+                    self.tailer.reset_transcript_context(cursor);cursor['input']=None
+                    yield at,index,[{'kind':'discontinuity','origin':'reader','sessionId':cursor['session'],'at':at}]
+                skipping=None
+            lines=data.split(b'\n');rest=lines.pop()
+            for line in lines:
+                values=[row for row in self.tailer.project(line,cursor) if self.useful(row,cursor)]
+                at=max([at]+[row['at'] for row in values])
+                yield at,index,values
+            if len(rest)>MAX_BACKLOG:rest=b'';skipping='oversize'
+
+    def head(self,file,cursor):
+        cursor=dict(cursor)
+        try:
+            with file.open('rb') as handle:
+                for _ in range(16):
+                    for row in self.tailer.project(handle.readline(MAX_BACKLOG),cursor):
+                        if row['kind']=='prompt':return row
+        except OSError:pass
+        return None
+
+    def useful(self,row,cursor):
+        # Every record repeats its folder, and a title has no time of its own.
+        if row['kind']!='metadata' or 'contextUsed' in row:return True
+        folder=row.get('project')
+        if folder in (None,cursor.get('folder')):return False
+        cursor['folder']=folder;return True
+
+    def hooks(self):
+        # Of what is older, only how each session's latest turn stood.
+        rows=[];stood={}
+        for name in ('events.previous.jsonl','events.jsonl'):
+            file=self.tailer.home/'pacer'/name
+            try:
+                limit=self.limit(file)
+                with file.open('rb') as handle:data=handle.read(limit)
+            except OSError:continue
+            for line in data.split(b'\n'):
+                for row in sanitized(line):
+                    session=row['sessionId']
+                    if row['kind'] in ('progress','responseDelta'):continue
+                    if row['at']>=self.since:rows.append(row)
+                    elif row['kind'] in ('prompt','subagentStart'):stood[session]=[row]
+                    elif row['kind'] in self.TURN_STATES and session in stood:stood[session].append(row)
+        for earlier in stood.values():rows.extend(earlier)
+        def order(row):return row['at']-(self.START_SKEW if row['kind']=='subagentStart' else 0)
+        for row in sorted(rows,key=order):yield order(row),0,[row]
+
+def batch_frames(rows,drained,prefix='{"kind":"claudeBatch","attaching":false,"baselineFinal":'):
+    # ensure_ascii makes the character count equal to the wire byte count.
+    def frame(final):return prefix+('true' if final else 'false')+',"records":['+','.join(parts)+']}'
+    parts=[];size=0
+    for row in rows:
+        raw=json.dumps(row,separators=(',',':'),ensure_ascii=True)
+        if parts and (len(parts)>=512 or size+len(raw)>MAX_FRAME-128):
+            yield frame(False);parts=[];size=0
+        if len(raw)>MAX_FRAME-128:raise SystemExit(1)
+        parts.append(raw);size+=len(raw)+1
+    if parts:yield frame(drained)
+
 def main():
     home = pathlib.Path(os.path.expanduser(base64.b64decode(sys.argv[1]).decode()))
-    tailer=Tailer(home);tailer.discover();rows=tailer.read();clients={};listener=None
+    tailer=Tailer(home);clients={};listener=None
+    enabled='claude-history-v1' in sys.argv[3:]
+    root=None
     try:
         listener=socket.socket();listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);listener.bind(('127.0.0.1',4319));listener.listen(8);listener.setblocking(False)
     except OSError:
         if listener:listener.close()
         listener=None
-    def emit(value):
-        try: sys.stdout.write(json.dumps(value,separators=(',',':'),ensure_ascii=True)+'\n');sys.stdout.flush()
-        except (BrokenPipeError,OSError): raise SystemExit(0)
+    def send(raw):
+        if len(raw)>=MAX_FRAME:raise SystemExit(1)
+        try:sys.stdout.write(raw+'\n');sys.stdout.flush()
+        except (BrokenPipeError,OSError):raise SystemExit(0)
+    def emit(value):send(value if isinstance(value,str) else json.dumps(value,separators=(',',':'),ensure_ascii=True))
     # A batch published while files are still dirty leaves its read open; an
     # empty drained batch closes it if the rest of the read yields no rows.
     drain={'open':False}
-    def publish(rows,attached=False):
-        for i in range(0,len(rows),512):emit({'kind':'claudeBatch','attaching':attached,'baselineFinal':i+512>=len(rows) and not tailer.dirty,'records':rows[i:i+512]})
+    def publish(rows):
+        for raw in batch_frames(rows,not tailer.dirty):send(raw)
         if rows:drain['open']=bool(tailer.dirty)
     try:interval=min(5,max(.1,float(sys.argv[2])))
     except (IndexError,ValueError):interval=5
     delegation=DelegationActivity(home,emit) if 'DelegationActivity' in globals() else None
-    pending=[];pending_due=None
+    pending=[];pending_due=None;catch_up=None
     # Only the first reply of a turn is urgent; later streaming text waits for the batch.
     urgent={'preCompact','postCompact','compactBoundary','costCheckpoint','registrationEnded','prompt','progress','waiting','toolStart','toolEnd','agentResult','agentNotification','approval','input','attentionCleared','stop','stopVerified','failure','interrupt','subagentStart','subagentStop','unavailable'}
     turn_ends={'prompt','stop','stopVerified','failure','interrupt'};replying=set()
@@ -863,17 +1082,36 @@ def main():
         if [row for row in rows if is_urgent(row)] or len(pending)>=512:
             publish(pending);pending=[];pending_due=None
         elif pending_due is None:pending_due=time.monotonic()+interval
-    publish(rows);next_scan=time.monotonic()+60;next_poll=time.monotonic()+2;heartbeat=0;loops=0;stdin=b''
+    def check_root(force=False):
+        nonlocal root,pending,pending_due,catch_up
+        identity=owned_root(home) if enabled else None
+        if not force and identity==root:return
+        catch_up=None
+        if pending:publish(pending);pending=[];pending_due=None
+        # Deferred projections must not cross capability or root boundaries.
+        for cursor in tailer.cursors.values():
+            for _,entries in cursor.get('deferred',{}).values():
+                for values,_ in entries:
+                    for row in values:strip_history(row)
+        root=identity;tailer.history=bool(root)
+        emit(dict(kind='claudeHistory',version=1,root=root,at=int(time.time()*1000)))
+    if enabled:check_root(True)
+    tailer.discover();publish(tailer.read());next_scan=time.monotonic()+60;next_poll=time.monotonic()+2;heartbeat=0;loops=0;stdin=b''
     try:
         while True:
             now=time.monotonic();loops+=1
             if pending_due is not None and now>=pending_due:publish(pending);pending=[];pending_due=None
             if now>=heartbeat:
+                if enabled and loops>1:check_root()
                 heartbeat=now+15;emit({'kind':'status','connected':True,'claudeHome':home.is_dir(),'watchingLogs':bool(tailer.cursors),'scans':tailer.scans,'cpuSeconds':time.process_time(),'loopIterations':loops,'telemetry':listener is not None})
             if now>=next_scan:tailer.discover();next_scan=now+60
             if now>=next_poll:tailer.poll();next_poll=now+(30 if tailer.fd>=0 else 2)
-            if tailer.dirty:queue_rows(tailer.read())
+            if tailer.dirty:
+                if enabled:check_root()
+                queue_rows(tailer.read())
             if drain['open'] and not tailer.dirty and not pending:emit({'kind':'claudeBatch','attaching':False,'baselineFinal':True,'records':[]});drain['open']=False
+            # It ends where the live tail stands, so that has to know every file first.
+            if catch_up and (catch_up.begun or not tailer.dirty) and not catch_up.step(now+.1,send):catch_up=None
             for client,state in list(clients.items()):
                 if now>state['deadline']:otlp_respond(client,408);client.close();clients.pop(client,None)
             inputs=[sys.stdin.fileno()]+list(clients)
@@ -887,6 +1125,7 @@ def main():
             if delegation:deadlines.append(delegation_due)
             if pending_due is not None:deadlines.append(pending_due)
             if tailer.dirty:deadlines.append(now+.1)
+            if catch_up:deadlines.append(now)
             timeout=max(0,min(deadlines)-now)
             ready,_,_=select.select(inputs,[],[],timeout)
             for stream in ready:
@@ -902,6 +1141,16 @@ def main():
                         try:settings=json.loads(line)
                         except ValueError:continue
                         if isinstance(settings,dict):
+                            if delegation and type(settings.get('runnerHistory')) is bool:
+                                delegation.set_history(settings['runnerHistory'])
+                            if type(settings.get('claudeHistory')) is bool:
+                                enabled=settings['claudeHistory'];check_root(True)
+                            for key in ('claudeCatchUp','delegationCatchUp'):
+                                again=settings.get(key)
+                                if not isinstance(again,dict) or type(again.get('id')) is not int or number(again.get('since')) is None:continue
+                                if key=='delegationCatchUp':
+                                    if delegation:delegation.catch_up(again['id'],again['since'])
+                                elif root:catch_up=CatchUp(tailer,again['id'],again['since'])
                             retained=settings.get('retainTranscriptIDs')
                             if isinstance(retained,list):
                                 tailer.retained={session for value in retained for session in [ident(value)] if session}

@@ -126,6 +126,47 @@ final class WorkBuddyRunLogTests: XCTestCase {
                        "Logs untouched for longer than a task lives are not followed")
     }
 
+    func testRecentLogsFindsYesterdayWithoutDuplicatesAcrossDSTTransitions() throws {
+        let newYork = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = newYork
+        let files = TestFileSystem()
+        func writeLog(in home: URL, day: String, index: Int, modified: Date) throws -> URL {
+            let dir = home.appendingPathComponent("logs/" + day, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let hash = String(format: "%032x", index)
+            let url = dir.appendingPathComponent("task-\(index)__" + hash + ".log")
+            try Data("x\n".utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+            return url
+        }
+        func canonical(_ urls: [URL]) -> [String] {
+            urls.map { $0.resolvingSymlinksInPath().standardizedFileURL.path }
+        }
+
+        // Fall-back day (25h): 2026-11-01 23:30 EST -> subtracting 86_400s stays on 2026-11-01 00:30 EDT.
+        let fallBackHome = folder.appendingPathComponent("fall-back", isDirectory: true)
+        let fallBackNow = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 1, hour: 23, minute: 30)))
+        var fallBackExpected: [URL] = []
+        for index in 1...5 {
+            fallBackExpected.append(try writeLog(in: fallBackHome, day: "2026-11-01", index: index, modified: fallBackNow.addingTimeInterval(Double(-index * 10))))
+        }
+        let fallBackYesterday = try writeLog(in: fallBackHome, day: "2026-10-31", index: 6, modified: fallBackNow.addingTimeInterval(-5))
+        let fallBackLogs = WorkBuddyRunLog.recentLogs(home: fallBackHome, files: files, now: fallBackNow, within: 900, timeZone: newYork)
+        XCTAssertEqual(fallBackLogs.count, 6, "Today's folder must not be scanned twice or drop yesterday's log on a 25-hour DST fall-back day")
+        XCTAssertEqual(canonical(fallBackLogs), canonical([fallBackYesterday] + fallBackExpected))
+
+        // Day after spring-forward (23h yesterday): 2026-03-09 00:30 EDT -> subtracting 86_400s lands on 2026-03-07 23:30 EST.
+        let springHome = folder.appendingPathComponent("spring-forward", isDirectory: true)
+        let springNow = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 9, hour: 0, minute: 30)))
+        let springToday = try writeLog(in: springHome, day: "2026-03-09", index: 1, modified: springNow.addingTimeInterval(-10))
+        let springYesterday = try writeLog(in: springHome, day: "2026-03-08", index: 2, modified: springNow.addingTimeInterval(-20))
+        _ = try writeLog(in: springHome, day: "2026-03-07", index: 3, modified: springNow.addingTimeInterval(-5))
+        let springLogs = WorkBuddyRunLog.recentLogs(home: springHome, files: files, now: springNow, within: 900, timeZone: newYork)
+        XCTAssertEqual(canonical(springLogs), canonical([springToday, springYesterday]),
+                       "Yesterday's 23-hour DST folder must be scanned instead of skipping to two days ago")
+    }
+
     func testATranscriptKeepsItsTurnThroughABurstAndAFirstReadFindsItFarBack() throws {
         let file = folder.appendingPathComponent(session + ".jsonl"), files = TestFileSystem(), now = Date()
         var stamp = Int64(now.timeIntervalSince1970 * 1000) - 60_000

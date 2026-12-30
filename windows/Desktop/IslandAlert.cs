@@ -37,8 +37,9 @@ public partial class IslandWindow
     private (EngineNotice Notice, EngineAlertPalette Palette)? moveAlert;
     internal bool HoldsDemoAlert { get; init; }
     internal bool ShowingAlert => alert != null;
-    private bool CanReceiveAlert => compactPreferences.IslandAlertPopups && !expanded && !pinned && !updateInputSuspended &&
-        !presentationStopped && presence.Present &&
+    private bool AlertsEnabled => compactPreferences.IslandAlertPopups && !expanded && !pinned && !updateInputSuspended &&
+        !presentationStopped && presence.Present;
+    private bool CanReceiveAlert => AlertsEnabled &&
         (InTaskbarMode ? compactPreferences.ShowInFullscreen || !FullscreenOnTarget : IsVisible && !FullscreenSuppressed);
     private bool CanPresentAlert => CanReceiveAlert && move == null && displayedPlacement == null;
     private readonly TaskCompletionSource firstDemoAlert = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -46,7 +47,7 @@ public partial class IslandWindow
 
     private void PresentTaskAlerts(EngineSnapshot snapshot)
     {
-        if (!CanReceiveAlert) return;
+        if (!AlertsEnabled) return;
         var lead = snapshot.Notices.FirstOrDefault(n => n.Alert?.InitialSummary != null);
         if (lead?.Alert is not { InitialSummary: { } groups, AlertAnnouncement: { } announcement } next ||
             snapshot.AlertPalette is not { } palette || (compactPreferences.HideProjects && !next.ProjectsHidden))
@@ -65,6 +66,14 @@ public partial class IslandWindow
             }
             return;
         }
+        // A fullscreen app may cover the old display or the new one.
+        if (FollowsPointer && !DisplayHeld && (IsVisible || FullscreenSuppressed) && displays.Current.Count > 1)
+        {
+            var previous = pointerDisplay;
+            FollowPointer();
+            if (pointerDisplay != previous && !compactPreferences.ShowInFullscreen) occlusion?.CheckWindows();
+        }
+        if (!CanReceiveAlert) return;
         if (move != null || displayedPlacement != null)
         {
             moveAlert = (lead, palette);
@@ -241,7 +250,7 @@ public partial class IslandWindow
         if (InTaskbarMode) taskbarAlertAnchor = null;
         AlertAction.IsEnabled = false; AlertAction.Visibility = Visibility.Collapsed;
         UIElementAutomationPeer.FromElement(this)?.ResetChildrenCache();
-        if (layoutNow) Relayout();
+        if (layoutNow) { Relayout(); FollowPointer(); }
     }
     private async void OnAlertAction(object sender, RoutedEventArgs args)
     {

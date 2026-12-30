@@ -98,14 +98,21 @@ struct WorkBuddyRunLog {
 
     /// The agent logs in today's and yesterday's folders written within
     /// `within`, newest first.
-    static func recentLogs(home: URL, files: any PlatformFileSystem, now: Date, within: TimeInterval) -> [URL] {
+    static func recentLogs(home: URL, files: any PlatformFileSystem, now: Date, within: TimeInterval, timeZone: TimeZone = localZone) -> [URL] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let today = calendar.startOfDay(for: now)
+        let days = [today, calendar.date(byAdding: .day, value: -1, to: today)].compactMap { $0 }
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = localZone
+        formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd"
         let logs = home.appendingPathComponent("logs", isDirectory: true)
+        var seen: Set<String> = []
         var found: [(url: URL, modified: Date)] = []
-        for day in [now, now.addingTimeInterval(-86_400)] {
-            let folder = logs.appendingPathComponent(formatter.string(from: day), isDirectory: true)
+        for day in days {
+            let name = formatter.string(from: day)
+            guard seen.insert(name).inserted else { continue }
+            let folder = logs.appendingPathComponent(name, isDirectory: true)
             guard files.metadata(folder)?.isDirectory == true, let entries = try? files.entries(in: folder) else { continue }
             for url in entries.prefix(512) where isAgentLog(url.lastPathComponent) {
                 guard let metadata = files.metadata(url), metadata.isRegularFile,

@@ -750,16 +750,19 @@ internal sealed partial class GuideContent : StackPanel
             "openExpandedPanel" => "expandedPanel", "openCollapsedBar" => "collapsedBar", "openAppearance" => "appearance",
             "useMenuBar" or "openCollapseExpand" => "position", "openNotifications" => "notifications",
             "openModules" => "modules", "openCollaboration" => "collaboration",
+            "openOverview" => "overview", "openStats" => "stats", "openQuota" => "quota",
             null when item.Title == ui.Text("whats_new.free_move") || item.Title == ui.Text("whats_new.screen_position") => "position",
             _ => null
         };
         if (pane == null) return null;
         var content = new StackPanel { Orientation = Orientation.Horizontal };
-        var text = Text(ui.Text("whats_new.open_settings"), 12.5); text.SetResourceReference(TextBlock.ForegroundProperty, "SettingsLinkText"); content.Children.Add(text);
+        // These pages hold no settings, so the link carries the page's name.
+        string? page = pane is "overview" or "stats" ? ui.Text("main.pane." + pane) : pane == "quota" ? ui.Text("history.quota") : null;
+        var text = Text(page ?? ui.Text("whats_new.open_settings"), 12.5); text.SetResourceReference(TextBlock.ForegroundProperty, "SettingsLinkText"); content.Children.Add(text);
         var chevron = new IconGlyph { Symbol = "chevron.right", Width = 9, Height = 9, Margin = new Thickness(3, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         chevron.SetResourceReference(IconGlyph.InkProperty, "SettingsLinkText"); content.Children.Add(chevron);
         var button = new Button { Style = (Style)FindResource("SettingsLink"), ContentTemplate = null, Content = content, Cursor = Cursors.Hand, Margin = new Thickness(8, 0, 0, 0) };
-        string openLabel = ui.Text("whats_new.open_settings_label").Replace("%@", item.Title, StringComparison.Ordinal);
+        string openLabel = page ?? ui.Text("whats_new.open_settings_label").Replace("%@", item.Title, StringComparison.Ordinal);
         Identify(button, "guide.control." + (item.Control ?? pane), openLabel);
         button.Click += (_, _) => settings(pane);
         return button;

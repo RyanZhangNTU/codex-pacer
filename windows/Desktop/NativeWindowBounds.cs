@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 
 namespace CodexPacer.Windows;
 
@@ -85,6 +87,34 @@ internal static class NativeWindowBounds
             region = CreatePolygonRgn(points, points.Length, 2); // WINDING
             if (region == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
         }
+        ApplyRegion(window, region);
+    }
+    // The WPF clip can have several contours, including a hole for the alert.
+    internal static void ClipDecoration(IntPtr window, Geometry clip, DpiScale dpi)
+    {
+        var path = clip.GetFlattenedPathGeometry(.25, ToleranceType.Absolute);
+        var points = new List<RegionPoint>();
+        var counts = new List<int>();
+        void Add(Point point) => points.Add(new((int)Math.Round(point.X * dpi.DpiScaleX), (int)Math.Round(point.Y * dpi.DpiScaleY)));
+        foreach (var figure in path.Figures)
+        {
+            int start = points.Count;
+            Add(figure.StartPoint);
+            foreach (var segment in figure.Segments)
+            {
+                if (segment is PolyLineSegment lines) foreach (Point point in lines.Points) Add(point);
+                else if (segment is LineSegment line) Add(line.Point);
+            }
+            if (points.Count - start >= 3) counts.Add(points.Count - start);
+            else points.RemoveRange(start, points.Count - start);
+        }
+        var region = counts.Count == 0 ? CreateRectRgn(0, 0, 0, 0)
+            : CreatePolyPolygonRgn(points.ToArray(), counts.ToArray(), counts.Count, path.FillRule == FillRule.EvenOdd ? 1 : 2);
+        if (region == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        ApplyRegion(window, region);
+    }
+    private static void ApplyRegion(IntPtr window, IntPtr region)
+    {
         if (SetWindowRgn(window, region, false) != 0) return;
         int error = Marshal.GetLastWin32Error();
         if (region != IntPtr.Zero) DeleteObject(region);
@@ -132,6 +162,7 @@ internal static class NativeWindowBounds
     [StructLayout(LayoutKind.Sequential)] private readonly struct RegionPoint(int x, int y) { internal readonly int X = x, Y = y; }
     [StructLayout(LayoutKind.Sequential)] private readonly struct LayerSize(int width, int height) { internal readonly int Width = width, Height = height; }
     [DllImport("gdi32.dll", SetLastError = true)] private static extern IntPtr CreatePolygonRgn([In] RegionPoint[] points, int count, int fillMode);
+    [DllImport("gdi32.dll", SetLastError = true)] private static extern IntPtr CreatePolyPolygonRgn([In] RegionPoint[] points, [In] int[] counts, int count, int fillMode);
     [DllImport("gdi32.dll", SetLastError = true)] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
     [DllImport("gdi32.dll", SetLastError = true)] private static extern IntPtr CreateCompatibleDC(IntPtr dc);
     [DllImport("gdi32.dll", SetLastError = true)] private static extern IntPtr SelectObject(IntPtr dc, IntPtr value);

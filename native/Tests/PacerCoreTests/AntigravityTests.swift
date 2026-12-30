@@ -931,6 +931,18 @@ final class AntigravityTests: XCTestCase {
         XCTAssertNil(AntigravityModel(id: "new-family-high")?.effort)
         XCTAssertEqual(AntigravityModel(id: "MODEL_PLACEHOLDER_4", displayName: "Custom Model")?.name, "Custom Model")
         XCTAssertNil(AntigravityModel(id: "MODEL_PLACEHOLDER_4"))
+        let neon = AntigravityModel(id: "gemini-4-neon", displayName: "Gemini Neon (High)")
+        XCTAssertEqual(neon?.name, "Gemini Neon")
+        XCTAssertEqual(neon?.effort, "high")
+        let orchestrator = AntigravityModel(id: "gemini-pro-orchestrator-neon", displayName: "Orchestrator (Neon)")
+        XCTAssertEqual(orchestrator?.name, "Orchestrator (Neon)")
+        XCTAssertNil(orchestrator?.effort)
+        let placeholderWithEffort = AntigravityModel(id: "MODEL_PLACEHOLDER_4", displayName: "Custom Model (High)")
+        XCTAssertEqual(placeholderWithEffort?.name, "Custom Model")
+        XCTAssertEqual(placeholderWithEffort?.effort, "high")
+        let claude = AntigravityModel(id: "claude-opus-5-5", displayName: "Claude Opus 5.5 (High)")
+        XCTAssertEqual(claude?.name, "Claude Opus 5.5")
+        XCTAssertEqual(claude?.effort, "high")
     }
 
     func testReadOnlyWALAndMissingSidecars() throws {

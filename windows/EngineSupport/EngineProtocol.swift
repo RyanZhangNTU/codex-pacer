@@ -5,6 +5,7 @@ enum EngineProtocol {
     static let version = 1
     static let maximumCommandBytes = 64 * 1024
     static let maximumSnapshotBytes = 1024 * 1024
+    static let maximumHistoryBytes = 8 * 1024 * 1024
 }
 
 struct EngineCommand: Decodable {
@@ -16,7 +17,10 @@ struct EngineCommand: Decodable {
 
     struct Parameters: Decodable {
         var id: String?
+        var path: String?
+        var sha256: String?
         var shell: EngineShellProjection.Request?
+        var history: EngineHistoryRequest?
         var expanded: Bool?
         var networkChanged: Bool?
         var discover: Bool?
@@ -158,6 +162,7 @@ struct EngineTask: Codable, Equatable {
     let stage: String
     let stageLabel: String
     let model: String?
+    let speedMode: HistorySpeed
     let effort: String?
     let tokensPerSecond: Double?
     let contextLevel: EngineContextLevel?
@@ -171,6 +176,7 @@ struct EngineTask: Codable, Equatable {
     let failed: Bool
     let turnCost: Double?
     let turnPeakCost: Double?
+    let turnCostUSD, turnPeakCostUSD: Double?
 
     init(_ activity: SessionActivity, unread: Bool, hideProjects: Bool, at now: Date) {
         let rate = activity.displayedOutputEstimate(at: now)
@@ -184,13 +190,15 @@ struct EngineTask: Codable, Equatable {
         contextLevel = activity.contextLevel.map(EngineContextLevel.init)
         compactingSince = activity.compactingSince(at: now)?.timeIntervalSince1970
         stageLabel = compactingSince != nil ? L10n.text("activity.compacting_context") : [.completed, .interrupted].contains(activity.phase) ? activity.endingLabel : activity.stage.label
-        model = activity.modelName.map { ModelDisplay.name($0, provider: activity.provider) }; effort = activity.reasoningEffort
+        model = activity.modelName.map { ModelDisplay.name($0, provider: activity.provider) }
+        speedMode = activity.speedMode; effort = activity.reasoningEffort
         tokensPerSecond = rate?.value; rateReportedAt = rate?.reportedAt.timeIntervalSince1970
         rateIsFresh = rate?.isFresh == true; rateIsEstimated = activity.displayedRateIsEstimated(at: now)
         firstTokenLatency = activity.firstTokenLatency
         startedAt = activity.turnStartedAt?.timeIntervalSince1970
         self.unread = unread; failed = activity.turnFailed
         turnCost = activity.turnCost; turnPeakCost = activity.turnPeakCost
+        turnCostUSD = activity.turnCostUSD; turnPeakCostUSD = activity.turnPeakCostUSD
     }
 }
 
@@ -444,6 +452,7 @@ struct EngineCodexDelegationSettings: Codable, Equatable, Sendable {
     var worktree: Bool?
     var instructions: String?
     var memory: Bool?
+    /// 1–4 runs, 0 for No Limit. Missing or unknown values use 3.
     var maxConcurrent: Int?
     /// 10 or 20 percent; absent never holds runs back.
     var quotaFloor: Int?

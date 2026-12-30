@@ -22,356 +22,153 @@ struct CodexCompactionHint: View {
     }
 }
 
-/// Something on Overview that needs the user, with the one action that fixes it.
-struct OverviewAttention: Identifiable {
-    let id: String
-    let title: String
-    let detail: String
-    let action: String
-    let perform: () -> Void
-}
-
-/// What is happening now: anything that needs the user, a card per service
-/// with the island's own ring and details beside it, then the task rows. The
-/// rings and rows are the island's components, so they read exactly as on the
-/// island and follow the same style settings.
-struct OverviewPane: View {
-    @ObservedObject var model: IslandModel
-    @ObservedObject var updater: AppUpdater
-    let attention: [OverviewAttention]
-    let open: (SettingsPane) -> Void
-    private static let maximumRows = 8
-
-    var body: some View {
-        MainPage(maxWidth: 900) {
-            PageHeader(title: SettingsPane.overview.title, subtitle: subtitle) {
-                Button { model.refreshQuota(); model.refreshTaskSources() } label: {
-                    Image(systemName: "arrow.clockwise").font(.system(size: 12, weight: .medium))
-                }
-                .buttonStyle(.main).help(L10n.text("common.refresh")).accessibilityLabel(L10n.text("common.refresh"))
-            }
-            UpdateBanner(updater: updater, showWays: { open(.about) })
-            if !attention.isEmpty { attentionCard }
-            if model.enabledProviders.isEmpty {
-                MainCard {
-                    CardRow(title: L10n.text("provider.none_enabled"))
-                }
-            } else {
-                VStack(spacing: 12) {
-                    ForEach(serviceRows, id: \.self) { row in
-                        HStack(alignment: .top, spacing: 12) {
-                            ForEach(row, id: \.self) { serviceCard($0) }
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            if let hint = CodexCompactionHint(model: model, pane: .overview) { MainCard { hint } }
-            tasksCard
-        }
-    }
-
-    /// A service with both a 5-hour and a weekly window and its details shown
-    /// needs the island's full width, so it gets a row of its own; the others
-    /// share rows two at a time above them.
-    private var serviceRows: [[AgentProvider]] {
-        let options = model.panelOptions
-        let wide = model.quotaProviders.filter { provider in
-            guard HarnessRegistry.descriptor(for: provider)?.hasQuotaWindows == true, options.quotaDetails, options.periods(for: provider) == .both,
-                  let snapshot = model.providerQuota(provider) else { return false }
-            return [QuotaDashboardPresentation.Period.fiveHour, .weekly].allSatisfy {
-                QuotaDashboardPresentation.window(provider: provider, snapshot: snapshot, period: $0) != nil
-            }
-        }
-        let narrow = model.enabledProviders.filter { !wide.contains($0) }
-        let pairs = stride(from: 0, to: narrow.count, by: 2).map { Array(narrow[$0 ..< min($0 + 2, narrow.count)]) }
-        return pairs + wide.map { [$0] }
-    }
-
-    private var subtitle: String {
-        let date = model.now.formatted(.dateTime.month().day().weekday(.wide).locale(L10n.locale))
-        let count = model.visibleActivities.count
-        return date + " · " + (count == 0 ? L10n.text("main.overview.no_tasks") : L10n.text(count == 1 ? "main.overview.tasks_one" : "main.overview.tasks", count))
-    }
-
-    private var attentionCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(attention.enumerated()), id: \.element.id) { index, item in
-                if index > 0 { Rectangle().fill(MainPalette.attention.opacity(0.16)).frame(height: 1) }
-                HStack(spacing: 12) {
-                    Image(systemName: "exclamationmark.circle").font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(MainPalette.attention).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title).font(.system(size: 13, weight: .semibold))
-                        Text(item.detail).font(.system(size: 11.5)).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 8)
-                    Button(item.action, action: item.perform).buttonStyle(.main)
-                }
-                .padding(.vertical, 11)
-                .accessibilityElement(children: .combine)
-            }
-        }
-        .padding(.horizontal, 16)
-        .background(MainPalette.attention.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(MainPalette.attention.opacity(0.25)))
-    }
-
-    /// The service's tile and name, a link to its page, and the island's own
-    /// quota view for it alone in the chosen style.
-    private func serviceCard(_ provider: AgentProvider) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                ProviderAppIcon(provider: provider)
-                Text(provider.displayName).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(PacerPalette.primary)
-                Spacer(minLength: 8)
-                Button(L10n.text("main.overview.details")) { open(SettingsPane(provider: provider)) }
-                    .buttonStyle(.link).font(.system(size: 12))
-            }
-            if provider == .deepseek {
-                deepseekContent
-            } else if let descriptor = model.localHarnessDescriptors.first(where: { $0.id == provider }) {
-                // Like the other services: the dial, and a line only when local tasks need attention.
-                if descriptor.reportsAccountCredits { QuotaDashboardView(model: model, providers: [provider]) }
-                if let problem = localTaskProblem(provider) {
-                    Text(problem).font(.system(size: 12)).foregroundStyle(MainPalette.attention)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else {
-                QuotaDashboardView(model: model, providers: [provider])
-            }
-        }
-        .padding(.horizontal, 16).padding(.vertical, 14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .islandSurface()
-        // A card alone in its row is wide; credit values stay near their labels.
-        .environment(\.creditLinesCap, 340)
-    }
-
-    private func localTaskProblem(_ provider: AgentProvider) -> String? {
-        switch model.localHarnessStatus(provider) {
-        case .incompatible: L10n.text("harness.incompatible")
-        case .unavailable: L10n.text("harness.unavailable")
-        case .missing where !model.providerDetected(provider): L10n.text("harness.missing")
-        default: nil
-        }
-    }
-
-    /// The dial as the island draws it, with today or the budgets and the speed beside it.
-    private var deepseekContent: some View {
-        let wallet = model.deepseekWallet
-        return HStack(alignment: .center, spacing: 18) {
-            DeepSeekDialCell(model: model, size: 104, showsName: false).frame(width: 118)
-            VStack(alignment: .leading, spacing: 12) {
-                if model.deepseekShowsBudgetDial {
-                    DeepSeekBudgetDetails(wallet: wallet, now: model.now)
-                } else {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(model.deepseekSoloPresentation.todayLabel).font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(PacerPalette.tertiary)
-                        Text(model.deepseekSoloPresentation.todayText).font(.system(size: 20, weight: .semibold, design: .rounded))
-                            .foregroundStyle(PacerPalette.primary).monospacedDigit()
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityHint(model.deepseekSoloPresentation.todayHelp)
-                }
-                DeepSeekSpeedRow(wallet: wallet)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var tasksCard: some View {
-        let rows = Array(model.taskPresentation.rows.prefix(Self.maximumRows))
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(L10n.text("main.overview.running")).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(PacerPalette.primary)
-                Text(model.taskPresentation.taskCountText).font(.system(size: 12)).foregroundStyle(PacerPalette.secondary).monospacedDigit()
-                Spacer(minLength: 8)
-            }
-            .padding(.horizontal, IslandMetrics.rowInset).padding(.bottom, 2)
-            if rows.isEmpty {
-                HStack(spacing: 10) {
-                    StatusGlyph(symbol: StatusSymbols.idle, tint: PacerPalette.secondary)
-                    Text(L10n.text("activity.no_tasks")).font(.system(size: 12, weight: .medium)).foregroundStyle(PacerPalette.secondary)
-                }
-                .padding(.horizontal, IslandMetrics.rowInset).padding(.vertical, 8)
-            } else {
-                ForEach(Array(rows.enumerated()), id: \.element.activity.id) { index, row in
-                    if index > 0 { Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1).padding(.horizontal, IslandMetrics.rowInset) }
-                    let activity = row.activity
-                    TaskRowView(presentation: row, group: model.taskGroup(for: activity), now: model.now,
-                        enabled: model.canOpen(activity), accent: model.taskAccent,
-                        costHelp: model.deepseekCostHelp(activity)) {
-                            model.open(activity)
-                        }
-                        .frame(height: 54)
-                }
-            }
-        }
-        .padding(.horizontal, 4).padding(.vertical, 14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .islandSurface()
-    }
-}
-
-/// History: the current quota cycle of one service at a time, picked with
-/// chips, then DeepSeek's recent days. Longer ranges arrive with the task record.
+/// Reload on source changes, without tying analytics to the presentation clock.
 struct HistoryPane: View {
     @ObservedObject var model: IslandModel
-    @State private var chosen: AgentProvider?
-    @State private var showsDetails = false
-    @State private var showsResetExpiryDetails = false
-    private var quotaProviders: [AgentProvider] { HarnessRegistry.ids(where: \.hasQuotaWindows).filter { model.enabledProviders.contains($0) } }
-    /// Modules whose bill is account credits, each with its own week.
-    private var creditProviders: [AgentProvider] { HarnessRegistry.ids(where: \.reportsAccountCredits).filter { model.enabledProviders.contains($0) } }
+    @Environment(\.appearsActive) private var windowActive
+    @StateObject var state = HistoryPageState()
+    var openTasks: ((HistoryTaskQuery) -> Void)?
+    var openRecording: () -> Void = {}
+    /// Leads back to the page that opened the task.
+    var back: (() -> Void)?
+
+    /// What History reads from; a change connects the page again.
+    struct Sources: Equatable {
+        let hidden: Bool
+        let generations: [Int]
+        let deepseekCurrency: DeepSeekCurrency
+        let accounts: [String?]
+        let enabled: [AgentProvider]
+        @MainActor init(_ model: IslandModel) {
+            let providers = HarnessRegistry.ids
+            hidden = model.hideProjects
+            deepseekCurrency = model.deepseekCurrency
+            generations = providers.map { model.sourceGeneration(for: $0) }
+            accounts = providers.map { model.fullQuota($0)?.accountScope }
+            enabled = Array(model.enabledProviders)
+        }
+        @MainActor static func actions(_ model: IslandModel) -> HistorySourceActions? {
+            model.historyRecorder.map { .local($0, lookup: model.historyLookup, sources: model.historyImportSources) }
+        }
+    }
+
+    private func connect() {
+        state.openTasks = openTasks
+        state.returns = back
+        state.consumeResetRequest(model)
+        state.connect(Sources.actions(model), hidden: model.hideProjects)
+    }
 
     var body: some View {
-        MainPage(maxWidth: 900) {
-            PageHeader(title: SettingsPane.history.title, subtitle: L10n.text("main.history.subtitle"))
-            if let provider = chosen.flatMap({ quotaProviders.contains($0) ? $0 : nil }) ?? quotaProviders.first {
-                quotaCard(provider)
-            }
-            if model.enabledProviders.contains(.deepseek) { deepseekCard }
-            ForEach(creditProviders, id: \.self) { creditsCard($0) }
-            // Only a page with no module that keeps a balance asks for one.
-            if !model.enabledProviders.contains(where: { HarnessRegistry.descriptor(for: $0)?.balance != nil }) {
-                MainCard { CardRow(title: L10n.text("provider.none_enabled")) }
-            }
-        }
-        .onAppear {
-            // The panel's reset capsule: Codex with its deadlines showing.
-            if model.takeResetExpiryRequest(), quotaProviders.contains(.codex) { chosen = .codex; showsResetExpiryDetails = true }
-        }
-    }
-
-    private func chip(_ provider: AgentProvider, selected: Bool) -> some View {
-        Button { chosen = provider; showsDetails = false } label: {
-            HStack(spacing: 6) {
-                Circle().fill(provider.tint).frame(width: 8, height: 8)
-                Text(provider.displayName).font(.system(size: 12))
-            }
-            .padding(.horizontal, 10).frame(height: 24)
-            .background(selected ? MainPalette.selectedFill : .clear, in: Capsule())
-            .overlay(Capsule().strokeBorder(selected ? MainPalette.cardBorder : MainPalette.separator))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func quotaCard(_ provider: AgentProvider) -> some View {
-        let presentation = model.quotaHistoryPresentation(provider)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Text(presentation.title).font(.system(size: 13.5, weight: .semibold))
-                Spacer(minLength: 8)
-                if quotaProviders.count > 1 {
-                    HStack(spacing: 6) { ForEach(quotaProviders, id: \.self) { chip($0, selected: $0 == provider) } }
+        HistoryScreen(state: state, model: model, openRecording: openRecording)
+            .onAppear {
+                if state.pane == .stats, let display = model.statsDisplay {
+                    state.update { $0.metric = display.metric; $0.grouping = display.grouping; $0.axis = display.axis }
                 }
+                connect()
             }
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                if let source = presentation.sourceText { Text(source) }
-                Spacer(minLength: 8)
+            .onChange(of: Sources(model)) { connect() }
+            .onChange(of: windowActive) { _, active in
+                if active { state.refresh() }
+            }
+            .onDisappear {
+                if state.pane == .stats { model.statsDisplay = (state.query.metric, state.query.grouping, state.query.axis) }
+                state.leave()
+            }
+    }
+}
+
+/// The current cycle keeps its independent refresh and expiry state.
+struct HistoryAccount: View {
+    @ObservedObject var model: IslandModel
+    let meter: HistoryQuotaMeter
+    @Binding var showsResetExpiryDetails: Bool
+
+    var body: some View {
+        let provider = meter.provider
+        let presentation = model.quotaHistoryPresentation(provider)
+        MainSection(title: historyLabel("remaining"), note: presentation.sourceText) {
+            HStack(spacing: 10) {
                 if presentation.notUpdated {
                     Label(L10n.text("common.not_updated"), systemImage: StatusSymbols.freshness).foregroundStyle(MainPalette.attention)
                 }
                 Text(presentation.freshnessText)
                 Button(presentation.refreshTitle) { model.retryQuotaConnection(for: provider) }
                     .buttonStyle(.main).disabled(presentation.refreshing)
-            }
-            .font(.system(size: 11.5)).foregroundStyle(.secondary)
-            if let error = presentation.errorText {
-                Text(error).font(.system(size: 12)).foregroundStyle(MainPalette.attention).fixedSize(horizontal: false, vertical: true)
-            }
-            if let snapshot = model.fullQuota(provider) {
-                let cycles = provider.quotaGroups != nil ? snapshot.windows.compactMap {
-                    model.providerHistory(provider).currentCycle(for: $0, at: model.now)
-                } : [model.providerCurrentCycle(provider)].compactMap { $0 }
-                ForEach(cycles) { cycle in
-                    if provider.quotaGroups != nil,
-                       let group = presentation.buckets.first(where: { $0.windows.contains { $0.id == cycle.id } })?.title {
-                        Text(group).font(.system(size: 12, weight: .medium))
+            }.font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.trailing, -4)
+        } content: {
+            HistoryCard {
+                if let error = presentation.errorText {
+                    Text(error).font(.system(size: 12)).foregroundStyle(MainPalette.attention).fixedSize(horizontal: false, vertical: true)
+                }
+                if let snapshot = model.fullQuota(provider) {
+                    let cycles = provider.quotaGroups.map { groups in
+                        snapshot.windows.filter { groups.group(ofWindow: $0.id) == meter.group }
+                            .compactMap { model.providerHistory(provider).currentCycle(for: $0, at: model.now) }
+                    } ?? [model.providerCurrentCycle(provider)].compactMap { $0 }
+                    ForEach(cycles) { cycle in
+                        QuotaCycleChart(data: QuotaChartData(cycle: cycle, resetCredits: snapshot.resetCredits, now: model.now),
+                            accent: provider.tint, referenceColor: .primary).equatable().padding(.vertical, 4)
                     }
-                    QuotaCycleChart(data: QuotaChartData(cycle: cycle, resetCredits: snapshot.resetCredits, now: model.now),
-                        accent: provider.tint, referenceColor: .primary).equatable().padding(.vertical, 4)
+                    if cycles.isEmpty, let placeholder = presentation.placeholder {
+                        Text(placeholder).font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                    let weekly = model.dashboardQuota(provider: provider, period: .weekly)
+                    if provider.quotaGroups == nil, let projection = weekly.projectionText {
+                        Text(projection).font(.system(size: 12))
+                            .foregroundStyle(weekly.projectionWarns ? MainPalette.attention : .secondary)
+                    }
+                    if presentation.account != nil {
+                        Rectangle().fill(MainPalette.separator).frame(height: 1)
+                        AccountUsageView(snapshot: snapshot, now: model.now, showsExpiryDetails: $showsResetExpiryDetails)
+                    }
+                } else {
+                    Text(presentation.placeholder ?? "").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
-                if cycles.isEmpty, let placeholder = presentation.placeholder {
-                    Text(placeholder).font(.system(size: 12)).foregroundStyle(.secondary)
+                if let warning = presentation.warning {
+                    Label(L10n.text("quota.chart_warning"), systemImage: "exclamationmark.circle")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary).help(warning)
                 }
-                if presentation.account != nil {
-                    Rectangle().fill(MainPalette.separator).frame(height: 1)
-                    AccountUsageView(snapshot: snapshot, now: model.now, showsExpiryDetails: $showsResetExpiryDetails)
-                }
-                if !presentation.buckets.isEmpty {
-                    Rectangle().fill(MainPalette.separator).frame(height: 1)
-                    CardDisclosure(title: L10n.text("settings.quota_details"), isExpanded: $showsDetails)
-                    if showsDetails {
-                        ForEach(presentation.buckets, id: \.id) { bucket in
-                            VStack(alignment: .leading, spacing: 12) {
-                                if let title = bucket.title {
-                                    Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                                }
-                                ForEach(bucket.windows, id: \.id) { window in
-                                    QuotaWindowView(reading: window, accent: provider.tint, secondary: .secondary, referenceColor: .primary,
-                                        showsTiming: snapshot.windows.first { $0.id == window.id }?.resetsAt != nil)
-                                }
-                            }
+                HistoryQuotaDetails(model: model, meter: meter)
+            }
+        }
+    }
+}
+
+struct HistoryQuotaDetails: View {
+    @ObservedObject var model: IslandModel
+    let meter: HistoryQuotaMeter
+    @State private var showsDetails = false
+    var body: some View {
+        let provider = meter.provider
+        let buckets = model.quotaHistoryPresentation(provider).buckets.filter { meter.group == nil || $0.id == meter.group }
+        if let snapshot = model.fullQuota(provider), !buckets.isEmpty {
+            Rectangle().fill(MainPalette.separator).frame(height: 1)
+            CardDisclosure(title: L10n.text("settings.quota_details"), isExpanded: $showsDetails)
+            if showsDetails {
+                ForEach(buckets, id: \.id) { bucket in
+                    VStack(alignment: .leading, spacing: 12) {
+                        // The page already says which quota it shows.
+                        if meter.group == nil, let title = bucket.title {
+                            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                        }
+                        ForEach(bucket.windows, id: \.id) { window in
+                            QuotaWindowView(reading: window, accent: provider.tint, secondary: .secondary, referenceColor: .primary,
+                                showsTiming: snapshot.windows.first { $0.id == window.id }?.resetsAt != nil)
                         }
                     }
                 }
-            } else {
-                Text(presentation.placeholder ?? "").font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            if let warning = presentation.warning {
-                Label(L10n.text("quota.chart_warning"), systemImage: "exclamationmark.circle")
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary).help(warning)
             }
         }
-        .padding(.horizontal, 18).padding(.vertical, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .mainCardSurface(radius: 14)
-    }
-
-    /// A module's week of credits, drawn like DeepSeek's week.
-    private func creditsCard(_ provider: AgentProvider) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.moduleText("main.history." + provider.rawValue + "_week", fallback: provider.displayName)).font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(PacerPalette.primary)
-            if let week = model.harnessWeek(provider) {
-                WeekBarsChart(value: week, tint: provider.tint)
-            } else {
-                Text(L10n.moduleText("main.history." + provider.rawValue + "_empty", fallback: provider.displayName)).font(.system(size: 12)).foregroundStyle(PacerPalette.secondary)
-            }
-        }
-        .padding(.horizontal, 18).padding(.vertical, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .islandSurface()
-    }
-
-    /// The island's week chart on its dark card.
-    private var deepseekCard: some View {
-        let wallet = model.deepseekWallet
-        return VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.text("main.history.deepseek_week")).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(PacerPalette.primary)
-            if DeepSeekWeekChart.hasHistory(wallet) {
-                DeepSeekWeekChart(wallet: wallet, now: model.now)
-            } else {
-                Text(L10n.text("main.history.deepseek_empty")).font(.system(size: 12)).foregroundStyle(PacerPalette.secondary)
-            }
-        }
-        .padding(.horizontal, 18).padding(.vertical, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .islandSurface()
     }
 }
 
 /// A service's quota in one line: what is left in each window, or the error
-/// with a retry. Its trend lives on History.
+/// with a retry. Its trend lives on Quota.
 struct ProviderQuotaRow: View {
     @ObservedObject var model: IslandModel
     let provider: AgentProvider
-    let openHistory: () -> Void
+    let openQuota: () -> Void
 
     var body: some View {
         let error = model.providerQuotaError(provider)
@@ -385,7 +182,7 @@ struct ProviderQuotaRow: View {
                     .buttonStyle(.main).disabled(model.providerRefreshing(provider))
             } else {
                 Text(summary).font(.system(size: 12.5)).foregroundStyle(.secondary).monospacedDigit()
-                Button(L10n.text("main.quota.trend"), action: openHistory).buttonStyle(.link).font(.system(size: 12.5))
+                Button(L10n.text("main.quota.trend"), action: openQuota).buttonStyle(.link).font(.system(size: 12.5))
             }
         }
     }
@@ -483,13 +280,16 @@ struct SettingsNotificationsPane: View {
             }
         }
         if providers.contains(.deepseek) {
+            let currency = model.deepseekCurrency
             MainCard(title: AgentProvider.deepseek.displayName, footer: L10n.text("main.notify.deepseek_one"),
                      titleTrailing: quotaModules ? nil : AnyView(columns)) {
                 row(L10n.text("main.notify.low_balance"),
-                    field: amountField($lowBalance, label: L10n.text("reminders.low_balance"), automatic: model.deepseekAutomaticLowLine),
+                    field: amountField($lowBalance, label: L10n.text("reminders.low_balance"), automatic: model.deepseekAutomaticLowLine)
+                        .help(L10n.text("reminders.low_balance_detail", currency.symbol + String(Int(currency.defaultLowLine)))),
                     bar: choice(.lowBalance), system: follows(.lowBalance))
                 row(L10n.text("main.notify.spike"),
-                    field: amountField($spikeLimit, label: L10n.text("reminders.spike"), automatic: model.deepseekAutomaticSpikeLimit),
+                    field: amountField($spikeLimit, label: L10n.text("reminders.spike"), automatic: model.deepseekAutomaticSpikeLimit)
+                        .help(L10n.text("reminders.spike_detail", currency.symbol + String(Int(currency.minimumSpikeLimit)))),
                     bar: choice(.spendSpike), system: follows(.spendSpike))
                 row(L10n.text("main.notify.budget"),
                     field: Button(L10n.text("main.notify.budget_link"), action: openDeepSeek).buttonStyle(.link).font(.system(size: 12.5)),
@@ -617,10 +417,10 @@ struct SettingsNotificationsPane: View {
     private func amountField(_ value: Binding<Double?>, label: String, automatic: Double) -> some View {
         let shown = automatic.rounded() == automatic || automatic >= 100 ? String(Int(automatic.rounded())) : String(format: "%.1f", automatic)
         return HStack(spacing: 3) {
-            Text("¥").foregroundStyle(.secondary)
+            Text(model.deepseekCurrency.symbol).foregroundStyle(.secondary)
             TextField(label, value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } }),
-                      format: .number.precision(.fractionLength(0...2)), prompt: Text(L10n.text("reminders.amount_auto", shown)))
-                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 76).labelsHidden()
+                      format: DeepSeekAmountFormat(), prompt: Text(L10n.text("reminders.amount_auto", shown)))
+                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 76).labelsHidden().id(model.deepseekCurrency)
         }
         .font(.system(size: 12))
     }

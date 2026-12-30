@@ -307,9 +307,13 @@ final class ClaudeInitialBacklogTests: XCTestCase {
             _ = reader.read(home: root, discover: true, now: now)
             let start = try line("user", id: prompt, at: date, extra: ["origin": ["kind": "human"], "message": ["content": "PRIVATE synthetic prompt"]])
             var oversize = try line("attachment", id: "oversize", parent: prompt, at: date,
-                extra: ["attachment": ["body": String(repeating: "PRIVATE metadata", count: 90_000)]])
+                extra: ["attachment": ["body": String(repeating: "PRIVATE metadata", count: 550_000)]])
             if !terminated { oversize.removeLast() }
-            try files.install(url, bytes: start + oversize, created: date, modified: date)
+            // One read holds up to 8 MiB, so the longer line arrives in two.
+            try files.install(url, bytes: start + oversize.prefix(5 << 20), created: date, modified: date)
+            let (_, heldRows) = try drain(&reader, root: root, at: date)
+            XCTAssertFalse(containsGap(heldRows)); checkPrivacy(heldRows)
+            files.entries[url]?.bytes.append(oversize.dropFirst(5 << 20))
             let (_, firstRows) = try drain(&reader, root: root, at: date)
             XCTAssertTrue(containsGap(firstRows)); checkPrivacy(firstRows)
             var ending = terminated ? Data() : Data([10])

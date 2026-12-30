@@ -489,6 +489,85 @@ final class WorkBuddyHarnessTests: XCTestCase {
         await monitor.stop()
     }
 
+    func testParallelToolResultKeepsEarlierOpenCallAndQuestionAwaiting() async throws {
+        // Pacer asks models to batch report_progress with other tool calls.
+        // When report_progress returns first, the earlier open tool must still
+        // hold the pending approval wait.
+        let fixture = try Fixture(), monitor = try monitor(), updates = Updates()
+        let session = Fixture.session
+        try fixture.createSessions()
+        try fixture.exec("""
+            ALTER TABLE sessions ADD COLUMN cwd TEXT;
+            INSERT INTO sessions VALUES ('\(session)','account','working',\(updated - 2000),NULL,'local',NULL,1,0,'Fixture task','C:/fixture');
+            """)
+        let workspace = fixture.home.appendingPathComponent("projects/C-fixture", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let file = workspace.appendingPathComponent(session + ".jsonl")
+        func event(_ type: String, _ id: String, _ parent: String?, _ milliseconds: Int64, _ fields: [String: Any] = [:],
+                   metadata: [String: Any] = [:]) throws -> Data {
+            var row = fields
+            row["type"] = type; row["id"] = id; row["parentId"] = parent
+            row["timestamp"] = updated + milliseconds; row["sessionId"] = session
+            row["providerData"] = ["conversationRequestId": "r1"].merging(metadata) { _, new in new }
+            return try JSONSerialization.data(withJSONObject: row) + Data([10])
+        }
+        let start = try event("message", "user", nil, -9000, ["role": "user"], metadata: ["startsNewUserRequest": true])
+        let gated = try event("function_call", "call1", "user", -3000, ["callId": "image", "name": "DeferExecuteTool"])
+        let report = try event("function_call", "call2", "call1", -2900, ["callId": "pacer1",
+            "name": "mcp__pacer_progress__report_progress", "arguments": ["percent": 40]])
+        let reportDone = try event("function_call_result", "res2", "call2", -2800, ["callId": "pacer1",
+            "status": "completed", "output": ["type": "text", "text": "pacer-progress:accepted"]])
+        try (start + gated + report + reportDone).write(to: file)
+        await monitor.start(home: fixture.home, policy: .expanded) { await updates.append($0) }
+        let first = await updates.history.last?.activities.first
+        let working = try XCTUnwrap(first)
+        XCTAssertEqual(working.phase, .running)
+        XCTAssertEqual(working.currentProgress?.percent, 40)
+
+        try fixture.exec("UPDATE sessions SET status='pending',updated_at=\(updated - 1000) WHERE id='\(session)'")
+        await monitor.refresh()
+        let waiting = await updates.history.last
+        XCTAssertEqual(waiting?.activities.map(\.id), [working.id], "A finished sibling call must not drop a still-open approval wait")
+        XCTAssertEqual(waiting?.activities.first?.phase, .waitingForInput)
+        XCTAssertEqual(waiting?.activities.first?.currentProgress?.percent, 40)
+        XCTAssertEqual(waiting?.requests.map(\.kind), [.approval])
+        XCTAssertEqual(waiting?.requests.first?.threadID, working.threadID)
+
+        let gatedDone = try event("function_call_result", "res1", "res2", -500, ["callId": "image", "status": "completed"])
+        try (start + gated + report + reportDone + gatedDone).write(to: file)
+        try fixture.exec("UPDATE sessions SET status='working',updated_at=\(updated) WHERE id='\(session)'")
+        await monitor.refresh()
+        let resumed = await updates.history.last
+        XCTAssertEqual(resumed?.activities.first?.phase, .running)
+        XCTAssertTrue(resumed?.requests.isEmpty == true)
+        await monitor.stop()
+
+        // Overlapping questions and tool calls also retain earlier open entries in order.
+        var transcript = WorkBuddyTranscript()
+        func line(_ type: String, _ id: String, _ parent: String?, _ ms: Int64, _ fields: [String: Any] = [:],
+                  metadata: [String: Any] = [:]) throws {
+            let bytes = try event(type, id, parent, ms, fields, metadata: metadata)
+            XCTAssertTrue(transcript.consume(bytes, session: session, now: at))
+        }
+        try line("message", "u1", nil, -5000, ["role": "user"], metadata: ["startsNewUserRequest": true])
+        try line("function_call", "q1", "u1", -4000, ["callId": "ask1", "name": "AskUserQuestion"])
+        try line("function_call", "q2", "q1", -3500, ["callId": "ask2", "name": "AskUserQuestion"])
+        try line("function_call", "b1", "q2", -3000, ["callId": "bash1", "name": "Bash"])
+        try line("function_call_result", "r2", "b1", -2500, ["callId": "ask2", "status": "completed"])
+        XCTAssertEqual(transcript.turn?.question?.call, "ask1")
+        XCTAssertEqual(transcript.turn?.awaiting?.kind, .input)
+        XCTAssertEqual(transcript.turn?.awaiting?.call.call, "ask1")
+        try line("function_call_result", "r1", "r2", -2000, ["callId": "ask1", "status": "completed"])
+        XCTAssertNil(transcript.turn?.question)
+        XCTAssertEqual(transcript.turn?.latestCall?.call, "bash1")
+        XCTAssertEqual(transcript.turn?.awaiting?.kind, .approval)
+        XCTAssertEqual(transcript.turn?.awaiting?.call.call, "bash1")
+        try line("function_call_result", "r3", "r1", -1500, ["callId": "bash1", "status": "completed"])
+        XCTAssertTrue(transcript.turn?.calls.isEmpty == true)
+        XCTAssertNil(transcript.turn?.latestCall)
+        XCTAssertNil(transcript.turn?.awaiting)
+    }
+
     func testProjectsTurnModelThoughtLevelAndThroughputFromLocalRecords() async throws {
         let fixture = try Fixture(), monitor = try monitor(), updates = Updates()
         let session = Fixture.session
@@ -624,5 +703,251 @@ final class WorkBuddyHarnessTests: XCTestCase {
         let free = await updates.history.last?.activities.first { $0.id == first.id }
         XCTAssertEqual(free?.turnCharge, .credits(0), "A recorded zero differs from a missing charge")
         await monitor.stop()
+    }
+}
+
+/// The task records of WorkBuddy, live and imported.
+extension WorkBuddyHarnessTests {
+    private final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Date
+        init(_ value: Date) { self.value = value }
+        var now: Date { lock.withLock { value } }
+        func set(_ value: Date) { lock.withLock { self.value = value } }
+    }
+    /// One line of a transcript, `second` seconds after the fixture's time.
+    private func line(_ type: String, _ request: String, _ second: Int, _ fields: [String: Any] = [:], metadata: [String: Any] = [:]) throws -> Data {
+        var row = fields
+        row["type"] = type; row["id"] = "\(type)-\(request)-\(second)"; row["sessionId"] = Fixture.session
+        row["timestamp"] = updated + Int64(second) * 1000; row["cwd"] = "/work/sample"
+        row["providerData"] = ["conversationRequestId": request, "model": "glm-5.2"].merging(metadata) { _, new in new }
+        return try JSONSerialization.data(withJSONObject: row, options: .sortedKeys) + Data([10])
+    }
+    private func user(_ request: String, _ second: Int, opens: Bool = true) throws -> Data {
+        try line("message", request, second, ["role": "user"], metadata: opens ? ["startsNewUserRequest": true] : [:])
+    }
+    private func bill(_ response: String, input: Int = 1_000, read: Int = 800, output: Int = 50, credit: Double? = 0.25) -> [String: Any] {
+        var raw: [String: Any] = ["prompt_cache_hit_tokens": read]
+        raw["credit"] = credit
+        return ["messageId": response, "usage": ["requests": 1, "inputTokens": input, "outputTokens": output], "rawUsage": raw]
+    }
+    private func call(_ name: String, _ request: String, _ second: Int, _ id: String, arguments: String = "{}", metadata: [String: Any] = [:]) throws -> Data {
+        try line("function_call", request, second, ["callId": id, "name": name, "arguments": arguments], metadata: metadata)
+    }
+    private func result(_ request: String, _ second: Int, _ id: String) throws -> Data {
+        try line("function_call_result", request, second, ["callId": id, "status": "completed"])
+    }
+    private func reply(_ request: String, _ second: Int, status: String = "completed", metadata: [String: Any] = [:]) throws -> Data {
+        try line("message", request, second, ["role": "assistant", "status": status, "content": [["type": "output_text", "text": "PRIVATE REPLY"]]], metadata: metadata)
+    }
+    private func rows(_ history: inout WorkBuddyHistory, _ lines: [Data]) throws -> [HistoryObservation] {
+        try lines.flatMap { data -> [HistoryObservation] in
+            guard let record = try WorkBuddyRecord(data.dropLast(), session: Fixture.session, maximumBytes: 1 << 20) else { return [] }
+            return history.consume(record, thread: Fixture.session)
+        }
+    }
+    private func states(_ rows: [HistoryObservation]) -> [String] {
+        rows.compactMap { row in
+            guard case .state(let state) = row.fact else { return nil }
+            return "\(state) \((row.at - Int(updated)) / 1000)"
+        }
+    }
+    /// A finished turn, one with a question and an MCP tool that fails, and one the user stopped.
+    private func sample() throws -> [Data] {
+        [try user("r1", 0), try line("reasoning", "r1", 2, metadata: ["messageId": "m1"]),
+         try call("Bash", "r1", 3, "c1", arguments: #"{"command":"make test","run_in_background":true}"#, metadata: bill("m1")),
+         try result("r1", 5, "c1"), try line("message", "r1", 9, ["role": "assistant", "status": "completed",
+            "content": [["type": "output_text", "text": String(repeating: "答", count: 1400)]]], metadata: bill("m2", credit: 0.5)),
+         try user("r2", 20), try call("AskUserQuestion", "r2", 23, "c2", metadata: bill("m3")), try result("r2", 40, "c2"),
+         try call("DeferExecuteTool", "r2", 42, "c3", arguments: #"{"toolName":"mcp__image__make"}"#, metadata: bill("m4", credit: nil)),
+         try result("r2", 60, "c3"), try reply("r2", 62, status: "failed"),
+         try user("r3", 100), try call("Read", "r3", 102, "c4", metadata: bill("m5")),
+         try line("message", "r3", 104, ["role": "assistant", "status": "incomplete"], metadata: ["isPartialAborted": true])]
+    }
+    private static let told = [
+        "sample | new | whole | running@0 completed@9 | glm-5.2 0-3 200/800/50 credits 250000 | glm-5.2 5-9 200/800/50 credits 500000 | Bash 3-5",
+        "sample | new | whole | running@20 waitingForUser@23 running@40 failed@62 | glm-5.2 20-23 200/800/50 credits 250000 | " +
+            "glm-5.2 40-42 200/800/50 | AskUserQuestion 23-40 | mcp__image__make 42-60",
+        "sample | new | whole | running@100 interrupted@104 | glm-5.2 100-102 200/800/50 credits 250000 | Read 102--1"]
+
+    func testATranscriptIsRecordedLiveAndImportedAlike() async throws {
+        let fixture = try Fixture(), session = Fixture.session, clock = Clock(at.addingTimeInterval(-10)), home = fixture.home
+        try fixture.createSessions()
+        try fixture.exec("""
+            ALTER TABLE sessions ADD COLUMN cwd TEXT;
+            CREATE TABLE session_usage(session_id TEXT PRIMARY KEY,used INTEGER,size INTEGER,updated_at INTEGER,credit_json TEXT);
+            INSERT INTO sessions VALUES ('\(session)','account','working',\(updated),NULL,'local',NULL,0,0,'Fixture task','/work/sample');
+            INSERT INTO session_usage VALUES ('\(session)',1050,200000,\(updated),'{}');
+            """)
+        let folder = home.appendingPathComponent("projects/work-sample", isDirectory: true), file = folder.appendingPathComponent(session + ".jsonl")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let live = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock.now }), provider = WorkBuddyHarness.id(.international)
+        let source = live.bind(provider, home: home)
+        _ = await live.records(in: .init(start: at, end: at))
+        var modules = LocalHarnessMonitors(platform: .windows, io: .init(files: TestFileSystem(), events: NoEvents(), now: { clock.now }))
+        let monitor = modules.monitor(for: try XCTUnwrap(modules.definition(for: provider))), lines = try sample()
+        // Each part arrives while the task runs; the last part ends inside a line.
+        for (count, second) in [(2, 2), (3, 4), (8, 41), (lines.count, 105)] {
+            clock.set(at.addingTimeInterval(Double(second)))
+            try lines.prefix(count).reduce(Data(), +).write(to: file)
+            if count == 2 {
+                await monitor.record(in: source, remote: nil)
+                await monitor.start(home: home, policy: .expanded) { _ in }
+            } else { await monitor.refresh() }
+        }
+        await monitor.stop()
+        let recorded = await live.story(from: at)
+        XCTAssertEqual(recorded, Self.told)
+        let kept = await live.records(in: .init(start: at, duration: 3600)), requests = HistoryDay.joinedSegments(kept).flatMap(\.requests.values)
+        XCTAssertEqual(Set(requests.map(\.capacity)), [200_000]); XCTAssertEqual(Set(requests.map(\.context)), [1_050])
+
+        let files = HistoryImportTestFiles(), later = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock.now })
+        clock.set(at.addingTimeInterval(4000))
+        try FileManager.default.setAttributes([.modificationDate: at.addingTimeInterval(105)], ofItemAtPath: file.path)
+        _ = later.bind(provider, home: home)
+        let result = try await later.startImport(.init(homes: [provider: [home]], files: files))
+        XCTAssertEqual(result.requests, 5); XCTAssertEqual(result.tasks, 1); XCTAssertEqual(result.skippedFiles, [:])
+        let imported = await later.story(from: at)
+        XCTAssertEqual(imported, Self.told)
+
+        let days = await later.records(in: .init(start: at, duration: 3600)), segments = HistoryDay.joinedSegments(days)
+        let detail = await HistoryDetailLookup(recorder: later, homes: [provider: home], files: files).detail(for: segments, hideProjectNames: false)
+        XCTAssertEqual(detail.title, "Fixture task"); XCTAssertEqual(Array(detail.commands.values), ["make test"])
+        let tools = Dictionary(uniqueKeysWithValues: segments.flatMap(\.tools.values).map { ($0.name ?? "", $0.mode) })
+        XCTAssertEqual(tools["Bash"], .background); XCTAssertEqual(tools["Read"], .foreground)
+    }
+
+    func testBindingDuringWorkAndDuringAQuestion() async throws {
+        let fixture = try Fixture(), session = Fixture.session, home = fixture.home
+        try fixture.createSessions()
+        try fixture.exec("""
+            ALTER TABLE sessions ADD COLUMN cwd TEXT;
+            INSERT INTO sessions VALUES ('\(session)','account','working',\(updated + 10000),NULL,'local',NULL,0,0,'Fixture task','/work/sample');
+            """)
+        let folder = home.appendingPathComponent("projects/work-sample", isDirectory: true), file = folder.appendingPathComponent(session + ".jsonl")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (provider, waiting) in [(AgentProvider.workbuddy, false), (.workbuddyAI, true)] {
+            let clock = Clock(at.addingTimeInterval(10))
+            let live = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock.now })
+            var modules = LocalHarnessMonitors(platform: .windows, io: .init(files: TestFileSystem(), events: NoEvents(), now: { clock.now }))
+            let monitor = modules.monitor(for: try XCTUnwrap(modules.definition(for: provider)))
+            var data = try user("request", 1)
+            if waiting { data += try call("AskUserQuestion", "request", 5, "question") }
+            try data.write(to: file)
+            let source = live.bind(provider, home: home)
+            await monitor.record(in: source, remote: nil)
+            await monitor.start(home: home, policy: .expanded) { _ in }
+            await monitor.refresh()
+            clock.set(at.addingTimeInterval(30))
+            if waiting { data += try result("request", 15, "question") }
+            data += try reply("request", 20, metadata: bill("reply"))
+            try data.write(to: file)
+            await monitor.refresh()
+            await monitor.stop()
+            let days = await live.records(in: .init(start: at, duration: 60)), turns = HistoryDay.joinedSegments(days)
+            XCTAssertEqual(turns.count, 1)
+            let turn = try XCTUnwrap(turns.first)
+            XCTAssertTrue(turn.partial)
+            XCTAssertEqual(turn.marks.map(\.state), waiting ? [.waitingForUser, .running, .completed] : [.running, .completed])
+            XCTAssertEqual(turn.marks.first?.at, source.since)
+            XCTAssertEqual(turn.requests.count, 1)
+            try FileManager.default.setAttributes([.modificationDate: clock.now], ofItemAtPath: file.path)
+            _ = try await live.startImport(.init(homes: [provider: [home]], files: HistoryImportTestFiles()))
+            let joined = await live.records(in: .init(start: at, duration: 60))
+            XCTAssertEqual(HistoryDay.joinedSegments(joined).map(\.id), [turn.id])
+            XCTAssertEqual(HistoryDay.joinedSegments(joined).first?.start, at.historyMS + 1000)
+        }
+
+        let now = at.addingTimeInterval(10)
+        var finished = WorkBuddyTranscript(recording: true)
+        finished.consume(try user("old", 1), session: session, now: now)
+        finished.consume(try reply("old", 4, metadata: bill("final")), session: session, now: now)
+        XCTAssertEqual(states(finished.drain(capacity: nil, since: now.historyMS)), ["running 1", "completed 4"])
+        var pending = WorkBuddyTranscript(recording: true)
+        pending.consume(try user("active", 1), session: session, now: now)
+        XCTAssertEqual(states(pending.drain(capacity: nil, since: now.historyMS)), ["running 10"])
+        pending.recordWait(.init(call: "approval", time: at.addingTimeInterval(5)), session: session)
+        XCTAssertEqual(states(pending.drain(capacity: nil, since: now.historyMS)), ["waitingForUser 5"], "Only the baseline attaches")
+    }
+
+    /// Nothing is missing while a question waits for its answer or a command
+    /// runs. After any other long silence nobody knows what the task did.
+    func testImportTellsALongWaitFromASilence() async throws {
+        let fixture = try Fixture(), session = Fixture.session, home = fixture.home, provider = WorkBuddyHarness.id(.international)
+        let folder = home.appendingPathComponent("projects/work-sample", isDirectory: true), file = folder.appendingPathComponent(session + ".jsonl")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let lines = [try user("r1", 0), try call("AskUserQuestion", "r1", 5, "c1", metadata: bill("m1")), try result("r1", 2400, "c1"),
+                     try reply("r1", 2410, metadata: bill("m2")),
+                     try user("r2", 3000), try call("Bash", "r2", 3005, "c2", metadata: bill("m3")), try result("r2", 5000, "c2"),
+                     try reply("r2", 5005, metadata: bill("m4")),
+                     try user("r3", 6000), try call("Read", "r3", 6005, "c3", metadata: bill("m5")), try result("r3", 6006, "c3"),
+                     try reply("r3", 8100, metadata: bill("m6"))]
+        try lines.reduce(Data(), +).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: at.addingTimeInterval(8100)], ofItemAtPath: file.path)
+        let clock = Clock(at.addingTimeInterval(12_000)), recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock.now })
+        _ = recorder.bind(provider, home: home)
+        let imported = try await recorder.startImport(.init(homes: [provider: [home]], files: HistoryImportTestFiles()))
+        XCTAssertEqual(imported.requests, 6)
+        let days = await recorder.records(in: .init(start: at, duration: 12_000))
+        let turns = HistoryDay.joinedSegments(days).sorted { $0.start < $1.start }
+        XCTAssertEqual(turns.map(\.partial), [false, false, true])
+        XCTAssertEqual(turns.first?.marks.map(\.state), [.running, .waitingForUser, .running, .completed])
+        XCTAssertEqual(turns.last?.marks.map(\.state), [.running, .gap, .running, .completed])
+    }
+
+    /// WorkBuddy AI goes on in the same request after a checkpoint, and a report
+    /// line of the user belongs to it as well.
+    func testARequestThatGoesOnAfterItsReplyIsOneTurn() throws {
+        var history = WorkBuddyHistory()
+        let all = try rows(&history, [try user("r1", 0), try reply("r1", 4, metadata: bill("m1")), try user("r1", 6, opens: false),
+                                      try call("Read", "r1", 9, "c1", metadata: bill("m2")), try result("r1", 10, "c1"), try reply("r1", 12, metadata: bill("m3"))])
+        XCTAssertEqual(states(all), ["running 0", "completed 4", "running 9", "completed 12"])
+        XCTAssertEqual(Set(all.map(\.turn)), ["r1"])
+        let requests = all.compactMap { row -> HistoryRequest? in if case .request(let request) = row.fact { return request } else { return nil } }
+        XCTAssertEqual(requests.map(\.start), [0, 6, 10].map { Int(updated) + $0 * 1000 })
+        // Another request's leftovers and a second copy of its opening line change nothing.
+        XCTAssertTrue(try rows(&history, [try reply("r0", 20, metadata: bill("m0")), try user("r1", 21)]).isEmpty)
+    }
+
+    /// Only the database says that a tool waits for the user's go-ahead, and that
+    /// a turn without a last line has ended.
+    func testWhatOnlyTheDatabaseSays() throws {
+        var history = WorkBuddyHistory()
+        func wait(_ call: String, _ second: Double) -> [HistoryObservation] {
+            history.wait(for: call, thread: Fixture.session, at: at.addingTimeInterval(second)).map { [$0] } ?? []
+        }
+        XCTAssertTrue(wait("c1", 0).isEmpty); XCTAssertNil(history.end(.completed, thread: Fixture.session, at: at))
+        var all = try rows(&history, [try user("r1", 0), try call("DeferExecuteTool", "r1", 3, "c1", metadata: bill("m1"))])
+        all += wait("c1", 3) + wait("c1", 3)
+        all += try rows(&history, [try result("r1", 30, "c1")])
+        XCTAssertNil(history.end(.completed, thread: Fixture.session, at: at.addingTimeInterval(10)), "The database's row is older than the transcript")
+        all += [history.end(.interrupted, thread: Fixture.session, at: at.addingTimeInterval(33)), history.end(.interrupted, thread: Fixture.session, at: at.addingTimeInterval(34))].compactMap { $0 }
+        XCTAssertEqual(states(all), ["running 0", "waitingForUser 3", "running 30", "interrupted 33"])
+
+        // Two calls at once: the newest seems to wait until it finishes, and the other still does.
+        all = try rows(&history, [try user("r2", 40), try call("DeferExecuteTool", "r2", 43, "c2", metadata: bill("m2")), try call("Read", "r2", 44, "c3")])
+        all += wait("c3", 44)
+        all += try rows(&history, [try result("r2", 46, "c3")])
+        all += wait("c2", 43) + wait("c2", 43)
+        all += try rows(&history, [try result("r2", 70, "c2")])
+        XCTAssertEqual(states(all), ["running 40", "waitingForUser 44", "running 46", "waitingForUser 46", "running 70"])
+    }
+
+    func testAQuestionWaitsForItsOwnAnswer() throws {
+        var history = WorkBuddyHistory()
+        let all = try rows(&history, [try user("r1", 0), try call("AskUserQuestion", "r1", 3, "c1", metadata: bill("m1")), try call("AskUserQuestion", "r1", 4, "c2"),
+                                      try call("Read", "r1", 5, "c3"), try result("r1", 6, "c3"), try result("r1", 20, "c2"), try result("r1", 30, "c1"),
+                                      try reply("r1", 33, metadata: bill("m2"))])
+        XCTAssertEqual(states(all), ["running 0", "waitingForUser 3", "running 30", "completed 33"])
+    }
+
+    /// WorkBuddy keeps tasks from its home screen in a folder named by date and time.
+    func testAFolderThatWorkBuddyNamedIsNoProject() throws {
+        for (folder, project) in [("/w/2026-12-25-19-13-05", nil), (#"C:\work\sample app"#, "sample app"), ("/w/2026-plan", "2026-plan")] as [(String, String?)] {
+            var history = WorkBuddyHistory()
+            let opening = try JSONSerialization.data(withJSONObject: ["type": "message", "role": "user", "id": "u", "sessionId": Fixture.session, "timestamp": updated,
+                "cwd": folder, "providerData": ["conversationRequestId": "r", "startsNewUserRequest": true]] as [String: Any]) + Data([10])
+            XCTAssertEqual(try rows(&history, [opening]).first?.project, project)
+        }
     }
 }

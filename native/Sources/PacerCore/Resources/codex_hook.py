@@ -52,12 +52,16 @@ def row(payload):
     event=CANONICAL.get(event,event)
     thread=ident(payload.get('session_id'))
     if event not in EVENTS or thread is None:return None
-    return {'v':SPOOL,'hook':HOOK,'at':time.time(),'event':event,'thread':thread,
+    result = {'v':SPOOL,'hook':HOOK,'at':time.time(),'event':event,'thread':thread,
             'turn':ident(payload.get('turn_id')),'agent':ident(payload.get('agent_id')),
             'agentType':ident(payload.get('agent_type')),'transcript':transcript(payload.get('transcript_path')),
             'agentTranscript':transcript(payload.get('agent_transcript_path')),
             'approval':approval(payload.get('tool_name')) if event=='PermissionRequest' else None,
             'reason':ident(payload.get('reason')) if event=='SessionEnd' else None}
+
+    if event in ('PreCompact','PostCompact') and payload.get('trigger') in ('auto','automatic','manual'):
+        result['trigger']=payload['trigger']
+    return result
 
 def append(home,value):
     folder=os.path.join(home,'pacer','hooks')

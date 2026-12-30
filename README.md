@@ -86,6 +86,20 @@ Turn on **Claude calls Codex** in **Settings → Collaboration**, then just ask 
 
 <p><img src="docs/assets/readme-collab.png" width="100%" alt="A Claude task with two Codex runs under it, a review and a task, each with its own progress ring, speed and model"></p>
 
+## See what each task uses
+
+**Overview** lists every running task: what it's doing, and the tokens, API value and quota it has used this turn. Subagents and Codex runs sit below their task.
+
+<p><img src="docs/assets/readme-overview.png" width="100%" alt="Pacer's Overview with sample data: today's tokens, API value, quota used, task time and cache hits, then two running tasks with their time, tokens, API value, quota used, speed and model; one waits for approval, the other has two Codex runs below it"></p>
+
+## Your usage by day, model and project
+
+Pacer keeps each task's time, tokens and speed, and **Stats** sums them up. You can import work from before you installed Pacer. Everything stays on your computer.
+
+<p><img src="docs/assets/readme-stats.png" width="100%" alt="Pacer's Stats page with sample data: tokens, API value, quota used, task time and cache hit rate for the last 7 days, and a bar chart of API value per day for Codex, Claude and Antigravity"></p>
+
+**How much is your weekly limit worth?** From your own usage, **Quota** estimates it for Codex, Claude and Antigravity, in API value and in tokens.
+
 ## Put it anywhere, make it yours
 
 Show separate icons in the menu bar, the percent inside the ring, or just one icon.
@@ -159,7 +173,7 @@ On first launch, a short guide helps you pick a layout and the agents to follow.
 
 ## Privacy
 
-- **No account, no analytics.** Pacer reads the logs your agents already write and keeps only what it shows you: task titles, stages, timing and token counts. It never keeps your prompts or replies.
+- **No account, no analytics.** Pacer reads the logs your agents already write and keeps only what it shows you: task titles, stages, timing, models and token counts. It never keeps your prompts or replies. The history stays on your computer, and you can clear it at any time.
 - **Your sign-ins stay in Pacer.** Claude, DeepSeek and WorkBuddy sign in inside Pacer's own window. Pacer never reads other apps' passwords or browser cookies.
 - **Nothing left behind.** Anything Pacer adds to your agents' settings is removed when you turn that feature off. **Hide Project Names** keeps task titles off screen when you share it.
 

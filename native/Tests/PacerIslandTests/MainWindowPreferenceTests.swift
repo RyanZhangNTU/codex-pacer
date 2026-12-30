@@ -14,7 +14,7 @@ final class MainWindowPreferenceTests: XCTestCase {
         let (defaults, name) = defaults()
         defer { removeTestDefaults(name) }
         XCTAssertEqual(SettingsSelection(from: defaults).pane, .overview, "A first open lands on Overview")
-        let moved: [String: SettingsPane] = ["connections": .remote, "reminders": .notifications,
+        let moved: [String: SettingsPane] = ["history": .tasks, "connections": .remote, "reminders": .notifications,
                                              "whatsNew": .about, "help": .about, "showExpand": .position, "collapseExpand": .position,
                                              "appearance.position": .position]
         for (stored, pane) in moved {
@@ -30,6 +30,7 @@ final class MainWindowPreferenceTests: XCTestCase {
         }
         defaults.set("removed", forKey: SettingsPane.defaultsKey)
         XCTAssertEqual(SettingsSelection(from: defaults).pane, .overview)
+        XCTAssertEqual(SettingsPane.groups(services: services)[0], [.overview, .tasks, .stats, .quota])
         XCTAssertEqual(SettingsPane.groups(services: services)[1], [.codex, .claude, .deepseek, SettingsPane(provider: workBuddy), .modules, .collaboration, .remote])
         XCTAssertFalse(SettingsPane.pages(services: HarnessRegistry.legacyIDs).contains(SettingsPane(provider: workBuddy)),
                        "A module the library keeps folded is not in the sidebar")
@@ -88,8 +89,10 @@ final class MainWindowPreferenceTests: XCTestCase {
 
     func testPreferenceSearchOpensThePaneAndEditorForEachRow() {
         let routes: [(SettingsDestination, [String])] = [
+            (.page(.tasks), ["history.tasks"]), (.page(.stats), ["main.pane.stats"]), (.page(.quota), ["history.quota"]),
+            (.page(.general), ["history.record", "history.importTitle", "history.keep"]),
             (.page(.appearance), ["appearance.glass_transparency", "appearance.accent", "appearance.bar_size"]),
-            (.page(.position), PositionRow.allCases.map(\.rawValue) + ["appearance.free_move", "appearance.menu_bar", "settings.main_display"]),
+            (.page(.position), PositionRow.allCases.map(\.rawValue) + ["appearance.free_move", "appearance.menu_bar", "settings.main_display", "settings.follow_pointer"]),
             (.page(.position), ["show_expand.hide", "main.panel.expand", "main.panel.expand.click", "show_expand.collapse_expand"]),
             (.page(.layout), ["layout.arrangement"]),
             (.editor(.collapsedBar), ["settings.pane.collapsed", "layout.option.single_core", "layout.quota_component.track",
@@ -169,12 +172,14 @@ final class MainWindowPreferenceTests: XCTestCase {
 
     func testHighlightLinksOpenThePageTheyIntroduce() {
         let links = WhatsNew.releases.flatMap(\.items).compactMap { item in item.settingsDestination.map { (item.titleKey, $0) } }
-        XCTAssertEqual(links.map(\.0), ["whats_new.menu_bar", "whats_new.quota_components", "whats_new.alert_sound",
+        XCTAssertEqual(links.map(\.0), ["whats_new.overview", "whats_new.history", "whats_new.weekly_limit",
+                                        "whats_new.menu_bar", "whats_new.quota_components", "whats_new.alert_sound",
                                         "whats_new.hide_island", "whats_new.task_alerts", "whats_new.context_usage", "whats_new.antigravity", "whats_new.click_to_open", "whats_new.codex_for_claude",
                                         "whats_new.return_top_center", "whats_new.module_library",
                                         "whats_new.arrange_items", "whats_new.bar_upgrade", "whats_new.fresh_look",
                                         "whats_new.free_move", "whats_new.screen_position"])
-        XCTAssertEqual(links.map(\.1), [.page(.position), .editor(.collapsedBar), .page(.notifications),
+        XCTAssertEqual(links.map(\.1), [.page(.overview), .page(.stats), .page(.quota),
+                                       .page(.position), .editor(.collapsedBar), .page(.notifications),
                                        .page(.position), .page(.notifications), .editor(.expandedPanel), .page(.modules), .page(.position), .page(.collaboration),
                                        .editor(.expandedPanel), .page(.modules), .editor(.expandedPanel), .editor(.collapsedBar),
                                        .page(.appearance), .page(.position), .page(.position)])

@@ -39,6 +39,7 @@ struct CodexHookState: Sendable {
     private(set) var lastRowAt: Date?
     private var cursors: [String: (identity: String, offset: UInt64, fragment: Data)] = [:]
 
+    var historyEvents: [CodexHookEvent] = []
     mutating func reset() { threads.removeAll(); children.removeAll(); lastRowAt = nil; cursors.removeAll() }
 
     mutating func recordReviewer(_ reviewer: SessionActivity.CodexApprovalReviewer, for thread: String) {
@@ -49,6 +50,7 @@ struct CodexHookState: Sendable {
     /// Reads what was appended since the last call. Returns whether anything changed.
     @discardableResult
     mutating func read(home: URL, now: Date, retaining active: Set<String> = [], signature: (URL) -> (identity: String, size: UInt64)?) -> Bool {
+        historyEvents.removeAll(keepingCapacity: true)
         var changed = false
         // The previous file first: after a rotation its tail precedes the new current file.
         for (key, url) in [("previous", CodexHookSpool.previous(home: home)), ("current", CodexHookSpool.current(home: home))] {
@@ -107,6 +109,9 @@ struct CodexHookState: Sendable {
         }
         thread.transcript = transcript(owner == event.thread ? event.transcript : event.agentTranscript,
                                        following: thread.transcript ?? children[owner]?.transcript)
+        if event.kind.isCompaction || event.kind == .permissionRequest {
+            historyEvents.append(event)
+        }
         switch event.kind {
         case .preCompact, .postCompact:
             guard let turn = event.turn, thread.openTurn == nil || thread.openTurn == turn else { return false }

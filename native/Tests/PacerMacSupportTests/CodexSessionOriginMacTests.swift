@@ -188,9 +188,9 @@ final class CodexSessionOriginMacTests: XCTestCase {
         return String(decoding: result, as: UTF8.self)
     }
 
-    /// On SSH and WSL hosts too, a long turn's log can outgrow the anchor
-    /// search. Snapshots that skip appends starting, ending or setting no turn
-    /// keep the turn, so its progress carries on; a new turn still resets.
+    /// SSH and WSL logs grow by megabytes between snapshots. Each append is read
+    /// whole, so a long turn carries on and the next one follows it; only more
+    /// than 8 MiB at once starts over, from the latest turn's start.
     func testSSHSnapshotKeepsALongTurnAcrossALargeAppend() throws {
         let root = try directory()
         let script = #"""
@@ -214,22 +214,26 @@ final class CodexSessionOriginMacTests: XCTestCase {
             f.write(record('event_msg',{'type':'task_complete','turn_id':'turn-1'})+record('event_msg',{'type':'task_started','turn_id':'turn-2'}))
             for _ in range(3):f.write(record('response_item',{'type':'function_call_output','call_id':'c','output':'y'*65536}))
         frames.append(snapshot())
+        with path.open('a') as f:
+            f.write(record('event_msg',{'type':'task_complete','turn_id':'turn-2'})+record('event_msg',{'type':'task_started','turn_id':'turn-3'}))
+            for _ in range(10):f.write(record('response_item',{'type':'function_call_output','call_id':'c','output':'z'*(1<<20)}))
+        frames.append(snapshot())
         print(json.dumps({'same':same,'frames':frames}))
         """#
         let output = try python(SessionLogProbe.library + "\n" + script, home: root)
         let result = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any])
         let frames = try XCTUnwrap(result["frames"] as? [[String: Any]]), same = try XCTUnwrap(result["same"] as? Int)
-        XCTAssertEqual(frames.count, 12)
-        for frame in frames[1..<same] {
-            XCTAssertEqual((frame["sessions"] as? [[String: Any]])?.first?["reset"] as? Bool, false, "The same turn is not started over")
-        }
+        XCTAssertEqual(frames.count, 13)
+        XCTAssertEqual(frames.dropFirst().map { ($0["sessions"] as? [[String: Any]])?.first?["reset"] as? Bool },
+                       Array(repeating: false, count: 11) + [true], "Only the append over 8 MiB starts over")
         var state = RuntimeEventState(sourceID: "remote-ssh:fixture", sourceName: "SSH")
         for frame in frames[..<same] { state.consume(frame) }
         XCTAssertEqual(state.activities.map(\.turnID), ["turn-1"])
         XCTAssertEqual(state.activities.first?.phase, .running)
         XCTAssertEqual(state.activities.first?.currentProgress?.percent, 60)
-        XCTAssertEqual((frames[same]["sessions"] as? [[String: Any]])?.first?["reset"] as? Bool, true, "A new turn in the skipped part starts over")
-        state.consume(frames[same])
-        XCTAssertEqual(state.activities.map(\.turnID), ["turn-2"])
+        for (frame, turn) in zip(frames[same...], ["turn-2", "turn-3"]) {
+            state.consume(frame)
+            XCTAssertEqual(state.activities.map(\.turnID), [turn])
+        }
     }
 }

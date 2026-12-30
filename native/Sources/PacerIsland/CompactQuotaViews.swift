@@ -210,7 +210,7 @@ final class AlternatingQuotaView: NSView {
         let slot = AlternatingQuotaText.interval, total = slot * Double(count), fade = AlternatingQuotaText.fade
         slideHeight = bounds.height
         // A line up on screen, whichever way this layer counts.
-        let rise = max(1, bounds.height) * (layer?.contentsAreFlipped() == true ? -1 : 1), nudge = 0.001
+        let rise = max(1, bounds.height) * (isFlipped ? -1 : 1), nudge = 0.001
         for (index, text) in layers.enumerated() {
             let start = slot * Double(index), end = start + slot
             let times: [Double], values: [Double], slideTimes: [Double], offsets: [Double]
@@ -409,7 +409,7 @@ final class QuotaRingsView: NSView {
         groups.forEach { $0.removeFromSuperlayer() }; groups = []
         drawnBounds = bounds
         guard let drawing, let root = layer else { return }
-        let k = drawing.unit, flipped = root.contentsAreFlipped()
+        let k = drawing.unit, flipped = isFlipped
         // Points are laid out top-down in a 20-point square, as the other host draws them.
         let transform = flipped ? CGAffineTransform(scaleX: k, y: k)
             : CGAffineTransform(a: k, b: 0, c: 0, d: -k, tx: 0, ty: bounds.height)
@@ -519,7 +519,7 @@ struct WarningMark: View {
             } else {
                 Group {
                     if let label {
-                        Text(label).font(.system(size: (label == "¥" ? 9.5 : 9) * scale, weight: .bold))
+                        Text(label).font(.system(size: (label == "¥" || label == "$" ? 9.5 : 9) * scale, weight: .bold))
                     } else if let symbol {
                         Image(systemName: symbol).font(.system(size: 7.5 * scale, weight: .bold))
                     }
@@ -595,17 +595,17 @@ struct FiveHourAlertGlyph: View {
     }
 }
 
-/// DeepSeek's one alert in the same family, always in DeepSeek's blue: ¥ for
-/// the balance, ↑¥ for a spend spike, 日/周 for a budget.
+/// DeepSeek's one alert in the same family, always in DeepSeek's blue.
 struct DeepSeekAlertGlyph: View {
     let alert: DeepSeekAlert
+    let currency: DeepSeekCurrency
     var height: CGFloat = 15
 
     var body: some View {
         let label: String = switch alert {
-        case .spike: L10n.text("warning.label.spike")
+        case .spike: currency.spikeLabel
         case .overBudget(let kind), .nearingBudget(let kind): L10n.text("deepseek.alert." + kind.rawValue)
-        case .exhausted, .lowBalance: "¥"
+        case .exhausted, .lowBalance: currency.symbol
         }
         WarningMark(label: label, symbol: nil, tint: AgentProvider.deepseek.tint, solid: alert.solid, height: height)
     }

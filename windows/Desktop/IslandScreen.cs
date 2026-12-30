@@ -9,6 +9,10 @@ namespace CodexPacer.Windows;
 
 internal static class IslandScreen
 {
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out System.Drawing.Point point);
+    internal static (double X, double Y)? Pointer() => GetCursorPos(out var point) ? (point.X, point.Y) : null;
+
     internal readonly record struct Context(IntPtr Monitor, MotionBounds Screen, MotionBounds Work, double Scale);
     internal static Context Read(Window window, DisplayMonitor? preferred = null)
     {
@@ -51,10 +55,34 @@ public partial class IslandWindow
 {
     private readonly IDisplayTopologySource displays;
     internal IDisplayTopologySource DisplayTopology => displays;
-    internal DisplayResolution SelectedDisplay => DisplaySelection.Resolve(displays.Current, displayedPlacement ?? compactPreferences);
+    internal DisplayResolution SelectedDisplay => DisplaySelection.Resolve(displays.Current, displayedPlacement ?? compactPreferences, pointerDisplay);
+    internal Func<(double X, double Y)?> ReadPointer { get; init; } = IslandScreen.Pointer;
+    private DisplayMonitor? pointerDisplay;
+    private bool FollowsPointer => !InTaskbarMode && compactPreferences.DisplaySelection == "followPointer";
+    private bool DisplayHeld => expanded || pinned || move?.Active == true || displayedPlacement != null || ShowingAlert;
     private IslandScreen.Context? currentDisplay;
     private bool displayRefreshPending, displayRefreshAgain, displayForce;
-    private void DisplayTopologyChanged() { ResetTopmostRepairs(); ResetFullscreenRaises(); CancelMove(); QueueDisplayRefresh(force: true); }
+    private void DisplayTopologyChanged()
+    {
+        ResetTopmostRepairs(); ResetFullscreenRaises(); CancelMove();
+        if (FollowsPointer) SelectPointerDisplay();
+        QueueDisplayRefresh(force: true);
+    }
+    private bool SelectPointerDisplay()
+    {
+        var topology = displays.Current;
+        var pointer = topology.Count > 1 && !DisplayHeld ? ReadPointer() : null;
+        var target = DisplaySelection.Resolve(topology, compactPreferences, pointerDisplay, pointer, DisplayHeld).Display;
+        if (target == pointerDisplay) return false;
+        pointerDisplay = target;
+        return true;
+    }
+    // Ordinary window messages, layout and occlusion checks keep the last target.
+    internal void FollowPointer()
+    {
+        if (!FollowsPointer || presentationStopped || DisplayHeld || displays.Current.Count < 2 || !SelectPointerDisplay()) return;
+        if (Shell.IsLoaded) RefreshDisplay(force: true);
+    }
     /// The display whose place the island preferences hold, while each display keeps its own.
     private (string Key, string Name)? placeDisplay;
     internal string? PlaceDisplayKey => placeDisplay?.Key;
@@ -67,6 +95,10 @@ public partial class IslandWindow
         string key = DisplaySelection.PlaceKey(display, displays.Current), name = display.Name;
         if (placeDisplay?.Key == key) return;
         placeDisplay = (key, name);
+        // An alert needs the destination's placement before the asynchronous save returns.
+        if (FollowsPointer && IslandScreenMemory.Load(compactPreferences.IslandDisplayPlaces).TryGetValue(key, out var saved)
+            && saved.Place != IslandScreenMemory.Current(compactPreferences))
+            ApplyPreferences(IslandScreenMemory.Apply(compactPreferences, saved.Place));
         var now = DateTimeOffset.UtcNow;
         _ = save(previous => previous.IslandPositionPerDisplay ? IslandScreenMemory.Arrive(previous, key, name, now) : previous);
     }
@@ -102,19 +134,7 @@ public partial class IslandWindow
             {
                 if (presentationStopped || InTaskbarMode || !Shell.IsLoaded || move?.Active == true) return;
                 bool requested = displayForce; displayForce = false;
-                var selected = SelectedDisplay.Display;
-                ArriveOnDisplay(selected);
-                var actual = IslandScreen.Read(this);
-                if (selected != null && selected.Handle != actual.Monitor) NativeWindowBounds.MoveToDisplay(this, selected.Bounds);
-                var current = IslandScreen.Read(this, selected);
-                if (currentDisplay != current || requested)
-                {
-                    currentDisplay = current;
-                    // Do not allocate a spring canvas spanning two monitors.
-                    // Snap in the new DPI system, including while policy-hidden.
-                    Relayout(snap: true);
-                }
-                SyncBackdrop(); ApplyFullscreenVisibility(); occlusion?.Request();
+                RefreshDisplay(requested);
             }
             finally
             {
@@ -122,6 +142,21 @@ public partial class IslandWindow
                 if (displayRefreshAgain) { displayRefreshAgain = false; QueueDisplayRefresh(); }
             }
         }, DispatcherPriority.ContextIdle);
+    }
+    private void RefreshDisplay(bool force)
+    {
+        var selected = SelectedDisplay.Display;
+        ArriveOnDisplay(selected);
+        var actual = IslandScreen.Read(this);
+        if (selected != null && selected.Handle != actual.Monitor) NativeWindowBounds.MoveToDisplay(this, selected.Bounds);
+        var current = IslandScreen.Read(this, selected);
+        if (currentDisplay != current || force)
+        {
+            currentDisplay = current;
+            // Snap in the new DPI system, including while policy-hidden.
+            Relayout(snap: true);
+        }
+        SyncBackdrop(); ApplyFullscreenVisibility(); occlusion?.Request();
     }
     private ScreenRectangle TargetMonitorBounds()
     {

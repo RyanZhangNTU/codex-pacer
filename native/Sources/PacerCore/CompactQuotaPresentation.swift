@@ -51,13 +51,14 @@ extension CompactBarPresentation {
         func balanceReading(_ provider: AgentProvider) -> Reading {
             let id = CompactRingReading.ID(provider: provider, measure: "balance")
             if provider == .deepseek {
+                let symbol = (wallet?.currency ?? .cny).symbol
                 let budgetRing = wallet?.budgetWindow.map { window in
                     let dimmed = wallet?.dimmed == true || wallet?.failed == true
                     return ring(id, remaining: wallet?.failed == true ? nil : window.remainingPercent,
                         time: window.remainingTimePercent(at: now).map { $0 / 100 }, dimmed: dimmed)
                 }
-                return (budgetRing, .init(provider: provider, text: wallet?.balance ?? "¥—",
-                    stripText: wallet?.stripBalance ?? "—", stripUnit: wallet?.stripBalanceUnit ?? "¥",
+                return (budgetRing, .init(provider: provider, text: wallet?.balance ?? symbol + "—",
+                    stripText: wallet?.stripBalance ?? "—", stripUnit: wallet?.stripBalanceUnit ?? symbol,
                     dimmed: wallet?.dimmed == true || wallet?.hasBalance != true, reading: id), provider.displayName, id)
             }
             let account = context?.credits?.first { $0.provider == provider }
@@ -103,7 +104,7 @@ extension CompactBarPresentation {
             case .second: shownNumbers = [readings[1]]
             case .alternate:
                 // While data loads, keep a usable reading on the bar.
-                let known = readings.filter { $0.entry.text != "—" && $0.entry.text != "¥—" }
+                let known = readings.filter { !$0.entry.text.hasSuffix("—") }
                 shownNumbers = known.isEmpty ? [readings[0]] : known
             }
         }

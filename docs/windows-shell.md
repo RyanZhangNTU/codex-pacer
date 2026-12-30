@@ -48,8 +48,10 @@ The Composition bridge (`windows/Native/CompositionBackdrop`) builds with the Vi
 - With `--demo`, use `--demo-alert completed|interrupted|approval|many` to start collapsed and see a task alert after 1.5 seconds. Add `--demo-alert-hold` to keep it on screen for a capture. The sample tasks go through the engine's usual notice and row projection.
 - In the ordinary demo, Ctrl+5 or `--stage 4` shows a compacting Codex task and an ended task with a context reading.
 - `--demo-subagents` (with `--demo`) gives the Codex task three subagents, as on the Mac, to check the dots and the lines under the task.
+- Add `--demo-usd` to `--demo` to show the DeepSeek wallet and turn costs in US dollars.
 - `--demo --reference-fixture --activation-qa <unique-guid>` isolates a run from an existing instance. Close only the instance you started.
 - `--demo-preferences <absolute path>` (with `--reference-fixture` and a preview capture or an `--activation-qa` scope) keeps a synthetic preference file across demo launches; the production path is refused.
+- `--history-fixture <absolute folder>` (with `--demo --reference-fixture`) gives the demo a task history of its own, so Overview, Tasks, Stats and Quota have records. The folder’s layout is in [Windows engine development](windows-engine.md#history-queries).
 - `--welcome` and `--whats-new` force those windows; demo runs never record them as seen. Demo never posts system notifications or touches production storage.
 
 ## Engine requests
@@ -64,6 +66,8 @@ The Composition bridge (`windows/Native/CompositionBackdrop`) builds with the Vi
 - The expanded panel's layout and choices reach the engine in `configure` (`expandedPanel`: layout, options and whether DeepSeek's former content was Detailed). Each snapshot carries `expandedPanel`: the resolved sections with each quota section's drawing in both styles, every ring's window and the choices after fallback, so a style change needs no new snapshot. The Expanded Panel tab in Layout edits blocks through `projectExpandedPanel` (Core's `ExpandedPanelPresentation`) and saves the layout it returns.
 - `SlowEngineChecks` covers silent, slow and exiting engines.
 
+After each engine start, the production host verifies the saved API price table at `%LOCALAPPDATA%\CodexPacer\Pricing\history-pricing-v1.signed` with the app update key and sends its path and SHA-256 to the engine. With automatic checks on, the updater also checks GitHub for prices one minute after launch and daily thereafter, tries jsDelivr on failure and retries in an hour if both fail. A verified download replaces the file atomically. If the engine rejects it or already has current prices, the host restores the previous copy. Demo, reference fixtures, read-only diagnostics and test channels skip both steps.
+
 ## Main window
 
 Settings is the main window, as on the Mac. Windows-specific points:
@@ -72,13 +76,27 @@ Settings is the main window, as on the Mac. Windows-specific points:
 - The page and sidebar each show a 36-DIP fade while more than 1 DIP of content remains below the viewport. The sidebar fade ends above the footer. When Settings opens, each scrollbar appears for one second if its content overflows. Opening another page or Layout tab repeats the cue on the page only. Scrolling restarts the one-second delay. The outer 16 DIPs provide room to grab the wider thumb. Windows’ **Always show scrollbars** keeps it wide, and turning animations off makes fades instant.
 - The Remote page also lists WSL. Every collapsed-bar size is offered, since there is no camera housing to match.
 - Multicolor follows the Windows accent color; synthetic previews and checks keep the classic blue. The theme applies to the main and guide windows only.
-- The open page is saved in `settingsPane`. An unknown value opens Overview. The old IDs `collapseExpand`, `showExpand` and `appearance.position` open Position & Expand (`position`). `reminders` opens Alerts & Notifications (`notifications`), `connections` opens Remote, and `whatsNew` or `help` opens that tab of Help & Updates.
+- The open page is saved in `settingsPane`. An unknown value opens Overview. The old ID `history` opens Tasks. The old IDs `collapseExpand`, `showExpand` and `appearance.position` open Position & Expand (`position`). `reminders` opens Alerts & Notifications (`notifications`), `connections` opens Remote, and `whatsNew` or `help` opens that tab of Help & Updates.
 - Layout remembers its editor in `settingsLayoutTab`. The old `collapsed`, `collapsedBar` and `expandedPanel` page IDs open the corresponding tab.
 - Alerts & Notifications opens with pop-up alerts, task alert sound, system notifications and ended-task retention in one card. The first visible warning card (quota, DeepSeek or low credits) carries the two column labels.
 - Search matches page and editor titles, setting labels and the shared `main.search.*` words. Return opens the first match; Escape clears the query before it closes the window.
 - The update banner remembers a closed version in `PacerUpdateBannerDismissed`, in the updater's state file.
 
 Opaque WPF windows (Settings, sign-in windows, dialogs and non-layered popups) use `RenderMode.SoftwareOnly`, because hardware rendering showed an empty client area on a machine with several physical and virtual display adapters. The layered island keeps hardware rendering. This costs CPU only for mostly static windows; measure before extending it to animated surfaces.
+
+### Overview, Tasks, Stats and Quota
+
+[History analytics](development.md#history-analytics) describes what these pages show and how their numbers are worked out. The engine computes every value and Windows draws them.
+
+- General → History shows the recording issue returned with the retention choices. Before the first import, the row shows the size of available logs and stays hidden if none were found. A temporary read failure during import shows the skipped count and offers Continue.
+- Each page is a `HistoryPage` with a slot that names its query. It reads when it opens, when the window becomes active again after another app, and after its sources change: a module, a data folder, an account or Hide Project Names. A new read cancels the one before it. Leaving the page cancels its reads and sends `historyLeave`.
+- A page polls only while `Live`. The window must be visible, uncovered and not minimized in a connected, unlocked session with the display on. Overview catches up once when it becomes live again. `HistoryClient` sends the queries and applies one deadline to each kind.
+- Stats keeps its metric, grouping and date or hour choice on the History client across visits. These controls redraw the last reply while any pending read continues.
+- Overview, Tasks and task details use `HistoryTaskTable.Model` for the speed mark, model and optional effort. A request shows its mode beside the speed reading. Missing and unknown `speedMode` values read as unspecified.
+- **Models and speed** shows up to ten rows. The mark follows the model name so names stay aligned. Selection and the chart use service, model and mode, while colors use service and model. The arrow opens Tasks filtered by mode only when another mode of that model is visible. The model tag names the mode, including Standard. Changing or removing the model clears the mode. CSV export keeps the displayed filters.
+- A task opens over the list, which keeps its filters and scroll position. A quota window shows both times and limits the task page and CSV to that interval. Esc and the mouse’s back button return to it.
+- `HistoryFormat` writes numbers and dates with the patterns of the engine’s `historyFormats`, so both hosts read the same. `HistoryPalette` has the colors. Quotas are keyed by service and group (`HistoryMeter`), and pages take the services from the reply instead of naming any.
+- `./scripts/windows/test-presentation.ps1 -Group history` checks the pages against the engine’s example replies in `windows/Tests/Fixtures/History`. Group `historyGallery` only saves pictures of the charts and pages in both themes.
 
 ### Module Library
 
@@ -116,6 +134,7 @@ Run `./scripts/windows/test-presentation.ps1 -Group moduleLibrary` to check the 
 - Motion bridge ABI 2 takes a rest (hidden, hidden hover, bar, alert or panel). Swift supplies the frame, velocity, header and handle opacity, and alert face in a 50-double sample. WPF draws the fractional line inside the integral window. With animations off, transitions involving the line use Core’s 150 ms fade at the target size.
 - The island keeps one transparent HWND canvas across transitions, so its window can stay large after the panel closes. Its root UIA `ExpandCollapse` pattern reports the logical state; input tests should read that, not infer it from the window size. Hover exit keeps the Mac's 0.4-second grace period.
 - When a dragged island opens, the panel picks a direction and anchor from the free space, slides inward to fit the work area, and keeps that direction until it closes or the placement changes.
+- On the expanded island and taskbar flyout, `SpeedMark` puts one bolt before a Fast model and two before an Ultrafast model, including on delegated runs and subagent lines. The mark and its 4-DIP gap disappear with the model. Standard and unspecified modes take no space. A row's accessible name includes the mode after the model.
 - Task icons use `TaskProgressRing` and `TaskGlyphArt`. Their loops use leased WPF clocks so a rebuilt row stays in step and a removed row releases its clocks. `TaskStatusIcon` fills the working orb or ended disc by area using the engine's context fraction. An ended disc fills inward before its waterline settles. Rows and child lines include the rounded percentage in their accessible names.
 - During compaction, `TaskProgressRing` holds the first estimate for that start time. The two chevrons and the water share a 2.4-second press cycle anchored to `compactingSince`, capped at 30 fps. Hiding the island or turning off motion stops the press. After compaction, the water eases from its last visible height to the next reading.
 
@@ -128,6 +147,8 @@ Windows passes a notch width of zero to Core. The centered header shows the app 
 `pacer_alert_place` calls Core's `IslandAlertPlacement.place`. An attached island uses the screen's top center. Free Move passes the collapsed frame, dock edge and panel anchor. A top or bottom bar keeps its edge and centers the alert on the bar. A side strip keeps its top or bottom outer corner as the alert grows inward. A floating bar centers the alert on itself. The bridge fits the frame inside the monitor's work area, including when a taskbar occupies the top edge.
 
 WPF passes the returned anchor to the entrance spring and the island's own anchor to the retraction. The shell and alert canvas follow the sampled size, even when a strip is taller than the alert. The flat-side mask squares the corners along the dock. The other corners use Core's radius for the current height. The rim, shadow and landing glow stay on the free sides.
+
+The shadow and glow live in an owned window above the alert. Its native window region leaves out the alert face, so even an opaque decoration window cannot cover the task text. The region's hard edge runs one pixel inside the face: the WPF clip still draws the smooth outline, and the rounded corners blend with the shadow as before. Returning to the normal bar clears that region.
 
 The shell sends `setAlertTask` with the leading row ID. Each subsequent snapshot carries Core's summary of the other tasks and the full announcement. WPF matches updates to both the task and the notice. A summary change updates the accessible name and resizes the shell when needed. Each new presentation raises one UI Automation notification.
 
@@ -189,6 +210,7 @@ Run `./scripts/windows/test-presentation.ps1 -Group taskbar` for the panel, menu
 - Light glass is the same material with a near-white wash (`pacer_surface_tone`, opacity 0.78) and turns the whole island light; without native support it falls back to an opaque light surface. Switching between dark and light glass rebuilds the backdrop. Graphite is drawn by the island and loads no backdrop.
 - Both HWNDs use the same outline, device-pixel origin and DPI, and both get the same native window region. The region is required: WPF's layered bitmap commits later than the backdrop, so without it text briefly drew outside the glass.
 - The backdrop takes no input, is hidden from UI Automation and the taskbar, and clicks never activate the island.
+- If Windows moves the glass above the content while both windows are still topmost, the existing window-order check puts the glass back underneath. This shares the topmost repair limit and leaves focus and the island's position unchanged.
 - Glass falls back to Black, keeping the saved choice, when the build is below 22621 (the DLL is not even loaded), transparency effects are off, high contrast is on, creation fails or the graphics device is lost (a D3D11 event). It is rebuilt when settings recover, after display or DWM change messages, or when the user picks Classic and then Liquid Glass. Nothing polls.
 
 Checks, after building the desktop and in a screen slot of their own (pixel checks need Pillow and NumPy):
@@ -219,7 +241,8 @@ The `accessibility` group checks UIA names, roles and actions and the keys above
 
 - In Settings → Position & Expand, the link under the position choices opens the collapsed bar layout for Island and Free Move, or the taskbar layout for Taskbar. In Taskbar it follows the hidden-icon hint. With per-display memory on, choosing Island or Free Move from Taskbar replaces the place remembered for the selected display.
 - Island and Free Move show the hide and expand choices below the position card, followed by a preview. Switching to Taskbar hides both and stops the preview.
-- The picker offers Main Display and each monitor. `displayID` stores the monitor's device-interface path (from [`EnumDisplayDevicesW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaydevicesw)), never the unstable `DISPLAY1`/`DISPLAY2` names. A unique name and position is the fallback; an ambiguous match uses the main display.
+- The picker offers Main Display, Follow Pointer and each monitor. `displayID` stores the monitor's device-interface path (from [`EnumDisplayDevicesW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaydevicesw)), never the unstable `DISPLAY1`/`DISPLAY2` names. A unique name and position is the fallback; an ambiguous match uses the main display.
+- Follow Pointer checks the pointer on foreground window changes, display changes, wake and before an alert opens. An open or pinned panel, drag or visible alert holds the island in place. When released, it checks again. An unknown pointer keeps the current display if available, otherwise the main display.
 - If the chosen monitor disconnects, the island moves to the main display while Settings keeps and explains the choice; it returns on reconnect. If enumeration fails, the window's current screen is used and the preference is kept.
 - Windows use the DPI of the screen they are on and jump directly across screens or DPI changes instead of animating. Topology, work-area and DPI changes arrive through events and are handled while hidden too; the app is PerMonitorV2.
 - While dragging, the pointer's physical position picks the screen and an edge outline previews the snap. Position and display are saved only on release.
@@ -237,15 +260,16 @@ Checks: `-Group display` (synthetic fullscreen windows and injected two-screen t
 - For the 4.11.0 taskbar highlight (`useMenuBar`), the engine reads Core's `whats_new.menu_bar_windows` and `whats_new.menu_bar_windows_detail`. In both views, `IconGlyph` draws `menubar.rectangle` as a screen with the taskbar along its bottom edge.
 - The update note has one **Show in Taskbar** button. It sets only `taskbarMode` and leaves the note open. The button stays visible but disabled in Taskbar mode and turns back on when you switch to either island mode. In Help & Updates history, **Settings ›** always opens Position & Expand (`position`). The quota highlight (`openCollapsedBar`) opens the Collapsed Bar or Taskbar tab of Layout (`collapsedBar`), depending on the mode.
 - The alert sound and pop-up alerts highlights (`openNotifications`) open Alerts & Notifications. Hide the Island (`openCollapseExpand`) and the click-to-open highlight open Position & Expand.
+- The 5.0.0 highlights (`openOverview`, `openStats`, `openQuota`) link to **Overview**, **Stats** and **Quota**, with the page’s name on the link (`PaneLink` in `GuideContent.cs`).
 - Help has shortcuts to Welcome, the user guide and the issue tracker. Its four tabs fit the default Settings window. In Reading the Bar and Reading a Task, the numbered parts light up every 2.4 seconds until you choose one. The card keeps the height of the tallest tab you've opened.
 - Reading the Bar and Everyday Use follow `taskbarMode` on the open tab. Reading the Bar shows the island and its magnifiers or two dark taskbar strips comparing Separate Icons and One Icon. Both use `TaskbarIconFace` and show warnings as a dot on the first icon. Picking Quota shows the idle ring in One Icon. Picking Speed leaves the taskbar examples dim.
 - Everyday Use demonstrates opening the panel, returning to a conversation and clearing ended tasks. With the island, the last step shows dragging the bar, and both the first and last buttons open Position & Expand. With Taskbar, the demo clicks an icon to open and close the panel, then switches to One Icon. Only the last step has a settings button, **Customize the Taskbar**. Choose a step number or a dot to jump there. Claude Calls Codex shows the collaboration walkthrough. The demos pause when hidden and show still frames with Windows animations off.
 - The engine's read-only `guidePages` query supplies the sample task rows and badges, the five-hour warning, release notes, version records and project links from Core.
-- Welcome shows on first launch or a new major version and records `welcomeGuideVersion` on close. What's New shows unseen entries within a major version and records `whatsNewVersion`. Running an older version never lowers a record.
+- Welcome shows on first launch or when `WelcomeGuide.currentMajor` rises (5.0.0 keeps 4) and records `welcomeGuideVersion` on close. What's New shows unseen entries within a major version and records `whatsNewVersion`. Running an older version never lowers a record.
 - Demo and `--settings` launches never open these windows on their own. Records use the normal preference transaction; a failed save keeps the old record, and an unreadable production file is never overwritten.
 - The pages make no network requests. QR codes are bundled images; the share sheet and Copy pass only the fixed public project link or the QQ group number; HTTPS links open in the default browser. Help and Support navigation is not saved.
 
-The `pages` group covers both languages and themes with injected browser and clipboard services. It checks the placement page height, Help in both modes and the engine's 4.11.0 highlights in the update note and Settings history. The system share sheet, scanning a QR code and real sign-in need manual checks.
+The `pages` group covers both languages and themes with injected browser and clipboard services. It checks the placement page height, Help in both modes and the engine's 5.0.0, 4.11.0 and 4.10.0 highlights in the update note and Settings history. The system share sheet, scanning a QR code and real sign-in need manual checks.
 
 ## Preferences file
 
@@ -260,7 +284,7 @@ Fresh profiles start in Free Move (`islandDisplayMode = floating`) with cloud pr
 | Language | `appLanguage` | `system` |
 | Window theme and accent | `appTheme`, `accentColor` | `auto`, `multicolor` |
 | Position | `islandPlacement`, `islandDisplayMode`; legacy `islandPosition`, `floatingIsland` | no explicit position, `automatic` |
-| Display and fullscreen | `displayID`, `displayName`, `displayX`, `displayY`, `showInFullscreen` | Main Display, off |
+| Display and fullscreen | `displaySelection`, `displayID`, `displayName`, `displayX`, `displayY`, `showInFullscreen` | Main Display, off |
 | Place per display | `islandPositionPerDisplay`, `islandDisplayPlaces` | on, none saved |
 | Surface | `islandAppearance`, `expandedQuotaStyle` | `liquidGlass`, `split` |
 | Collapsed bar | `compactBarConfiguration`, `compactBarSize` | Core’s standard layout for the enabled services and the `standard` bar size |
@@ -290,8 +314,13 @@ Encoding rules:
 - A damaged island or taskbar configuration reads as absent. An explicitly empty layout stays empty. The expanded layout, its options and `islandDisplayPlaces` also use base64 for the Mac's UTF-8 JSON Data and fall back independently on damage.
 - During migration, an empty or unknown legacy ring value means no ring. An absent key selects the automatic ring.
 - `islandPlacement` holds `edge` (`Free`, `Top`, `Bottom`, `Left`, `Right`) and the collapsed bar's center as work-area fractions `x` and `y`; a docked edge fixes the coordinate across it. Notch mode keeps the last free placement. A move to another monitor saves placement and display in one edit; while a disconnected display falls back to the main one, a move saves only the placement.
-- `displayID` absent, null, empty, `0` or `"0"` means Main Display; anything else is a Windows device-interface path (the Mac's numeric IDs mean nothing here). A monitor without a device path is saved as `displaySelection: "specified"` with its name and position. Legacy `displaySelection` values `automatic` and `primary` both mean Main Display and survive unrelated edits.
+- `displayID` absent, null, empty, `0` or `"0"` defaults to Main Display. Other IDs are Windows device-interface paths. A monitor without a device path is saved as `displaySelection: "specified"` with its name and position. Legacy `displaySelection` values `automatic` and `primary` both mean Main Display and survive unrelated edits.
+- Follow Pointer saves `displaySelection: "followPointer"` without a display ID so older versions use Main Display. The target stays in memory. Dragging to another monitor saves the place there and keeps following.
 - Open at Login is an OS registration, not a preference. Credentials and browser sessions live in their own stores.
+
+DeepSeek keeps the original amount keys for yuan. Dollar accounts use `deepseekDailyBudgetUSD`, `deepseekWeeklyBudgetUSD`, `deepseekLowBalanceLineUSD` and `deepseekSpikeLimitUSD`. When the wallet currency changes, Settings loads the matching amounts and discards unsubmitted text.
+
+DeepSeek budgets and balance or spike reminders accept a period or comma before one or two decimal places in an ungrouped amount. Grouped amounts still use the Windows regional format. For example, with Romanian number formatting, `12.50` and `12,50` both mean twelve and a half, while `1.234` means 1234.
 
 Writes:
 

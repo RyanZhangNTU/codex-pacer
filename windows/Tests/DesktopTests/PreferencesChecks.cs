@@ -6,6 +6,7 @@ internal static class PreferencesChecks
     internal static DesktopPreferences Run()
     {
         TaskbarChecks.Run();
+        DeepSeekAmounts();
         // Branches that each add an option must not push the merged payload past the engine's limit.
         int keys = PreferencesAcknowledgement.Payload(new DesktopPreferences { CompactBarConfiguration = "{}" }).Count;
         Check(keys <= PreferencesAcknowledgement.KeyLimit - 16,
@@ -170,6 +171,14 @@ internal static class PreferencesChecks
                 "Collaboration's choices are stored under the Mac's per-pair keys");
             Check(delegation.RestoringDelegationDefaults() is { CodexDelegationIntroDone: true, CodexDelegationIntroRan: true, CodexDelegationIntroFinished: true },
                 "Restore Defaults leaves the guide's progress alone");
+            Check(DesktopPreferences.DelegationConcurrency.SequenceEqual([1, 2, 3, 4, 0]), "No Limit follows the four run counts");
+            var unlimited = delegation with { CodexDelegationConcurrency = 0 };
+            Check(store.Save(unlimited) && store.Load().Value.CodexDelegationConcurrency == 0
+                && unlimited.RestoringDelegationDefaults().CodexDelegationConcurrency == 3, "No Limit survives a restart and resets to three");
+            using (var config = JsonDocument.Parse(JsonSerializer.Serialize(unlimited.EngineConfiguration())))
+                Check(config.RootElement.GetProperty("codexDelegation").GetProperty("maxConcurrent").GetInt32() == 0,
+                    "No Limit sends an explicit zero to the engine");
+            Check(store.Save(delegation), "Restore the numbered limit");
             using (var config = JsonDocument.Parse(JsonSerializer.Serialize(delegation.EngineConfiguration())))
             {
                 var value = config.RootElement.GetProperty("codexDelegation");
@@ -211,6 +220,14 @@ internal static class PreferencesChecks
             Check(!pairRecovered.Unavailable && pairRecovered.Value is { CodexDelegationSandbox: "workspace-write-network", CodexDelegationRecordsHours: 24,
                     CodexDelegationModel: "", CodexDelegationEffort: "xhigh", CodexDelegationConcurrency: 2 },
                 "A damaged Collaboration choice reads as its default without touching the others");
+            foreach (string damaged in new[] { "-1", "5", "false", "null", "\"0\"" })
+            {
+                damagedPair["collaboration.claude>codex.concurrency"] = System.Text.Json.Nodes.JsonNode.Parse(damaged);
+                File.WriteAllText(file, damagedPair.ToJsonString());
+                var fallback = store.Load();
+                Check(!fallback.Unavailable && fallback.Value is { CodexDelegationConcurrency: 3, CodexDelegationQuotaFloor: 20 },
+                    "A damaged run limit restores three and keeps the quota floor");
+            }
             Check(!store.Save(original with { CodexDelegationTrigger = "always" }) && !store.Save(original with { CodexDelegationEffort = "turbo" })
                 && !store.Save(original with { CodexDelegationRecords = "weekly" }) && !store.Save(original with { CodexDelegationRecordsHours = 5 })
                 && !store.Save(original with { CodexDelegationSandbox = "everything" }) && !store.Save(original with { CodexDelegationConcurrency = 6 })
@@ -220,12 +237,17 @@ internal static class PreferencesChecks
             Check(store.Save(original), "Restore the original settings after Collaboration");
             // Every main-window page reopens where it was; older names are kept for the window to map.
             // Former editor pages read as Layout (PreferencesPersistenceChecks covers their tabs).
-            foreach (string pane in new[] { "overview", "history", "general", "appearance", "position", "layout", "notifications", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "about", "support", "reminders", "connections", "help", "whatsNew" })
+            Check(store.Save(original with { LastSettingsPane = "history" }) && store.Load().Value.LastSettingsPane == "tasks",
+                "A stored History destination follows the task records to Tasks");
+            foreach (string pane in new[] { "overview", "tasks", "stats", "quota", "general", "appearance", "position", "layout", "notifications", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "about", "support", "reminders", "connections", "help", "whatsNew" })
                 Check(store.Save(original with { LastSettingsPane = pane }) && store.Load().Value.LastSettingsPane == pane, "The settings page survives a save: " + pane);
             foreach (string pane in new[] { "collapseExpand", "showExpand" })
                 Check(store.Save(original with { LastSettingsPane = pane }) && store.Load().Value.LastSettingsPane == "position",
                     "An earlier settings page reopens Position & Expand: " + pane);
-            Check(store.Save(original with { LastSettingsPane = "future-page" }) && store.Load().Value.LastSettingsPane == "overview", "An unknown page opens Overview, as on the Mac");
+            Check(store.Save(original with { LastSettingsPane = "future-page" }), "Save an unknown page from a newer version");
+            var futurePane = store.Load();
+            Check(!futurePane.Unavailable && futurePane.Value is { LastSettingsPane: "overview", Language: "zh-Hans", HideProjects: true },
+                "An unknown page opens Overview and preserves the rest of the profile");
             Check(store.Save(original with { LastSettingsPane = "harness.workbuddy", DisabledHarnessProgress = ["workbuddy"],
                     HiddenTurnCredits = ["workbuddy"], HarnessHomes = new() { ["workbuddy"] = @"D:\WorkBuddyData" } })
                 && store.Load().Value is { LastSettingsPane: "harness.workbuddy", DisabledHarnessProgress: ["workbuddy"], HiddenTurnCredits: ["workbuddy"] } loaded
@@ -306,6 +328,38 @@ internal static class PreferencesChecks
                 Directory.Delete(root);
             }
         }
+    }
+    private static void DeepSeekAmounts()
+    {
+        var old = PreferencesCodec.Decode(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = 2, deepseekDailyBudget = 10, deepseekWeeklyBudget = 50, deepseekLowBalanceLine = 12, deepseekSpikeLimit = 5
+        }));
+        Check(old is { DeepSeekDailyBudget: 10, DeepSeekWeeklyBudget: 50, DeepSeekLowBalanceLine: 12, DeepSeekSpikeLimit: 5,
+            DeepSeekDailyBudgetUSD: null, DeepSeekWeeklyBudgetUSD: null, DeepSeekLowBalanceLineUSD: null, DeepSeekSpikeLimitUSD: null },
+            "An older file keeps all four amounts in yuan only");
+        var both = old with { DeepSeekDailyBudgetUSD = 2.5, DeepSeekWeeklyBudgetUSD = 15, DeepSeekLowBalanceLineUSD = 3, DeepSeekSpikeLimitUSD = 1.25 };
+        var bytes = PreferencesCodec.Encode(both);
+        using var file = JsonDocument.Parse(bytes);
+        var saved = file.RootElement;
+        Check(saved.GetProperty("deepseekDailyBudgetUSD").GetDouble() == 2.5 && saved.GetProperty("deepseekWeeklyBudgetUSD").GetDouble() == 15 &&
+            saved.GetProperty("deepseekLowBalanceLineUSD").GetDouble() == 3 && saved.GetProperty("deepseekSpikeLimitUSD").GetDouble() == 1.25,
+            "Dollar amounts use the Mac keys");
+        var restored = PreferencesCodec.Decode(bytes);
+        var config = JsonSerializer.SerializeToElement(restored.EngineConfiguration());
+        var budgets = config.GetProperty("deepseekSettings");
+        var reminders = config.GetProperty("reminderSettings");
+        Check(budgets.GetProperty("daily").GetDouble() == 10 && budgets.GetProperty("weekly").GetDouble() == 50 &&
+            reminders.GetProperty("lowLine").GetDouble() == 12 && reminders.GetProperty("spikeLine").GetDouble() == 5 &&
+            budgets.GetProperty("dailyUSD").GetDouble() == 2.5 && budgets.GetProperty("weeklyUSD").GetDouble() == 15 &&
+            reminders.GetProperty("lowLineUSD").GetDouble() == 3 && reminders.GetProperty("spikeLineUSD").GetDouble() == 1.25,
+            "Both sets of saved amounts reach the engine after reload");
+        var cleared = PreferencesCodec.Decode(PreferencesCodec.Encode(restored with { DeepSeekLowBalanceLineUSD = null }, bytes));
+        Check(cleared is { DeepSeekLowBalanceLineUSD: null, DeepSeekLowBalanceLine: 12, DeepSeekSpikeLimitUSD: 1.25 },
+            "Clearing one dollar line leaves the other amounts in place");
+        Check(!(both with { DeepSeekDailyBudgetUSD = 0 }).IsValid && !(both with { DeepSeekWeeklyBudgetUSD = double.NaN }).IsValid &&
+            !(both with { DeepSeekLowBalanceLineUSD = -1 }).IsValid && !(both with { DeepSeekSpikeLimitUSD = double.PositiveInfinity }).IsValid,
+            "Dollar amounts use the same positive finite limits");
     }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
 }

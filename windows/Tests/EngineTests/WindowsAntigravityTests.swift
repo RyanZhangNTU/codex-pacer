@@ -279,12 +279,26 @@ final class WindowsAntigravityTests: XCTestCase {
         private let lock = NSLock()
         private var latest: EngineSnapshot?
         private var notices: [EngineNotice] = []
+        private var frames: [Data] = []
         var alerts: [EngineNotice] { lock.withLock { notices } }
         var snapshot: EngineSnapshot? { lock.withLock { latest } }
         func receive(_ frame: Data) {
             XCTAssertFalse(String(decoding: frame, as: UTF8.self).contains("user@example.invalid"))
+            lock.withLock { frames.append(frame) }
             if let value = try? JSONDecoder().decode(EngineSnapshot.self, from: frame) {
                 lock.withLock { latest = value; notices += value.notices }
+            }
+        }
+        private struct Reply<V: Decodable>: Decodable { let id: String; let ok: Bool; let value: V }
+        func result<T: Decodable>(id: String, as type: T.Type) -> T? {
+            return lock.withLock {
+                frames.compactMap { try? JSONDecoder().decode(Reply<T>.self, from: $0) }.last { $0.id == id && $0.ok }?.value
+            }
+        }
+        func errorCode(id: String) -> String? {
+            lock.withLock {
+                frames.compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                    .last { $0["id"] as? String == id && $0["type"] as? String == "error" }?["code"] as? String
             }
         }
     }
@@ -643,5 +657,135 @@ final class WindowsAntigravityTests: XCTestCase {
         try WindowsLocalHarnessProgressCleanup.unregister(executable: reporter, runtimeRoot: runtime, fixtureRoot: profile.path, checkOnly: false)
         XCTAssertFalse(storage.exists(plugin))
         XCTAssertEqual(try Data(contentsOf: config), sentinel)
+    }
+
+    private actor SyntheticAntigravityMonitor: LocalHarnessMonitor {
+        private var targets: [RemoteActivityTarget] = []
+        private var publish: (@Sendable (HarnessActivity) async -> Void)?
+        private let localAppID: String
+        private let remoteAppID: String
+        private let remoteCLIID: String
+        private let now: Date
+
+        init(localAppID: String, remoteAppID: String, remoteCLIID: String, now: Date) {
+            self.localAppID = localAppID
+            self.remoteAppID = remoteAppID
+            self.remoteCLIID = remoteCLIID
+            self.now = now
+        }
+
+        func updateRemoteTargets(_ targets: [RemoteActivityTarget]) async {
+            self.targets = targets
+            await emit()
+        }
+
+        func start(home: URL, policy: ActivityRefreshPolicy, publish: @escaping @Sendable (HarnessActivity) async -> Void) async {
+            self.publish = publish
+            await emit()
+        }
+
+        func refresh() async { await emit() }
+        func updatePolicy(_ policy: ActivityRefreshPolicy) async {}
+        func stop() async { publish = nil }
+
+        private func emit() async {
+            guard let publish else { return }
+            var activities: [SessionActivity] = []
+            var localApp = SessionActivity.observedSession(provider: .antigravity, session: localAppID, stage: .thinking, at: now)
+            localApp.applyObservedTurn(.working(.thinking), id: "local-turn", started: now, at: now, live: true)
+            activities.append(localApp)
+            if let target = targets.first {
+                var remoteApp = SessionActivity.observedSession(provider: .antigravity, session: remoteAppID, stage: .thinking, at: now,
+                    sourceHostID: target.id, sourceHost: target.name)
+                remoteApp.applyObservedTurn(.working(.thinking), id: "remote-app-turn", started: now, at: now, live: true)
+                activities.append(remoteApp)
+                var remoteCLI = SessionActivity.observedSession(provider: .antigravity, session: AntigravitySession.cli(remoteCLIID),
+                    stage: .tool, at: now, sourceHostID: target.id, sourceHost: target.name)
+                remoteCLI.applyObservedTurn(.working(.tool), id: "remote-cli-turn", started: now, at: now, live: true)
+                activities.append(remoteCLI)
+            }
+            var snapshot = HarnessActivity(activities: activities, status: .ready)
+            snapshot.scope = "antigravity-synthetic"
+            await publish(snapshot)
+        }
+    }
+
+    func testSshNavigationIncludesAntigravityOnlyHostsAndCarriesSshHost() async throws {
+        let root = try directory(), home = root.appendingPathComponent("activity", isDirectory: true)
+        let appData = root.appendingPathComponent("Roaming/Antigravity", isDirectory: true)
+        try FileManager.default.createDirectory(at: appData, withIntermediateDirectories: true)
+        let settingsFile = appData.appendingPathComponent("app_storage.json")
+        try JSONSerialization.data(withJSONObject: ["ssh.recentHosts": #"["agy-only.example"]"#]).write(to: settingsFile)
+
+        let localAppID = "11111111-1111-4111-8111-111111111111"
+        let remoteAppID = "22222222-2222-4222-8222-222222222222"
+        let remoteCLIID = "33333333-3333-4333-8333-333333333333"
+        let now = Date()
+        let base = try XCTUnwrap(HarnessRegistry.localHarnesses.first { $0.descriptor.id == .antigravity })
+        let definition = LocalHarnessDefinition(descriptor: base.descriptor, platforms: base.platforms, home: base.home,
+            detectsDataDirectory: base.detectsDataDirectory, dataFile: base.dataFile, windowsExecutables: base.windowsExecutables,
+            macApplicationNames: base.macApplicationNames, macBundleIdentifiers: base.macBundleIdentifiers,
+            macTeamIdentifier: base.macTeamIdentifier) { _ in
+                SyntheticAntigravityMonitor(localAppID: localAppID, remoteAppID: remoteAppID, remoteCLIID: remoteCLIID, now: now)
+        }
+
+        let capture = Capture()
+        let ssh = WindowsSSHServices(ssh: root.appendingPathComponent("missing-ssh.exe"), userHome: root,
+            desktopFile: root.appendingPathComponent("missing-desktop.json"), resolve: { _, _ in nil })
+        let runtime = EngineRuntime(demo: false, now: { now }, dismissalStore: nil, sshServices: ssh,
+            localHarnessDefinitions: [definition], installationDetection: { .init(installed: [.antigravity]) },
+            output: { capture.receive($0) }, antigravityAppSettings: { settingsFile })
+
+        let initialize = try JSONSerialization.data(withJSONObject: [
+            "protocolVersion": 1, "id": "initialize", "method": "initialize", "supportsHarnessModules": true,
+            "params": ["codexHome": root.appendingPathComponent("codex").path, "claudeHome": root.appendingPathComponent("claude").path,
+                "deepseekHome": root.appendingPathComponent("deepseek").path, "harnessHomes": ["antigravity": home.path],
+                "enabledProviders": ["antigravity"], "monitorSSH": true, "monitorWSL": false]
+        ])
+        _ = await runtime.receive(initialize)
+
+        let remoteActivityID = AgentProvider.antigravity.activityID(sessionID: remoteAppID, sourceHostID: "remote-ssh-discovered:agy-only.example")
+        let remoteCLIActivityID = AgentProvider.antigravity.activityID(sessionID: AntigravitySession.cli(remoteCLIID), sourceHostID: "remote-ssh-discovered:agy-only.example")
+        let localActivityID = AgentProvider.antigravity.activityID(sessionID: localAppID)
+        let ready = try await TestWait.until {
+            let links = capture.snapshot?.activityLinks ?? []
+            return links.contains { $0.activityID == remoteActivityID } &&
+                links.contains { $0.activityID == remoteCLIActivityID } &&
+                links.contains { $0.activityID == localActivityID }
+        }
+        XCTAssertTrue(ready)
+
+        let links = try XCTUnwrap(capture.snapshot?.activityLinks)
+        let localLink = try XCTUnwrap(links.first { $0.activityID == localActivityID })
+        let remoteLink = try XCTUnwrap(links.first { $0.activityID == remoteActivityID })
+        let remoteCLILink = try XCTUnwrap(links.first { $0.activityID == remoteCLIActivityID })
+
+        func prepare(_ id: String, context: String) async throws {
+            let payload = try JSONSerialization.data(withJSONObject: [
+                "protocolVersion": 1, "id": id, "method": "prepareActivityOpen", "params": ["context": context]
+            ])
+            _ = await runtime.receive(payload)
+        }
+
+        try await prepare("open-local", context: localLink.context)
+        let localReady = try await TestWait.until { capture.result(id: "open-local", as: EngineNavigationPlan.self) != nil }
+        XCTAssertTrue(localReady)
+        let localPlan = try XCTUnwrap(capture.result(id: "open-local", as: EngineNavigationPlan.self))
+        XCTAssertEqual(localPlan.kind, "application")
+        XCTAssertNil(localPlan.sshHost)
+
+        try await prepare("open-remote", context: remoteLink.context)
+        let remoteReady = try await TestWait.until { capture.result(id: "open-remote", as: EngineNavigationPlan.self) != nil }
+        XCTAssertTrue(remoteReady)
+        let remotePlan = try XCTUnwrap(capture.result(id: "open-remote", as: EngineNavigationPlan.self))
+        XCTAssertEqual(remotePlan.kind, "application")
+        XCTAssertEqual(remotePlan.sshHost, "agy-only.example")
+
+        try await prepare("open-remote-cli", context: remoteCLILink.context)
+        let cliErrorReady = try await TestWait.until { capture.errorCode(id: "open-remote-cli") != nil }
+        XCTAssertTrue(cliErrorReady)
+        XCTAssertEqual(capture.errorCode(id: "open-remote-cli"), "remoteAntigravityCli")
+
+        await runtime.stop()
     }
 }

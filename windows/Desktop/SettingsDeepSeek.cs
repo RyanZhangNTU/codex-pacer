@@ -24,14 +24,14 @@ internal sealed partial class SettingsWindow
     private Border? deepseekOff;
     private TextBlock? deepseekModeNote;
     private FrameworkElement? deepseekBalanceRow;
-    private TextBox? deepseekDaily, deepseekWeekly;
+    private DeepSeekAmountEditor? deepseekDaily, deepseekWeekly;
+    private Button? deepseekPriceList;
+    private TextBlock? deepseekPricingNote;
     private DeepSeekPriceClock? deepseekClock;
     private DeepSeekPricingTimeline? deepseekPricing;
     private TextBlock? deepseekConnection;
     private FrameworkElement? deepseekAccountHelp, deepseekConnectionDot;
     private readonly Dictionary<string, RadioButton> deepseekChoices = new();
-    private readonly string?[] deepseekPendingBudget = [null, null];
-    private double? deepseekDailyValue, deepseekWeeklyValue;
 
     private void ClearDeepSeek()
     {
@@ -41,7 +41,7 @@ internal sealed partial class SettingsWindow
         deepseekDetection = deepseekBalance = deepseekRunway = deepseekDailyReference = deepseekWeeklyReference = deepseekBudgetIssue = deepseekRingHint = null;
         deepseekSections = deepseekBudgetRows = null;
         deepseekDaily = deepseekWeekly = null; deepseekOff = null; deepseekModeNote = null; deepseekBalanceRow = null; deepseekClock = null; deepseekPricing = null;
-        deepseekDailyValue = deepseekWeeklyValue = null; deepseekChoices.Clear(); Array.Clear(deepseekPendingBudget);
+        deepseekPriceList = null; deepseekPricingNote = null; deepseekChoices.Clear();
         deepseekAccountHelp = deepseekConnectionDot = null;
     }
     /// As every module page: the header holds the module switch, then Status
@@ -59,13 +59,13 @@ internal sealed partial class SettingsWindow
         deepseekSections = new StackPanel(); form.Children.Add(deepseekSections);
 
         var amount = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        // The amount, its runway and the trend, as on the Mac (the price clock lives on the island and History).
+        // The amount, its runway and the trend, as on the Mac (the price clock lives on the island).
         deepseekClock = new DeepSeekPriceClock();
         deepseekBalance = Label("", 15, FontWeights.SemiBold); amount.Children.Add(deepseekBalance);
         deepseekRunway = Label("", 12); deepseekRunway.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
         deepseekRunway.Margin = new Thickness(8, 0, 0, 0); deepseekRunway.VerticalAlignment = VerticalAlignment.Center; amount.Children.Add(deepseekRunway);
         var trend = new Button { Content = ui.Text("main.quota.trend"), Style = (Style)FindResource("SettingsLink"), FontSize = 12.5, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        Identify(trend, "settings.deepseek.trend", ui.Text("main.quota.trend")); trend.Click += async (_, _) => await NavigateAsync("history"); amount.Children.Add(trend);
+        Identify(trend, "settings.deepseek.trend", ui.Text("main.quota.trend")); trend.Click += async (_, _) => await OpenQuotaAsync("deepseek"); amount.Children.Add(trend);
         deepseekBalanceRow = InfoRow(ui.Text("provider.usage"), amount);
         deepseekSections.Children.Add(SectionTitle(ui.Text("main.section.status"), 0));
         deepseekSections.Children.Add(Card(ModuleStatusRow("deepseek.monitoring", ui.Text("provider.monitoring")), BuildDeepSeekConnection(), deepseekBalanceRow));
@@ -73,11 +73,16 @@ internal sealed partial class SettingsWindow
         var mode = DeepSeekSegments("mode", new[] { ("balance", "deepseek.mode.balance"), ("budget", "deepseek.mode.budget") }, async value =>
         {
             await sourceReady;
-            var suggestion = engine?.LatestSnapshot?.Wallet?.Settings;
+            var wallet = engine?.LatestSnapshot?.Wallet;
+            var suggestion = wallet?.Settings;
             if (value == "budget" && suggestion == null) { ShowIssue("windows.settings.apply_failed"); RefreshValues(); return; }
-            await Change(p => p with { DeepSeekMode = value,
-                DeepSeekDailyBudget = value == "budget" && p.DeepSeekDailyBudget == null && p.DeepSeekWeeklyBudget == null ? suggestion!.SuggestedDaily : p.DeepSeekDailyBudget,
-                DeepSeekWeeklyBudget = value == "budget" && p.DeepSeekDailyBudget == null && p.DeepSeekWeeklyBudget == null ? suggestion!.SuggestedWeekly : p.DeepSeekWeeklyBudget });
+            bool usd = wallet?.UsesUSD == true;
+            await Change(p =>
+            {
+                if (value == "budget" && suggestion != null && p.DeepSeekBudgets(usd) is (null, null))
+                    p = p.WithDeepSeekBudgets(usd, suggestion.SuggestedDaily, suggestion.SuggestedWeekly);
+                return p with { DeepSeekMode = value };
+            });
         });
         deepseekBudgetRows = new StackPanel();
         deepseekBudgetRows.Children.Add(DeepSeekBudgetField(true)); deepseekBudgetRows.Children.Add(Hairline(14)); deepseekBudgetRows.Children.Add(DeepSeekBudgetField(false));
@@ -123,10 +128,11 @@ internal sealed partial class SettingsWindow
             if (!SettingsPagePolicy.OpenPricing(ui.Language, guideLinkLauncher)) ShowIssue("windows.pages.open_failed");
         };
         deepseekPricing = new DeepSeekPricingTimeline(ui) { Margin = new Thickness(14, 12, 14, 12) };
+        var info = InfoBox(""); deepseekPricingNote = (TextBlock)info.Child; deepseekPriceList = pricing;
         // The dial's mode and budgets, then prices: what the usage is measured against.
         deepseekSections.Children.Add(SectionTitle(ui.Text("provider.usage_settings")));
         deepseekSections.Children.Add(Card(Row(Label(ui.Text("deepseek.mode")), mode), deepseekBudgetRows, deepseekPricing,
-            InfoRow(ui.Text("main.deepseek.estimate"), pricing, ui.Text("windows.deepseek.pricing_note"), id: "settings.deepseek.estimate")));
+            InfoRow(ui, ui.Text("main.deepseek.estimate"), pricing, id: "settings.deepseek.estimate", infoBox: info)));
         deepseekSections.Children.Add(deepseekModeNote);
 
         deepseekSections.Children.Add(Card(ProviderHomeEditor("deepseek")));
@@ -146,41 +152,69 @@ internal sealed partial class SettingsWindow
         }
         var border = new Border { Child = row, Padding = new Thickness(2), CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Center }; border.SetResourceReference(Border.BackgroundProperty, "SettingsFill"); return border;
     }
+    // Keep drafts through ordinary snapshots, but never carry one into another wallet currency.
+    private sealed class DeepSeekAmountEditor(TextBox input, TextBlock symbol)
+    {
+        internal TextBox Field { get; } = input;
+        internal bool USD { get; private set; }
+        internal string? Pending;
+        private double? saved;
+
+        internal void Update(EngineWallet? wallet, double? value, TextBlock issue)
+        {
+            bool usd = wallet?.UsesUSD == true;
+            symbol.Text = wallet?.CurrencySymbol ?? EngineWallet.DefaultSymbol;
+            if (USD == usd && saved == value) return;
+            bool changed = USD != usd;
+            USD = usd; saved = value; Field.Text = DeepSeekBudgetText(value);
+            if (!changed) return;
+            Pending = null; issue.Visibility = Visibility.Collapsed;
+            Field.IsUndoEnabled = false; Field.IsUndoEnabled = true;
+        }
+    }
+
     private Grid DeepSeekBudgetField(bool daily)
     {
         string key = daily ? "deepseek.budget.daily" : "deepseek.budget.weekly";
         var field = new TextBox { Width = 72, MaxLength = 320, TextAlignment = TextAlignment.Right, Tag = ui.Text("deepseek.budget.off"), VerticalAlignment = VerticalAlignment.Center };
         Identify(field, "settings.deepseek.budget." + (daily ? "daily" : "weekly"), ui.Text(key)); editors.Add(field);
-        field.KeyDown += async (_, e) => { if (e.Key == Key.Enter && !composing) { e.Handled = true; await CommitDeepSeekBudget(daily, field); } };
-        field.LostKeyboardFocus += async (_, _) => { if (!composing) await CommitDeepSeekBudget(daily, field); };
         var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var reference = Detail(""); reference.Margin = new Thickness(0, 0, 10, 0); reference.VerticalAlignment = VerticalAlignment.Center; content.Children.Add(reference);
-        var currency = Label("¥"); currency.Margin = new Thickness(0, 0, 4, 0); currency.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); content.Children.Add(currency); content.Children.Add(field);
-        if (daily) { deepseekDaily = field; deepseekDailyReference = reference; } else { deepseekWeekly = field; deepseekWeeklyReference = reference; }
+        var currency = Label(""); currency.Margin = new Thickness(0, 0, 4, 0); currency.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); content.Children.Add(currency); content.Children.Add(field);
+        var editor = new DeepSeekAmountEditor(field, currency);
+        field.KeyDown += async (_, e) => { if (e.Key == Key.Enter && !composing) { e.Handled = true; await CommitDeepSeekBudget(daily, editor); } };
+        field.LostKeyboardFocus += async (_, _) => { if (!composing) await CommitDeepSeekBudget(daily, editor); };
+        if (daily) { deepseekDaily = editor; deepseekDailyReference = reference; } else { deepseekWeekly = editor; deepseekWeeklyReference = reference; }
         return Row(Label(ui.Text(key)), content);
     }
-    private async Task CommitDeepSeekBudget(bool daily, TextBox field)
+    private async Task CommitDeepSeekBudget(bool daily, DeepSeekAmountEditor editor)
     {
-        if (synchronizing || sourceClosed || activePane != "deepseek") return;
-        string text = field.Text.Trim(); int index = daily ? 0 : 1;
-        if (deepseekPendingBudget[index] == text) return;
+        if (synchronizing || sourceClosed || activePane != "deepseek" || editor != (daily ? deepseekDaily : deepseekWeekly)) return;
+        bool usd = editor.USD;
+        string text = editor.Field.Text.Trim();
+        if (editor.Pending == text) return;
         double? value = null;
         if (text.Length > 0)
         {
-            if (!double.TryParse(text, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture, out double parsed) || !double.IsFinite(parsed))
+            if (!SettingsPagePolicy.TryParseDeepSeekAmount(text, CultureInfo.CurrentCulture, out double parsed))
             { if (deepseekBudgetIssue != null) { deepseekBudgetIssue.Text = ui.Text("windows.deepseek.invalid_budget"); AutomationProperties.SetName(deepseekBudgetIssue, deepseekBudgetIssue.Text); deepseekBudgetIssue.Visibility = Visibility.Visible; AutomationProperties.SetLiveSetting(deepseekBudgetIssue, AutomationLiveSetting.Assertive); } return; }
             if (parsed > 0) value = parsed;
         }
         if (deepseekBudgetIssue != null) deepseekBudgetIssue.Visibility = Visibility.Collapsed;
-        if (value == (daily ? session.Current.DeepSeekDailyBudget : session.Current.DeepSeekWeeklyBudget)) return;
-        deepseekPendingBudget[index] = text;
+        double? Current() => daily ? session.Current.DeepSeekBudgets(usd).Daily : session.Current.DeepSeekBudgets(usd).Weekly;
+        if (value == Current()) return;
+        editor.Pending = text;
         try
         {
-            var result = await Change(p => daily ? p with { DeepSeekDailyBudget = value } : p with { DeepSeekWeeklyBudget = value });
-            if (!sourceClosed && activePane == "deepseek" && ReferenceEquals(field, daily ? deepseekDaily : deepseekWeekly) && result != PreferencesApplyResult.Applied)
-                field.Text = DeepSeekBudgetText(daily ? session.Current.DeepSeekDailyBudget : session.Current.DeepSeekWeeklyBudget);
+            var result = await Change(p =>
+            {
+                var budgets = p.DeepSeekBudgets(usd);
+                return p.WithDeepSeekBudgets(usd, daily ? value : budgets.Daily, daily ? budgets.Weekly : value);
+            });
+            if (!sourceClosed && editor.USD == usd && editor == (daily ? deepseekDaily : deepseekWeekly) && result != PreferencesApplyResult.Applied)
+                editor.Field.Text = DeepSeekBudgetText(Current());
         }
-        finally { if (deepseekPendingBudget[index] == text) deepseekPendingBudget[index] = null; }
+        finally { if (editor.USD == usd && editor.Pending == text) editor.Pending = null; }
     }
     private static string DeepSeekBudgetText(double? amount) => amount?.ToString("0.##", CultureInfo.CurrentCulture) ?? "";
     private void RefreshDeepSeek()
@@ -199,6 +233,8 @@ internal sealed partial class SettingsWindow
         var wallet = connected ? snapshot?.Wallet : null; var reading = wallet?.Settings;
         deepseekClock!.Update(wallet); deepseekBalance!.Text = reading?.BalanceText ?? ""; deepseekRunway!.Text = reading?.RunwayText ?? "";
         deepseekPricing!.Update(reading?.PricingSpans);
+        deepseekPricingNote!.Text = reading?.PricingNote ?? ui.Text("deepseek.peak_hours_help");
+        AutomationProperties.SetHelpText(deepseekPriceList!, deepseekPricingNote.Text);
         RefreshDeepSeekConnection(connected, wallet);
         foreach (var choice in deepseekChoices)
         {
@@ -214,8 +250,9 @@ internal sealed partial class SettingsWindow
         deepseekRingLink!.Content = ui.Text(compact.DeepSeekRing == null ? "deepseek.ring_hint.choose" : "deepseek.ring_hint.change");
         AutomationProperties.SetName(deepseekRingLink, (string)deepseekRingLink.Content);
         deepseekRingLink.IsEnabled = !busy && !session.RequiresRestart && connected;
-        if (deepseekDailyValue != settings.DeepSeekDailyBudget) { deepseekDailyValue = settings.DeepSeekDailyBudget; deepseekDaily!.Text = DeepSeekBudgetText(deepseekDailyValue); }
-        if (deepseekWeeklyValue != settings.DeepSeekWeeklyBudget) { deepseekWeeklyValue = settings.DeepSeekWeeklyBudget; deepseekWeekly!.Text = DeepSeekBudgetText(deepseekWeeklyValue); }
+        var budgets = settings.DeepSeekBudgets(snapshot?.Wallet?.UsesUSD == true);
+        deepseekDaily!.Update(snapshot?.Wallet, budgets.Daily, deepseekBudgetIssue!);
+        deepseekWeekly!.Update(snapshot?.Wallet, budgets.Weekly, deepseekBudgetIssue!);
         deepseekDailyReference!.Text = reading?.DailyReference ?? ""; deepseekWeeklyReference!.Text = reading?.WeeklyReference ?? "";
         deepseekTurnCost!.IsChecked = settings.DeepSeekShowsTurnCost;
         deepseekProgress!.IsChecked = settings.DeepSeekProgressRing;
@@ -228,7 +265,7 @@ internal sealed partial class SettingsWindow
         AutomationProperties.SetName(deepseekProgressState, deepseekProgressState.Text);
         deepseekProgressRetry!.Visibility = setupFailed ? Visibility.Visible : Visibility.Collapsed;
         deepseekProgressRetry.IsEnabled = deepseekProgress.IsEnabled;
-        deepseekDaily!.IsEnabled = deepseekWeekly!.IsEnabled = deepseekTurnCost.IsEnabled = !busy && !session.RequiresRestart && connected && reading != null;
+        deepseekDaily.Field.IsEnabled = deepseekWeekly.Field.IsEnabled = deepseekTurnCost.IsEnabled = !busy && !session.RequiresRestart && connected && reading != null;
         deepseekAutomatic.IsEnabled = !busy && !session.RequiresRestart && connected && snapshot != null;
         RefreshModuleStatusRow("deepseek.monitoring", module?.Monitoring);
         if (providerHomeLocations != null && session.Current.DeepseekHome.Length == 0)

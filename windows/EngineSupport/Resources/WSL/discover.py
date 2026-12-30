@@ -2,6 +2,7 @@ import json
 import os
 import pathlib
 import pwd
+import time
 
 
 def directory(path):
@@ -23,4 +24,5 @@ for provider, variable in (("codex", "CODEX_HOME"), ("claude", "CLAUDE_CONFIG_DI
         result[provider + "Identity"] = stamp
     except (OSError, ValueError):
         result[provider + "Home"] = str(pathlib.Path(home) / ("." + provider))
+result["clockMS"] = int(time.time() * 1000)
 print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))

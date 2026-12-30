@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using CodexPacer.Windows;
 
@@ -8,6 +9,7 @@ internal static class SettingsPageUnitChecks
 {
     internal static void Run()
     {
+        CheckDeepSeekAmounts();
         Check(SettingsPagePolicy.InitialHelpProvider(["deepseek", "claude", "codex"]) == "codex", "Help follows the canonical service order, not snapshot order");
         Check(SettingsPagePolicy.InitialHelpProvider(["deepseek", "claude"]) == "claude"
             && SettingsPagePolicy.InitialHelpProvider(["deepseek"]) == "deepseek"
@@ -48,7 +50,24 @@ internal static class SettingsPageUnitChecks
         Check(!share.Show(new(7), catalog, UiText.For(false)), "System sharing failure leaves Copy Link available");
         share.Dispose(); share.Dispose();
         Check(backend.Disposals == 1 && !share.Show(new(7), catalog, UiText.For(false)) && backend.Calls == 3, "Closing the page detaches sharing once and rejects later actions");
-        Console.WriteLine("PASS settings page units: Help defaults, DeepSeek-only rows, localized links, Windows Settings and private share boundaries");
+        Console.WriteLine("PASS settings page units: Help defaults, DeepSeek amounts and rows, localized links, Windows Settings and private share boundaries");
+    }
+    private static void CheckDeepSeekAmounts()
+    {
+        var comma = CultureInfo.GetCultureInfo("ro-RO");
+        var point = CultureInfo.GetCultureInfo("en-US");
+        foreach (var culture in new[] { comma, point })
+        {
+            foreach (string text in new[] { "12.5", "12,5", "12.50", "12,50" })
+                Check(SettingsPagePolicy.TryParseDeepSeekAmount(text, culture, out double amount) && amount == 12.5,
+                    $"{culture.Name} must read {text} as twelve and a half");
+            foreach (string invalid in new[] { "NaN", "1e999", "abc" })
+                Check(!SettingsPagePolicy.TryParseDeepSeekAmount(invalid, culture, out _), "Invalid amounts stay invalid");
+        }
+        Check(SettingsPagePolicy.TryParseDeepSeekAmount("1.234,56", comma, out double a) && a == 1234.56
+            && SettingsPagePolicy.TryParseDeepSeekAmount("1,234.56", point, out double b) && b == 1234.56
+            && SettingsPagePolicy.TryParseDeepSeekAmount("1.234", comma, out double c) && c == 1234,
+            "Local thousands separators keep their meaning");
     }
     private static GuideCatalog Catalog(string link) => new(1, null, 4, "4.0", false, true, "4.0", [],
         new Dictionary<string, string>(), [], [], new Dictionary<string, string> { ["repository"] = link }, null);

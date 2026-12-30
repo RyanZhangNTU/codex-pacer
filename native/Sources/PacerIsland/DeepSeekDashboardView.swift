@@ -43,7 +43,7 @@ struct DeepSeekDayDial: View {
         if wallet.balance != nil {
             VStack(spacing: 2 * scale) {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text("¥").font(.system(size: 10 * scale, weight: .semibold)).foregroundStyle(PacerPalette.secondary)
+                    Text(wallet.currency.symbol).font(.system(size: 10 * scale, weight: .semibold)).foregroundStyle(PacerPalette.secondary)
                     Text(presentation.balanceWhole).font(.system(size: 21 * scale, weight: .semibold, design: .rounded))
                         .foregroundStyle(presentation.balanceTone.color)
                     Text(presentation.balanceCents).font(.system(size: 9 * scale, weight: .semibold, design: .rounded))
@@ -75,7 +75,6 @@ struct DeepSeekDayDial: View {
     private var segmentColor: Color { presentation.segmentTone.color }
     private var help: String { presentation.help }
     private var accessibilityLabel: String { presentation.accessibilityLabel }
-    static func amount(_ value: Double) -> String { DeepSeekDialPresentation.amount(value) }
 }
 
 extension DeepSeekDialPresentation.Tone {
@@ -436,7 +435,7 @@ struct DeepSeekBudgetDetails: View {
                 if only.exceeded {
                     row(reading.label) {
                         chip(L10n.text("deepseek.over"), PacerPalette.danger)
-                        Text(DeepSeekDayDial.amount(only.spent) + " / " + DeepSeekWallet.compactSpend(only.limit))
+                        Text(DeepSeekSoloPresentation.budget(only, at: now).spentText)
                             .font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(PacerPalette.danger)
                     }
                 } else {
@@ -614,7 +613,6 @@ struct DeepSeekWeekChart: View {
     var line = true
     /// The block's header names it, with the line's label, when it opens the panel.
     var showsTitle = true
-    static func hasHistory(_ wallet: DeepSeekWallet) -> Bool { DeepSeekSoloPresentation.week(wallet) != nil }
     var body: some View {
         if let value = DeepSeekSoloPresentation.week(wallet, line: line) {
             WeekBarsChart(value: value, tint: AgentProvider.deepseek.tint, showsTitle: showsTitle)
@@ -629,15 +627,17 @@ struct WeekBarsChart: View {
     let value: DeepSeekSoloPresentation.Week
     let tint: Color
     var showsTitle = true
+    var onMainPage = false
+    private var labelColor: Color { onMainPage ? .secondary : PacerPalette.tertiary }
     private static let height: CGFloat = 44
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if showsTitle {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(value.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(PacerPalette.tertiary)
+                    Text(value.title).font(.system(size: onMainPage ? 11.5 : 11, weight: .semibold)).foregroundStyle(labelColor)
                     Spacer(minLength: 8)
                     if let text = value.lineText {
-                        Text(text).font(.system(size: 9)).foregroundStyle(PacerPalette.tertiary).monospacedDigit()
+                        Text(text).font(.system(size: onMainPage ? 11.5 : 9)).foregroundStyle(labelColor).monospacedDigit()
                     }
                 }
             }
@@ -649,14 +649,14 @@ struct WeekBarsChart: View {
                     GeometryReader { proxy in
                         let y = Self.height - CGFloat(fraction) * Self.height
                         Path { path in path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: proxy.size.width, y: y)) }
-                            .stroke(PacerPalette.secondary.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            .stroke((onMainPage ? Color.secondary : PacerPalette.secondary).opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     }.frame(height: Self.height).allowsHitTesting(false)
                 }
             }
             HStack(spacing: 0) {
                 ForEach(Array(value.days.enumerated()), id: \.offset) { _, day in
-                    Text(day.label).font(.system(size: 9, weight: day.today ? .semibold : .regular))
-                        .foregroundStyle(day.today ? PacerPalette.primary : PacerPalette.tertiary).frame(maxWidth: .infinity)
+                    Text(day.label).font(.system(size: onMainPage ? 11.5 : 9, weight: day.today ? .semibold : .regular))
+                        .foregroundStyle(day.today ? (onMainPage ? Color.primary : PacerPalette.primary) : labelColor).frame(maxWidth: .infinity)
                 }
             }
         }.accessibilityElement(children: .ignore).accessibilityLabel(value.accessibilityLabel)
@@ -680,7 +680,7 @@ struct DeepSeekSectionStatus: View {
         let wallet = model.deepseekWallet
         HStack(spacing: 4) {
             if model.deepseekShowsBudgetDial, let balance = wallet.balance {
-                Text(L10n.text("deepseek.header_balance", DeepSeekDayDial.amount(balance.total))).foregroundStyle(PacerPalette.secondary)
+                Text(L10n.text("deepseek.header_balance", DeepSeekDialPresentation.amount(balance.total, currency: balance.currency))).foregroundStyle(PacerPalette.secondary)
                 if let days = wallet.runwayDays, days < 365 {
                     Text("· " + L10n.text("deepseek.runway_short", max(1, Int(days.rounded(.down))))).foregroundStyle(PacerPalette.secondary)
                 }

@@ -74,6 +74,10 @@ final class ClaudeSSHDiscoveryTests: XCTestCase {
         let targets = await discovery.configuredCodex(home: codex, userHome: root)
         XCTAssertEqual(targets.map(\.id), [alias, other], "The SSH config alias keeps the helper for its machine")
         XCTAssertEqual(targets.first?.sameMachineIDs, [same])
+        let claude = await discovery.configured(codexHome: codex, claudeHome: root, userHome: root)
+        XCTAssertNotNil(targets.first?.historyRoute)
+        XCTAssertEqual(targets.first?.historyRoute, claude.first?.historyRoute)
+        XCTAssertNotEqual(targets.first?.historyRoute, targets.last?.historyRoute)
         XCTAssertEqual(targets.last?.sameMachineIDs, [])
         XCTAssertEqual(targets.last?.sshPort, 2200)
     }

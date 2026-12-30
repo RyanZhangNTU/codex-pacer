@@ -8,9 +8,10 @@ struct EngineNavigationPlan: Codable, Equatable, Sendable {
     let url: String?, webURL: String?
     let pid: UInt32?, started: UInt64?
     var terminal: String? = nil
+    var sshHost: String? = nil
     // This capability never crosses the protocol boundary.
     var hostApplication: ActivityHostApplication? = nil
-    enum CodingKeys: String, CodingKey { case context, provider, kind, url, webURL, pid, started, terminal }
+    enum CodingKeys: String, CodingKey { case context, provider, kind, url, webURL, pid, started, terminal, sshHost }
     init(context: String, provider: AgentProvider, terminal: String, kind: String = "terminal") {
         self.context = context; self.provider = provider.rawValue; self.kind = kind; self.terminal = terminal
         url = nil; webURL = nil; pid = nil; started = nil
@@ -31,9 +32,9 @@ struct EngineNavigationPlan: Codable, Equatable, Sendable {
         context = demoContext; self.provider = provider.rawValue; kind = "demo"
         url = nil; webURL = nil; pid = nil; started = nil
     }
-    init(applicationContext: String, provider: AgentProvider) {
+    init(applicationContext: String, provider: AgentProvider, sshHost: String? = nil) {
         context = applicationContext; self.provider = provider.rawValue; kind = "application"
-        url = nil; webURL = nil; pid = nil; started = nil
+        url = nil; webURL = nil; pid = nil; started = nil; self.sshHost = sshHost
     }
 }
 

@@ -19,7 +19,39 @@ internal static class ConversationApplicationChecks
         string local = "claude://code/continue?session=local_" + session;
         Check(await apps.OpenConversationAsync(Local(local)) && launched[0].Family == "Claude_pzs8sxrjxfjjc", "Claude links must target the registered Claude package");
         Check(await apps.OpenConversationAsync(Local("codex://threads/" + session, provider: "codex")) && launched[1].Family == "OpenAI.Codex_2p2nqsd0c76g0", "Codex links must target the registered Codex package");
+        Check(await apps.OpenConversationAsync(Local("codex://threads/" + session + "?hostId=remote-ssh-discovered:dev-box", provider: "codex")) && launched[2].Family == "OpenAI.Codex_2p2nqsd0c76g0", "Codex discovered SSH links must target the registered Codex package");
+        Check(await apps.OpenConversationAsync(Local("codex://threads/" + session + "?hostId=remote-ssh-codex-managed:host1", provider: "codex")) && launched[3].Family == "OpenAI.Codex_2p2nqsd0c76g0", "Codex managed SSH links must target the registered Codex package");
+        int resumes = 0;
+        bool terminalOpened = true;
+        Task<bool> Resume(string id)
+        {
+            Check(id == context, "Only the prepared context may request the terminal");
+            resumes++;
+            return Task.FromResult(terminalOpened);
+        }
+        EngineNavigationPlan Codex(string suffix) => Local("codex://threads/" + session + suffix, provider: "codex");
+        var discovered = Codex("?hostId=remote-ssh-discovered:dev-box");
+        var managed = Codex("?hostId=remote-ssh-codex-managed:host1");
+        Check(await apps.OpenConversationAsync(discovered, resumeCodexSsh: Resume) && resumes == 0,
+            "Desktop success must not also open a terminal");
         succeeds = false;
+        Check(await apps.OpenConversationAsync(discovered, resumeCodexSsh: Resume) && resumes == 1,
+            "Desktop refusal requests one terminal for the same SSH task");
+        throws = true;
+        Check(await apps.OpenConversationAsync(managed, resumeCodexSsh: Resume) && resumes == 2,
+            "A failed protocol activation can still resume a managed host");
+        throws = false;
+        installed = false;
+        Check(await apps.OpenConversationAsync(managed, resumeCodexSsh: Resume) && resumes == 3,
+            "Desktop may disappear between preparation and launch");
+        installed = true;
+        terminalOpened = false;
+        Check(!await apps.OpenConversationAsync(discovered, resumeCodexSsh: Resume) && resumes == 4,
+            "Two failed routes must leave the task unread");
+        foreach (var rejected in new[] { Codex(""), Codex("?hostId=durable"), Codex("?hostId=remote-control:dev"),
+            Codex("?hostId=remote-ssh-unknown:dev"), discovered with { Terminal = "e30=" }, Local(local) })
+            Check(!await apps.OpenConversationAsync(rejected, resumeCodexSsh: Resume) && resumes == 4,
+                "Only validated Codex SSH destinations can request a terminal");
         Check(!await apps.OpenConversationAsync(Local(local)) && pages.Count == 0, "A failed local open cannot fall back to an unrelated web chat");
         string cloud = "claude://code/project/chan_fixture123?thread=session_thread123", web = "https://claude.ai/code/project/chan_fixture123?thread=session_thread123";
         Check(await apps.OpenConversationAsync(Local(cloud, web)) && pages[^1].AbsoluteUri == web, "Cloud failure must fall back to the same project and thread");
@@ -40,6 +72,8 @@ internal static class ConversationApplicationChecks
         Check(!await apps.OpenConversationAsync(Local(cloud, "https://claude.ai/code/project/chan_another123")), "Cloud fallback must match its exact destination");
         Check(!await apps.OpenConversationAsync(Local("codex://threads//" + session, provider: "codex")), "Codex must reject extra path segments");
         Check(!await apps.OpenConversationAsync(Local("codex://threads/" + session + "?config=anything", provider: "codex")), "Codex navigation cannot pass configuration or prompts");
+        Check(!await apps.OpenConversationAsync(Local("codex://threads/" + session + "?hostId=remote-ssh-unknown:dev-box", provider: "codex")), "Codex must reject unknown SSH hostId prefixes");
+        Check(!await apps.OpenConversationAsync(Local("codex://threads/" + session + "?hostId=remote-ssh-discovered:../bad", provider: "codex")), "Codex must reject unsafe SSH hostId values");
         Check(launched.Count == before && pages.Count == browserBefore, "Rejected plans must not reach any OS launch callback");
         Check(await apps.OpenConversationAsync(new(context, "claude", "host", null, null, 12, 34)) && hosts.Count == 1, "An owner plan may activate its existing process instance");
         Check(!await apps.OpenConversationAsync(new(context, "claude", "host", local, null, 12, 34)), "An owner plan cannot contain an executable or URI");
@@ -86,10 +120,16 @@ internal static class ConversationApplicationChecks
         WindowsConversationApplication.Register([new EngineModule("antigravity", "automatic", true, true,
             Launch: new("antigravity", "Google", ["Programs/antigravity/Antigravity.exe"], null))]);
         int opens = 0;
+        var sshActivations = new List<string>();
+        bool? sshResult = true;
         var antigravity = new WindowsConversationApplication(_ => false, openApplication: provider =>
         {
             opens++;
             return Task.FromResult(provider == "antigravity");
+        }, activateAntigravitySshWindow: host =>
+        {
+            sshActivations.Add(host);
+            return Task.FromResult(sshResult);
         });
         var appOnly = new EngineNavigationPlan(context, "antigravity", "application", null, null, null, null);
         Check(await antigravity.OpenAsync(appOnly) && WindowsConversationApplication.CanOpenApplication("antigravity") &&
@@ -97,15 +137,77 @@ internal static class ConversationApplicationChecks
         foreach (var mixed in new[] { appOnly with { Url = "antigravity://chat/" + session }, appOnly with { WebUrl = web },
             appOnly with { Pid = 12 }, appOnly with { Started = 34 }, appOnly with { Terminal = "fixture" } })
             Check(!await antigravity.OpenAsync(mixed), "Antigravity accepted navigation arguments");
-        Check(opens == 1, "Only the argument-free application plan reaches the launcher");
+        Check(opens == 1 && sshActivations.Count == 0, "Only the argument-free application plan reaches the local launcher");
+
+        Check(WindowsConversationApplication.ValidSshHost("dev-box") && WindowsConversationApplication.ValidSshHost("user@lab.example"),
+            "Valid SSH host strings should be accepted");
+        foreach (string? invalidHost in new[] { null, "", "-oProxyCommand=x", "bad host", "a\nb" })
+            Check(!WindowsConversationApplication.ValidSshHost(invalidHost), "Invalid SSH host was accepted");
+        Check(WindowsConversationApplication.SelectAntigravitySshWindow(
+            new[] { (1, "Local Task"), (2, "Repo (SSH: dev-box-2)"), (3, "Repo (SSH: dev-box) extra"), (4, "Repo (SSH: DEV-BOX)"), (5, "Repo (SSH: dev-box)") },
+            "dev-box") == 5, "Exact case SSH window title must outrank case-insensitive and ignore non-suffix matches");
+        Check(WindowsConversationApplication.SelectAntigravitySshWindow(
+            new[] { (1, "Local Task"), (2, "(SSH: dev-box)") }, "dev-box") == 2,
+            "Exact '(SSH: host)' window title must match");
+        Check(WindowsConversationApplication.SelectAntigravitySshWindow(
+            new[] { (1, "Repo (SSH: Alice@lab)") }, "alice@lab") == null,
+            "A differently cased username is a different SSH account");
+        var accounts = new[] { (1, "Repo (SSH: Alice@lab)"), (2, "(SSH: alice@LAB)") };
+        Check(WindowsConversationApplication.SelectAntigravitySshWindow(accounts, "alice@lab") == 2 &&
+            WindowsConversationApplication.SelectAntigravitySshWindow(accounts, "Alice@lab") == 1 &&
+            WindowsConversationApplication.SelectAntigravitySshWindow(accounts, "lab") == null,
+            "Host case can vary only within the same explicit account");
+
+        Check(await antigravity.OpenAsync(appOnly with { SshHost = "dev-box" }) && sshActivations.Count == 1 && sshActivations[0] == "dev-box" && opens == 1,
+            "Antigravity SSH task activates matching SSH window without falling back to local launch");
+        sshResult = false;
+        Check(!await antigravity.OpenAsync(appOnly with { SshHost = "dev-box" }) && sshActivations.Count == 2 && opens == 1,
+            "A failed SSH window activation must stay failed and not open local Antigravity");
+        sshResult = null;
+        Check(await antigravity.OpenAsync(appOnly with { SshHost = "dev-box" }) && sshActivations.Count == 3 && opens == 2,
+            "When no matching SSH window is open, Antigravity falls back to opening the application");
+        Check(!await antigravity.OpenAsync(appOnly with { SshHost = "-oProxyCommand=x" }) && sshActivations.Count == 3 && opens == 2,
+            "Invalid SshHost on Antigravity plan must be rejected");
+        Check(!await workBuddy.OpenAsync(Local(workBuddyURL, provider: "workbuddy") with { SshHost = "dev-box" }) &&
+              !await apps.OpenConversationAsync(Local("codex://threads/" + session, provider: "codex") with { SshHost = "dev-box" }),
+            "Non-Antigravity plans must reject SshHost");
+
         var terminals = new List<(uint, ulong)>();
         var cli = new WindowsConversationApplication(_ => false, host: (pid, started) => { terminals.Add((pid, started)); return true; },
             openApplication: _ => Task.FromResult(false));
         var terminal = new EngineNavigationPlan(context, "antigravity", "host", null, null, 12, 34);
         Check(await cli.OpenAsync(terminal) && terminals.Count == 1 && WindowsConversationApplication.IsHostPlan(terminal),
             "An Antigravity CLI task opens the terminal running agy");
-        Check(!await cli.OpenAsync(terminal with { Url = "antigravity://chat/" + session }) && terminals.Count == 1,
-            "A terminal plan carries no link");
+        Check(!await cli.OpenAsync(terminal with { Url = "antigravity://chat/" + session }) &&
+              !await cli.OpenAsync(terminal with { SshHost = "dev-box" }) && terminals.Count == 1,
+            "A terminal plan carries no link or SSH host");
+
+        int sleeps = 0, restores = 0;
+        Check(WindowsConversationApplication.ActivateWindow(() => false, () => restores++, () => true, () => false, _ => sleeps++) &&
+            restores == 0 && sleeps == 0, "Visible window that focuses immediately needs no restore or wait");
+
+        int iconicTicks = 2;
+        bool focused = false;
+        Check(WindowsConversationApplication.ActivateWindow(() => iconicTicks > 0, () => restores++,
+            () => { if (iconicTicks <= 0) focused = true; return focused; }, () => focused,
+            _ => { sleeps++; iconicTicks--; }) && restores == 1 && sleeps == 2,
+            "Minimized window waits for async restore before confirming activation");
+
+        int settleTicks = 2;
+        Check(WindowsConversationApplication.ActivateWindow(() => false, () => restores++,
+            () => false, () => settleTicks <= 0, _ => { sleeps++; settleTicks--; }) && restores == 1 && sleeps == 4,
+            "Window that becomes foreground while settling counts as activated");
+
+        Check(!WindowsConversationApplication.ActivateWindow(() => true, () => restores++, () => false, () => false, _ => { }, restoreAttempts: 2, focusAttempts: 2, delayMs: 0),
+            "Window that never restores or gains foreground fails cleanly");
+        int waits = 0;
+        Check(!WindowsConversationApplication.ActivateWindow(() => true, () => { }, () => true, () => true, _ => waits++, restoreAttempts: 2)
+            && waits == 2, "Foreground alone cannot acknowledge a window that stays minimized");
+        Check(WindowsConversationApplication.ActivateWindow(() => waits < 4, () => { }, () => false, () => true, _ => waits++, restoreAttempts: 2)
+            && waits == 4, "Early foreground still waits for the last allowed restore tick");
+        bool minimized = false;
+        Check(!WindowsConversationApplication.ActivateWindow(() => minimized, () => { }, () => minimized = true, () => minimized,
+            _ => { }, focusAttempts: 1), "A window minimized during focus must not acknowledge the task");
         WindowsConversationApplication.Register(null);
     }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }

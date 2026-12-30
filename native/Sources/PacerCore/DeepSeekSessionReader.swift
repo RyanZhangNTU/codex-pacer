@@ -11,6 +11,7 @@ struct DeepSeekSessionReader {
     }
     struct Result: Sendable {
         var levels: [String: TaskContextLevel] = [:]
+        var gaps = Set<String>()
         var lines: [Line] = []
         var watchURLs: [URL] = []
         var available = false
@@ -83,7 +84,7 @@ struct DeepSeekSessionReader {
             guard budget > 0 else { result.caughtUp = false; break }
             guard var cursor = cursors[path] else { continue }
             let stamp = discovered[path]?.stamp ?? files.metadata(cursor.url, followingSymbolicLinks: true)
-            let (lines, read, more) = Self.readFrames(&cursor, metadata: stamp, budget: budget, files: files)
+            let (lines, read, more) = Self.readFrames(&cursor, metadata: stamp, budget: budget, files: files, gaps: &result.gaps)
             if cursor.isParent, let session = cursor.session {
                 let cache = home.appendingPathComponent("storages/session_projcache/sessions/session-" + session + ".json")
                 let stamp = files.metadata(cache)
@@ -106,11 +107,13 @@ struct DeepSeekSessionReader {
     }
 
     private static func readFrames(_ cursor: inout Cursor, metadata: PlatformFileMetadata?, budget: Int,
-                                   files: any PlatformFileSystem) -> (lines: [Line], read: Int, more: Bool) {
+                                   files: any PlatformFileSystem, gaps: inout Set<String>) -> (lines: [Line], read: Int, more: Bool) {
         guard let metadata, metadata.isRegularFile else { return ([], 0, false) }
         let size = metadata.size
         cursor.modified = metadata.modified
-        if size < cursor.offset { cursor.offset = 0; cursor.session = nil; cursor.baselineEnd = size }
+        if size < cursor.offset {
+            if let session = cursor.session { gaps.insert(session) }
+            cursor.offset = 0; cursor.session = nil; cursor.baselineEnd = size }
         guard size > cursor.offset else { return ([], 0, false) }
         let start = cursor.offset
         // One append is one frame. A frame larger than this pass's allowance
@@ -121,9 +124,15 @@ struct DeepSeekSessionReader {
             guard let read = try? files.read(cursor.url, offset: start, maximumBytes: count), !read.isEmpty, read.count <= count else { return ([], 0, false) }
             data = read
             do { output = try ZstdFrameDecoder.decode(data, maxLineBytes: DeepSeekSessionLog.maximumLineBytes) }
-            catch { cursor.offset = size; return ([], data.count, false) } // Not a Harness log; do not reread it each pass.
+            catch {
+                if let session = cursor.session { gaps.insert(session) }
+                cursor.offset = size; return ([], data.count, false)
+            } // Not a Harness log; do not reread it each pass.
             guard output.consumed == 0, UInt64(data.count) < remaining else { break }
-            if attempt == 1 { cursor.offset = size; return ([], data.count, false) }
+            if attempt == 1 {
+                if let session = cursor.session { gaps.insert(session) }
+                cursor.offset = size; return ([], data.count, false)
+            }
             count = Int(min(remaining, 64 << 20))
         }
         var lines: [Line] = []
@@ -142,6 +151,8 @@ struct DeepSeekSessionReader {
                 lines.append(Line(session: session, record: record, attaching: attaching))
             }
         }
+        if output.skippedFrames > 0 || output.truncatedLines > 0, let session = cursor.session,
+           start + UInt64(output.consumed) > cursor.baselineEnd { gaps.insert(session) }
         cursor.offset += UInt64(output.consumed)
         // A torn tail at the end of the file waits for its writer; bytes left
         // unread by this pass's allowance are more work.

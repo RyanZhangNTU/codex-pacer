@@ -274,7 +274,10 @@ extension AntigravityStore {
         guard Self.uuid(try metadata.string(5, limit: 64)) == parent, Self.uuid(try metadata.string(6, limit: 64)) == root else {
             return (nil, true)
         }
-        guard let spec = try metadata.message(8) else { return (SubagentDisplay(role: nil, typeName: nil), false) }
+        return (try Self.subagent(metadata), false)
+    }
+    static func subagent(_ metadata: AntigravityWire) throws -> SubagentDisplay {
+        guard let spec = try metadata.message(8) else { return SubagentDisplay(role: nil, typeName: nil) }
         var role: String?
         if let field = try spec.field(2), field.wireType == 2 {
             // Keep a long role's first 480 bytes, cut at a character boundary.
@@ -282,6 +285,6 @@ extension AntigravityStore {
             while !bytes.isEmpty, String(data: bytes, encoding: .utf8) == nil, field.range.count > bytes.count { bytes.removeLast() }
             role = String(data: bytes, encoding: .utf8)
         }
-        return (SubagentDisplay(role: role, typeName: try spec.string(1, limit: 48)), false)
+        return SubagentDisplay(role: role, typeName: try spec.string(1, limit: 48))
     }
 }

@@ -11,6 +11,26 @@ final class DeepSeekSoloPresentationTests: XCTestCase {
         XCTAssertNil(value.speed); XCTAssertNil(value.distribution); XCTAssertNil(value.week); XCTAssertTrue(value.budgets.isEmpty)
         XCTAssertEqual(value.todayText, "¥0.00")
     }
+    func testDollarDialAndBudgetKeepSmallTaskAmounts() throws {
+        var ledger = DeepSeekSpendLedger()
+        ledger.record(id: "r", at: now.addingTimeInterval(-60), cost: 0.04, costUSD: 0.006, task: "a")
+        ledger.record(id: "search", at: now.addingTimeInterval(-30), cost: 0.005, costUSD: 0.00075, task: "b")
+        let wallet = DeepSeekWallet(balance: .init(total: 8.4, alertBound: 9, capturedAt: now, source: .web, currency: .usd),
+            connected: true, ledger: ledger, now: now, budgets: .init(daily: 2), calendar: calendar)
+        XCTAssertEqual(wallet.state, .low)
+        XCTAssertEqual(wallet.today, 0.00675, accuracy: 1e-12)
+        XCTAssertEqual(wallet.hourly.reduce(0, +), wallet.today, accuracy: 1e-12)
+        XCTAssertEqual(wallet.recentSpend, wallet.today, accuracy: 1e-12)
+        XCTAssertTrue(DeepSeekDialPresentation(wallet: wallet, at: now).accessibilityLabel.contains("$8.40"))
+        let value = DeepSeekSoloPresentation(wallet: wallet, at: now)
+        XCTAssertEqual(value.todayText, "$0.01")
+        XCTAssertEqual(value.budgets.first?.whole, "$1")
+        XCTAssertEqual(value.budgets.first?.spentText, "$0.01 / $2.00")
+        XCTAssertEqual(value.distribution?.parts.map(\.amountText), ["$0.006", "<$0.001"])
+        XCTAssertEqual(value.speed?.rateText, L10n.text("deepseek.rate", "<$0.001"))
+        XCTAssertEqual(DeepSeekBudgets.suggested(averageDaily: wallet.averageDaily, currency: .usd), .init(daily: 1, weekly: 2))
+    }
+
     func testDistributionKeepsTwoTasksRestAndAccountDifferenceButNeverEncodesTaskIDs() throws {
         var ledger = DeepSeekSpendLedger()
         for (index, cost) in [6.0, 3, 1, 2].enumerated() {

@@ -38,7 +38,7 @@ public partial class App : Application
     private string? demoAlert;
     private bool demoAlertHold;
     private bool demoAlertSound;
-    private bool demoSubagents, demoCodexWindows, demoAntigravity, demoAntigravityGuide;
+    private bool demoSubagents, demoUSD, demoCodexWindows, demoAntigravity, demoAntigravityGuide;
     private readonly HashSet<string> shownProgressApprovals = new(StringComparer.Ordinal);
     private readonly HashSet<string> shownMissedConversations = new(StringComparer.Ordinal);
     private string? demoPreferencesFile;
@@ -92,6 +92,7 @@ public partial class App : Application
         demoAntigravityGuide = e.Args.Contains("--demo-antigravity-guide");
         demo = demoAntigravity || demoAntigravityGuide || e.Args.Contains("--demo");
         demoSubagents = demo && e.Args.Contains("--demo-subagents");
+        demoUSD = demo && e.Args.Contains("--demo-usd");
         demoCodexWindows = demo && e.Args.Contains("--demo-codex-windows");
         int alertIndex = Array.IndexOf(e.Args, "--demo-alert");
         if (demo && alertIndex >= 0 && alertIndex + 1 < e.Args.Length &&
@@ -122,6 +123,15 @@ public partial class App : Application
         bool referenceFixture = e.Args.Contains("--reference-fixture");
         if (referenceFixture && !demo) throw new ArgumentException("Reference fixtures require demo mode.");
         bool kernelTimeFixture = referenceFixture && e.Args.Contains("--kernel-time-fixture");
+        string? historyFixture = null;
+        int historyIndex = Array.IndexOf(e.Args, "--history-fixture");
+        if (historyIndex >= 0)
+        {
+            // The engine refuses a folder inside a real agent home or Pacer's own data.
+            if (!referenceFixture || historyIndex + 1 >= e.Args.Length || !Path.IsPathFullyQualified(e.Args[historyIndex + 1]))
+                throw new ArgumentException("A History fixture requires reference inputs and an absolute folder.");
+            historyFixture = e.Args[historyIndex + 1];
+        }
         // Bitmap-only reference exports cannot sample another native HWND.
         // Material acceptance uses protected desktop captures in BackdropTests.
         if (referenceFixture) preferences = preferences with { IslandAppearance = "classic" };
@@ -159,7 +169,7 @@ public partial class App : Application
         int paneIndex = Array.IndexOf(e.Args, "--settings-pane");
         if (paneIndex >= 0)
         {
-            if (!demo || !captureSettings || paneIndex + 1 >= e.Args.Length || e.Args[paneIndex + 1] is not ("overview" or "history" or "general" or "appearance" or "appearance.position" or "position" or "showExpand" or "collapseExpand" or "layout" or "collapsed" or "collapsedBar" or "expandedPanel" or "codex" or "claude" or "deepseek" or "modules" or "harness.workbuddy" or "harness.workbuddy-ai" or "harness.antigravity" or "notifications" or "reminders" or "remote" or "about" or "support"))
+            if (!demo || !captureSettings || paneIndex + 1 >= e.Args.Length || e.Args[paneIndex + 1] is not ("overview" or "history" or "tasks" or "stats" or "quota" or "general" or "appearance" or "appearance.position" or "position" or "showExpand" or "collapseExpand" or "layout" or "collapsed" or "collapsedBar" or "expandedPanel" or "codex" or "claude" or "deepseek" or "modules" or "harness.workbuddy" or "harness.workbuddy-ai" or "harness.antigravity" or "notifications" or "reminders" or "remote" or "about" or "support"))
                 throw new ArgumentException("Settings pane fixtures require a supported demo preview.");
         }
         if (capture >= 0 && (!demo || capture + 1 >= e.Args.Length || !Path.IsPathFullyQualified(e.Args[capture + 1])))
@@ -339,9 +349,18 @@ public partial class App : Application
             async link =>
             {
                 var plan = await engine.QueryAsync<EngineNavigationPlan>("prepareActivityOpen", new { context = link.Context });
-                if (quitting || !settingsSession.Current.SystemNotifications || plan.Context != link.Context || plan.Provider != link.Provider ||
-                    !await applications.OpenConversationAsync(plan, context => engine.QueryAsync<bool>("activateActivityHost", new { context }))) return false;
-                await engine.SendAsync("completeActivityOpen", new { context = link.Context }); return true;
+                bool Current() => !quitting && settingsSession.Current.SystemNotifications;
+                bool opened = false;
+                try
+                {
+                    opened = Current() && plan.Context == link.Context && plan.Provider == link.Provider &&
+                        await applications.OpenConversationAsync(plan, engine, Current);
+                    return opened;
+                }
+                finally
+                {
+                    await engine.SendAsync(opened ? "completeActivityOpen" : "cancelActivityOpen", new { context = link.Context });
+                }
             },
             provider => { Dispatcher.Invoke(() => OpenProviderSettings(provider)); return true; },
             () => WindowsConversationApplication.OpenApplicationAsync("antigravity"));
@@ -414,7 +433,8 @@ public partial class App : Application
             }
             await engine.StartAsync(executable, demo, language, configuration: preferences.EngineConfiguration(), referenceFixture: referenceFixture,
                 claudeRuntimeRoot: runtimeRoot, codexProgressRuntimeRoot: codexProgressRuntimeRoot, crashLog: crashLog, demoSubagents: demoSubagents, demoAlert: demoAlert, demoAlertSound: demoAlertSound,
-                demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, kernelTimeFixture: kernelTimeFixture, demoCodexWindows: demoCodexWindows);
+                demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, kernelTimeFixture: kernelTimeFixture, demoCodexWindows: demoCodexWindows, historyFixture: historyFixture, demoUSD: demoUSD);
+            if (updates != null) await updates.LoadSavedPricingAsync();
             ShellProjection.Ready();
             engineReady.TrySetResult();
             engineReadyTicks = Environment.TickCount64;
@@ -440,6 +460,8 @@ public partial class App : Application
                 {
                     OpenSettings(); await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
                     await settings!.WaitForSourceInspectionAsync();
+                    await settings!.HistoryOpening;
+                    if (settings!.CurrentHistoryPage is { } page) await page.Work;
                     settings!.CapturePreview(e.Args[capture + 1]);
                 }
                 else
@@ -556,6 +578,7 @@ public partial class App : Application
             start.ArgumentList.Add("--demo"); start.ArgumentList.Add("--language");
             start.ArgumentList.Add(preferences.Language == "system" ? (CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" ? "zh-Hans" : "en") : preferences.Language);
             if (demoSubagents) start.ArgumentList.Add("--demo-subagents");
+            if (demoUSD) start.ArgumentList.Add("--demo-usd");
             if (demoCodexWindows) start.ArgumentList.Add("--demo-codex-windows");
             if (demoAlert != null) { start.ArgumentList.Add("--demo-alert"); start.ArgumentList.Add(demoAlert); }
             if (demoAlertHold) start.ArgumentList.Add("--demo-alert-hold");

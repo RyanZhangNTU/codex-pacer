@@ -23,14 +23,151 @@ final class IslandMoveTests: XCTestCase {
 
     /// AppKit can run the panel and its drag handlers in a headless test session.
     private final class TestScreen: NSScreen {
-        override var frame: NSRect { NSRect(x: 0, y: 0, width: 1280, height: 800) }
+        var secondary = false
+        override var frame: NSRect { NSRect(x: secondary ? -1280 : 0, y: 0, width: 1280, height: 800) }
         override var visibleFrame: NSRect { frame }
-        override var localizedName: String { "Test display" }
+        override var localizedName: String { secondary ? "Left" : "Test display" }
         override var safeAreaInsets: NSEdgeInsets { NSEdgeInsets() }
         override var maximumFramesPerSecond: Int { 0 }
-        override var deviceDescription: [NSDeviceDescriptionKey: Any] { [:] }
+        override var deviceDescription: [NSDeviceDescriptionKey: Any] {
+            secondary ? [NSDeviceDescriptionKey("NSScreenNumber"): NSNumber(value: 987654)] : [:]
+        }
         override func isEqual(_ object: Any?) -> Bool { self === object as AnyObject? }
         override var hash: Int { ObjectIdentifier(self).hashValue }
+    }
+
+    func testPointerDisplayResolution() {
+        let main = TestScreen(), left = TestScreen()
+        left.secondary = true
+        let screens = [main, left], point = CGPoint(x: -1, y: 30)
+        XCTAssertEqual(DisplayIdentity.following(point, among: screens, current: 0, held: false), left)
+        XCTAssertEqual(DisplayIdentity.following(point, among: screens, current: 0, held: true), main)
+        XCTAssertEqual(DisplayIdentity.following(nil, among: screens, current: 987654, held: false), left)
+        XCTAssertEqual(DisplayIdentity.following(point, among: [main], current: 987654, held: true), main)
+        XCTAssertEqual(DisplayIdentity.following(CGPoint(x: 300, y: main.frame.maxY), among: screens, current: 987654, held: false), main,
+                       "The menu bar's top edge is still this display")
+        XCTAssertNil(DisplayIdentity.following(point, among: [], current: nil, held: false))
+    }
+
+    func testFollowPointerSamplesOnlyDesktopEventsAndRestoresEachPlace() async throws {
+        let (model, defaults, name, directory) = try fixture()
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        model.close()
+        let main = TestScreen(), left = TestScreen()
+        left.secondary = true
+        var screens = [main, left]
+        let here = CGPoint(x: 300, y: 400), there = CGPoint(x: -500, y: 400)
+        var pointer = there, reads = 0
+        let spot = IslandPlacement(edge: .bottom, x: 0.3, y: 1)
+        var memory = IslandScreenMemory()
+        memory.remember(.init(mode: .floating, placement: spot), for: DisplayIdentity.key(left, among: screens),
+                        name: left.localizedName, at: Date())
+        memory.save(to: defaults)
+        let controller = PanelController(model: model, screens: { screens }, pointerLocation: { reads += 1; return pointer },
+                                         makeDisplayLink: { _, _, _ in nil })
+        defer { controller.stop() }
+        let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.title == "Codex Pacer" && $0.isVisible })
+        controller.followPointer()
+        XCTAssertFalse(model.followsPointer)
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(model.currentDisplayName, main.localizedName)
+        defaults.set("followPointer", forKey: "displaySelection")
+        controller.layout()
+        XCTAssertEqual(model.currentDisplayName, left.localizedName)
+        XCTAssertEqual(IslandPlacement.load(from: defaults), spot)
+        XCTAssertLessThan(panel.frame.maxX, 0)
+        pointer = here
+        controller.layout()
+        XCTAssertEqual(model.currentDisplayName, left.localizedName, "An ordinary layout never follows motion")
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: here, modifierFlags: [],
+            timestamp: 1, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        NSApplication.shared.sendEvent(click)
+        XCTAssertEqual(model.currentDisplayName, main.localizedName)
+        XCTAssertGreaterThan(panel.frame.minX, 0)
+        XCTAssertNil(IslandPlacement.load(from: defaults))
+        let workspace = NSWorkspace.shared.notificationCenter
+        for event in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,
+                      NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            pointer = pointer == here ? there : here
+            workspace.post(name: event, object: nil)
+            let expected = pointer == here ? main : left
+            try await TestWait.until { model.currentDisplayName == expected.localizedName }
+            XCTAssertEqual(IslandPlacement.load(from: defaults), expected == left ? spot : nil)
+        }
+        pointer = there
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        try await TestWait.until { model.currentDisplayName == left.localizedName }
+        pointer = CGPoint(x: 0, y: -100)
+        controller.followPointer()
+        XCTAssertEqual(model.currentDisplayName, left.localizedName)
+        screens = [main]
+        let before = reads
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        try await TestWait.until { model.currentDisplayName == main.localizedName }
+        controller.followPointer()
+        XCTAssertEqual(reads, before)
+        defaults.set(false, forKey: IslandScreenMemory.enabledKey)
+        screens = [main, left]
+        pointer = there
+        controller.layout(animated: false, checkPointer: true)
+        XCTAssertEqual(model.currentDisplayName, left.localizedName)
+        XCTAssertNil(IslandPlacement.load(from: defaults), "Both displays share the main display's place")
+        XCTAssertNil(defaults.object(forKey: "displayID"))
+        XCTAssertNil(defaults.object(forKey: "displayUUID"))
+        await model.shutdown()
+    }
+
+    func testFollowPointerHoldsPanelDragAndAlertUntilRelease() async throws {
+        let (model, defaults, name, directory) = try fixture()
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        model.close()
+        IslandDisplayMode.floating.save(to: defaults)
+        defaults.set("followPointer", forKey: "displaySelection")
+        let main = TestScreen(), left = TestScreen()
+        left.secondary = true
+        let here = CGPoint(x: 300, y: 400), there = CGPoint(x: -500, y: 400)
+        var pointer = here
+        let controller = PanelController(model: model, screens: { [main, left] }, pointerLocation: { pointer },
+                                         mediaTime: { 0 }, makeDisplayLink: { _, _, _ in nil })
+        defer { controller.stop() }
+        for pinned in [false, true] {
+            model.pinned = pinned
+            model.setExpanded(true)
+            let before = model.currentDisplayName
+            pointer = pointer == here ? there : here
+            controller.followPointer()
+            XCTAssertEqual(model.currentDisplayName, before)
+            model.close()
+            XCTAssertEqual(model.currentDisplayName, pointer == here ? main.localizedName : left.localizedName)
+        }
+        model.scheduleAlertWork = { _, _ in }
+        pointer = there
+        model.observeAttentionRequests([PendingAttentionRequest(id: "follow", threadID: "019a0000-0000-7000-8000-000000000001",
+            sourceHostID: nil, sourceName: nil, kind: .approval, detectedAt: model.now)])
+        XCTAssertEqual(model.currentDisplayName, left.localizedName)
+        controller.advanceMotion(to: 1)
+        XCTAssertTrue(model.alertHasLanded)
+        let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.title == "Codex Pacer" && $0.isVisible })
+        XCTAssertLessThan(panel.frame.maxX, 0)
+        pointer = here
+        controller.followPointer()
+        XCTAssertEqual(model.currentDisplayName, left.localizedName)
+        model.dismissAlert()
+        XCTAssertEqual(model.currentDisplayName, main.localizedName)
+        XCTAssertGreaterThan(panel.frame.minX, 0)
+        pointer = there
+        model.onBeginMove?(CGPoint(x: 0.5, y: 0.5))
+        XCTAssertTrue(model.islandMoving)
+        controller.followPointer()
+        XCTAssertEqual(model.currentDisplayName, main.localizedName)
+        model.onEndMoveGesture?()
+        XCTAssertEqual(model.currentDisplayName, left.localizedName)
+        let dropped = try XCTUnwrap(IslandPlacement.load(from: defaults))
+        XCTAssertEqual(IslandScreenMemory.load(from: defaults).place(for: DisplayIdentity.key(left, among: [main, left]))?.placement, dropped)
+        XCTAssertTrue(model.followsPointer)
+        XCTAssertNil(defaults.object(forKey: "displayID"))
+        XCTAssertNil(defaults.object(forKey: "displayUUID"))
+        await model.shutdown()
     }
 
     func testHiddenFramesAndFeedbackKeepTheTopEdgeAndCameraCenter() {

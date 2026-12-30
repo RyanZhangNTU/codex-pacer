@@ -1,5 +1,27 @@
 # Changelog
 
+## 5.0.0
+
+- Mac and Windows: A new **Overview**. Every running task shows this turn's time, tokens, API value and share of your weekly quota, its speed, model and effort, its project and server, and what it is doing or waiting for. The subagents and Codex runs that work for it are listed below. Today's usage is at the top, and what is left of each quota and the tasks that ended last are at the bottom.
+- Mac and Windows: A new **Tasks** page keeps the time, tokens, API value, quota used and speed of each Codex, Claude Code, Antigravity, WorkBuddy and DeepSeek task, including tasks on SSH hosts, in WSL and Codex for Claude runs. Search, filter and sort them. Open a task to see its requests, tools and subagents, or to watch it while it runs. **Export CSV…** saves the list.
+- Mac and Windows: A new **Stats** page charts tokens, API value, quota, task time and cache hits over the last 7 days, a month or a year, by service, model, project or source. It also shows each model's typical speed and time to first token. Fast and Ultrafast mode are marked with bolts and counted apart.
+- Mac and Windows: **History** is now **Quota**. It adds the last 24 hours, the last week's 5-hour windows and past cycles, and estimates what the weekly limits of Codex, Claude and Antigravity are worth at API prices and how many tokens they cover.
+- Mac and Windows: In **General → History**, import earlier records, choose how long to keep them (one year by default) or clear them. Records stay on this computer and hold no conversation text, titles or commands.
+- Mac and Windows: The model list and API prices stay current without an app update while automatic update checks are on.
+- Mac and Windows: Choose **No Limit** in **Settings → Collaboration** to let Claude start more than four Codex runs at once.
+- Mac and Windows: When Codex asks to use an app, Pacer reminds you like it does for other approvals. A second approval in the same turn gets its own reminder, and Codex tasks on SSH hosts that wait for you are recognized sooner.
+- Mac and Windows: **Position & Expand → Display → Follow Pointer** moves the island to the display you're using ([#389](https://github.com/RyanZhangNTU/codex-pacer/issues/389)).
+- Mac and Windows: DeepSeek accounts billed in US dollars show their balance, spend, budgets and reminders in dollars ([#369](https://github.com/RyanZhangNTU/codex-pacer/issues/369)).
+- Mac and Windows: DeepSeek spend no longer counts web searches that DeepSeek doesn't charge for, and peak hours follow China's 2027 public holidays.
+- Mac and Windows: DeepSeek budgets and reminders keep decimal amounts as you type them.
+- Mac and Windows: Antigravity tasks on SSH hosts show their model and effort, and Antigravity tasks and quota no longer drop out for a moment when one request is cancelled.
+- Mac and Windows: A WorkBuddy task that waits for your approval keeps its reminder when another tool finishes first. Tasks from the evening before no longer go missing when daylight saving time starts or ends.
+- Mac and Windows: Claude Code's context circle is right again after you change or clear `/autocompact`.
+- Mac: Task icons and quota rings no longer turn upside down.
+- Windows: Pop-up alerts no longer show as an empty dark rectangle, and the island's text and icons no longer disappear behind its glass.
+- Windows: Click a Codex task on an SSH host to open it in Codex Desktop. Clicking an Antigravity task on an SSH host brings its window to the front.
+- Windows: Tasks in WSL show the name of their distribution.
+
 ## 4.11.0
 
 - Mac and Windows: Choose **Menu Bar** on Mac or **Taskbar** on Windows in **Settings → Position & Expand**. Click a Pacer icon to see tasks and quota. Both start with **Separate Icons**. In **Settings → Layout**, choose what to show or switch to **One Icon** to save space.

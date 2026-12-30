@@ -18,6 +18,29 @@ final class SettingsWindowTests: XCTestCase {
         return window
     }
 
+    func testDisplayChoiceKeepsMainDisplayForOlderVersions() throws {
+        let suite = testDefaultsName("SettingsWindowTests.display")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let choices = SettingsPositionPane.displayOptions
+        XCTAssertEqual(choices.map { $0.0 }, [0, DisplayIdentity.followPointer] + NSScreen.screens.map(DisplayIdentity.number))
+        XCTAssertEqual(choices[1].1, L10n.text("settings.follow_pointer"))
+        XCTAssertEqual(DisplayIdentity.choice(in: defaults), 0)
+        defaults.set("former", forKey: "displayUUID")
+        defaults.set(123, forKey: "displayID")
+        DisplayIdentity.choose(DisplayIdentity.followPointer, in: defaults)
+        XCTAssertEqual(defaults.integer(forKey: "displayID"), 0)
+        XCTAssertNil(defaults.string(forKey: "displayUUID"))
+        defaults.set(true, forKey: "showInFullscreen")
+        XCTAssertEqual(DisplayIdentity.choice(in: defaults), DisplayIdentity.followPointer)
+        DisplayIdentity.choose(0, in: defaults)
+        XCTAssertEqual(DisplayIdentity.choice(in: defaults), 0)
+        DisplayIdentity.choose(DisplayIdentity.followPointer, in: defaults)
+        DisplayIdentity.choose(123, in: defaults)
+        XCTAssertEqual(DisplayIdentity.choice(in: defaults), 123)
+        XCTAssertNil(defaults.string(forKey: "displaySelection"))
+    }
+
     func testSettingsPositionLinksEveryModeToTheBarEditor() async throws {
         let suite = testDefaultsName("SettingsWindowTests.position")
         defer { removeTestDefaults(suite) }
@@ -307,6 +330,39 @@ final class SettingsWindowTests: XCTestCase {
         try await press(L10n.text("whats_new.open_settings_label", L10n.text("whats_new.alert_sound")))
         XCTAssertEqual(destination, .page(.notifications))
         await model.shutdown()
+    }
+
+    func testHistoryHighlightsNameAndOpenTheirPages() async throws {
+        let releases = WhatsNew.pending(current: "5.0.0", seen: "4.11.0")
+        var destination: SettingsDestination?
+        let note = WhatsNewView(version: "5.0.0", releases: releases, launchAtLogin: .init(demo: true), onOpenPane: { destination = $0 }, onDone: {})
+        let host = NSHostingView(rootView: note.environment(\.accessibilityEnabled, true))
+        let size = host.fittingSize
+        XCTAssertLessThanOrEqual(size.height, 640)
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -3000, y: 0), size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        func press(_ title: String) async throws {
+            let button = try XCTUnwrap(accessibilityElements(in: host).first { $0.accessibilityLabel?() == title }, title)
+            XCTAssertEqual(button.accessibilityPerformPress?(), true)
+            try await Task.sleep(for: .milliseconds(200))
+            host.layoutSubtreeIfNeeded()
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        try saveGuideRender(host, "note-5.0")
+        for pane in [SettingsPane.overview, .stats, .quota] {
+            try await press(pane.title)
+            XCTAssertEqual(destination, .page(pane))
+        }
+        for item in releases.flatMap(\.items) {
+            try await press(L10n.text("main.info", L10n.text(item.titleKey)))
+            XCTAssertTrue(accessibilityValues(.staticText, in: host).contains(L10n.text(item.detailKey)))
+        }
+        XCTAssertLessThanOrEqual(host.fittingSize.height, 640)
+        try saveGuideRender(host, "note-5.0-info")
     }
 
     func testMenuBarHighlightInHelpOnlyLinksToSettings() async throws {

@@ -454,10 +454,8 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         XCTAssertEqual(state.taskGroups().first?.delegations.map(\.id), [worker.id])
     }
 
-    /// A Claude task shows every running run and the most recent ended ones,
-    /// three lines at most; older ended runs fold into one line. Its chip
-    /// counts only the runs still running. A run the ledger says ended shows
-    /// that ending even when Codex's thread never said so, as after a stop.
+    /// Recent endings fill unused lines. The chip counts only live runs.
+    /// The ledger can end a run even when Codex never said so, as after a stop.
     func testRunLinesStayWithinTheLimitAndOlderEndedRunsFold() throws {
         let claude = DemoScenario.claudeTask(stage: .thinking, at: now)
         func ledger(_ number: Int, _ status: ClaudeCodexDelegation.Status, ended: Bool = true) -> CodexDelegationLink {
@@ -477,6 +475,7 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         state.reconcile(at: now, retention: 300, visibility: visible)
         var row = try XCTUnwrap(state.presentation(at: now).rows.first)
         XCTAssertEqual(row.delegations.map(\.title), ["Run 3", "Run 4", "Run 5"], "The running run and the two most recent ended ones, oldest first")
+        XCTAssertEqual(row.islandDelegations.map(\.title), ["Run 3", "Run 4", "Run 5"])
         XCTAssertEqual(row.foldedDelegations, .init(ended: 2, failed: 0, stopped: 0))
         XCTAssertEqual(row.foldedDelegations?.text, L10n.text("delegation.folded", 2))
         XCTAssertEqual(row.delegatedCount, 1, "The chip counts the runs still running")
@@ -494,7 +493,7 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         XCTAssertEqual(silent.phase, .interrupted)
         XCTAssertEqual(TaskSymbol.symbol(for: silent), .interrupted)
 
-        // Running runs always show, up to the four allowed at once; every ended run folds behind them.
+        // Overview keeps every live run. The island folds newer runs and every ending.
         let busy = (6...9).map { run($0) }
         state.localActivities = runs + busy
         state.codexDelegations.merge(zip(busy.map(\.id), (6...9).map { ledger($0, .running, ended: false) })) { _, new in new }
@@ -505,6 +504,9 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         XCTAssertEqual(row.foldedDelegations, .init(ended: 4, failed: 1, stopped: 1))
         XCTAssertEqual(row.foldedDelegations?.text, L10n.text("delegation.folded_failed", 4, 1), "A failure is never folded away unsaid")
         XCTAssertEqual(row.delegatedCount, 5)
+        XCTAssertEqual(row.islandDelegations.map(\.title), ["Run 5", "Run 6", "Run 7"])
+        XCTAssertEqual(row.islandDelegationsFolded, L10n.language == .english
+            ? "2 more running · 4 more ended · 1 failed" : "另有 2 个运行中 · 4 个已结束 · 1 个失败")
         XCTAssertEqual(ActivityTaskRowPresentation.FoldedDelegations(ended: 2, failed: 0, stopped: 1).text, L10n.text("delegation.folded_ended", 2),
                        "A stopped run ended on purpose: no failure, but not finished either")
 
@@ -512,6 +514,49 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         let counted = try XCTUnwrap(state.presentation(at: now, options: .init(showsDelegationRows: false)).rows.first)
         XCTAssertTrue(counted.delegations.isEmpty); XCTAssertNil(counted.foldedDelegations)
         XCTAssertEqual(counted.delegatedCount, 5)
+        XCTAssertNil(counted.islandDelegationsFolded)
+    }
+
+    func testIslandKeepsStopOnTheLongestRunningJobsWhenMoreThanFourAreLive() throws {
+        let claude = DemoScenario.claudeTask(stage: .thinking, at: now)
+        var state = ActivityApplicationState()
+        state.replaceHarness(.claude, with: .init(activities: [claude]))
+        func start(_ numbers: ClosedRange<Int>) -> ActivityTaskPresentation {
+            for number in numbers.reversed() {
+                let activity = run(number)
+                state.localActivities.append(activity)
+                state.codexDelegations[activity.id] = .init(parentID: claude.id, label: "Run \(number)", mode: .task,
+                    write: false, worktree: false, status: .running, started: now.addingTimeInterval(Double(number) - 60),
+                    directory: FileManager.default.temporaryDirectory.appendingPathComponent("pacer-run-\(number)"))
+            }
+            state.reconcile(at: now, retention: 300, visibility: visible)
+            return state.presentation(at: now)
+        }
+        let four = try XCTUnwrap(start(1...4).rows.first)
+        XCTAssertEqual(four.islandDelegations.map(\.title), ["Run 1", "Run 2", "Run 3", "Run 4"])
+        XCTAssertTrue(four.islandDelegations.allSatisfy(\.canStopDelegation))
+        XCTAssertNil(four.islandDelegationsFolded)
+
+        let five = try XCTUnwrap(start(5...5).rows.first)
+        XCTAssertEqual(five.islandDelegations.map(\.title), ["Run 1", "Run 2", "Run 3"])
+        XCTAssertEqual(five.islandDelegationsFolded, L10n.text("overview.more_running", 2))
+
+        let presentation = start(6...20)
+        let crowded = try XCTUnwrap(presentation.rows.first)
+        XCTAssertEqual(crowded.delegations.count, 20)
+        XCTAssertEqual(crowded.delegatedCount, 20)
+        XCTAssertEqual(presentation.header(symbol: \.rawValue).delegatedRunning, 20)
+        XCTAssertEqual(crowded.islandDelegations.map(\.title), ["Run 1", "Run 2", "Run 3"])
+        XCTAssertEqual(crowded.islandDelegationsFolded, L10n.text("overview.more_running", 17))
+
+        let finished = run(2, ended: true)
+        let index = try XCTUnwrap(state.localActivities.firstIndex { $0.id == finished.id })
+        state.localActivities[index] = finished
+        state.reconcile(at: now, retention: 300, visibility: visible)
+        let next = try XCTUnwrap(state.presentation(at: now).rows.first)
+        XCTAssertEqual(next.islandDelegations.map(\.title), ["Run 1", "Run 3", "Run 4"])
+        XCTAssertTrue(next.islandDelegations.allSatisfy(\.canStopDelegation))
+        XCTAssertEqual(next.islandDelegationsFolded, L10n.text("delegation.running_finished", 16, 1))
     }
 
     func testRunsLeaveWithTheirLedgerEntryOrTheirClaudeTask() {
@@ -863,6 +908,56 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
+    func testRunnerNoLimitStillChecksWritersAndQuota() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try XCTUnwrap(ClaudeCodexDelegation.runnerScript()).write(to: root.appendingPathComponent("runner.py"))
+        let checks = #"""
+        import json, os, sys, time
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from pathlib import Path
+        root = Path.cwd()
+        os.environ.update(CLAUDE_PID='', CLAUDE_CODE_SESSION_ID='fixture', CODEX_HOME=str(root / 'codex'))
+        sys.path.insert(0, str(root))
+        import runner as r
+        r.resolve_codex = lambda: [sys.executable, '-S', '-c', 'import sys; sys.stdin.buffer.read()']
+        owner = dict(pid=os.getpid())
+        folder = r.toplevel(str(root)) or str(root)
+        for i in range(20):
+            entry = r.session_dir('other' if i < 10 else r.SESSION) / str(i)
+            entry.mkdir(parents=True)
+            r.save(dict(dir=str(entry), created=time.time(), status='running', owner=owner, runner=owner,
+                        write=i == 0, root=folder if i == 0 else None))
+        assert len(r.all_running()) == 20
+
+        def start(limit, access, refusal=None):
+            r.CONFIG.write_text(json.dumps(dict(maxConcurrent=limit, quotaFloor=10, sandbox='workspace-write')))
+            with redirect_stderr(StringIO()) as errors, redirect_stdout(StringIO()):
+                try:
+                    result = r.run_job(r.parse([access, 'brief']))
+                except SystemExit as error:
+                    assert error.code == 4 and refusal and refusal in errors.getvalue(), errors.getvalue()
+                else:
+                    assert refusal is None and result == 0, refusal
+
+        for limit in (3, 4, 99, -1, False, '0', None):
+            start(limit, '--read-only', '20 Codex run(s) are already running')
+        start(0, '--read-only')
+        start(0, '--write', 'already changing files')
+        r.QUOTA.write_text(json.dumps(dict(remainingPercent=9, at=time.time())))
+        start(0, '--read-only', 'below the 10%')
+        assert len(r.all_running()) == 20
+        """#
+        let process = Process()
+        process.arguments = ["-S", "-c", checks]; process.currentDirectoryURL = root
+        let fixture = try PythonFixture.prepare(process)
+        defer { fixture.remove() }
+        try process.run(); process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
     func testRunnerAdmissionReviewAndWorktreeLifecycle() throws {
         #if os(Windows)
         throw XCTSkip("This integration fixture uses a POSIX shell executable and sends SIGTERM to the runner.")
@@ -1180,6 +1275,23 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         }
     }
 
+    func testConcurrencyChoicesRoundTripAndDamageKeepsTheDefaultLimit() throws {
+        typealias Settings = ClaudeCodexDelegation.Settings
+        XCTAssertEqual(Settings.concurrencyChoices, [1, 2, 3, 4, 0])
+        XCTAssertEqual(Settings().maxConcurrent, 3)
+        for limit in Settings.concurrencyChoices {
+            let data = Settings(maxConcurrent: limit).data()
+            XCTAssertEqual(ClaudeCodexDelegation.settings(data)?.maxConcurrent, limit)
+        }
+        for damaged in ["-1", "5", "false", "null", #""0""#] {
+            let data = Data(#"{"maxConcurrent":\#(damaged),"memory":true}"#.utf8)
+            let settings = try XCTUnwrap(ClaudeCodexDelegation.settings(data))
+            XCTAssertEqual(settings.maxConcurrent, 3, damaged)
+            XCTAssertTrue(settings.memory)
+            XCTAssertEqual(ClaudeCodexDelegation.settings(settings.data())?.maxConcurrent, 3)
+        }
+    }
+
     func testSettingsSwitchQuotaAndRunnerCommand() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-delegation-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -1250,7 +1362,7 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         var ended = link; ended = CodexDelegationLink(parentID: link.parentID, label: link.label, mode: link.mode, write: true, worktree: false,
             status: .ok, started: link.started, reference: link.reference)
         ended.ended = now; ended.commands = 7; ended.changedFiles = 2; ended.usage = .init(input: 52_311, cached: 40_960, output: 2_210)
-        let lines = ActivityTaskRowPresentation.delegationDetail(ended, activity: codex, phase: .completed, model: "Astra 6.2", effort: "Low", at: now)
+        let lines = ActivityTaskRowPresentation.delegationDetail(ended, activity: codex, phase: .completed, model: "Astra 6.2", effort: "Low", speed: .standard, at: now)
         let values = Dictionary(uniqueKeysWithValues: lines.map { ($0.label, $0.value) })
         XCTAssertEqual(values[L10n.text("delegation.detail.result")], L10n.text("delegation.status.ok"))
         XCTAssertEqual(values[L10n.text("delegation.detail.work")], L10n.text("delegation.detail.commands", 7) + " · " + L10n.text("delegation.detail.files", 2))

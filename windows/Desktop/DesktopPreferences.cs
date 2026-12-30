@@ -78,6 +78,8 @@ internal sealed record DesktopPreferences
     public string DeepSeekBalanceSource { get; init; } = "automatic";
     public double? DeepSeekDailyBudget { get; init; }
     public double? DeepSeekWeeklyBudget { get; init; }
+    public double? DeepSeekDailyBudgetUSD { get; init; }
+    public double? DeepSeekWeeklyBudgetUSD { get; init; }
     public string DeepSeekRingPeriod { get; init; } = "day";
     public string DeepSeekSpeedSource { get; init; } = "local";
     public bool DeepSeekShowsTurnCost { get; init; } = true;
@@ -88,6 +90,8 @@ internal sealed record DesktopPreferences
     internal static readonly string[] WarningChoices = ["fiveHour", "ssh", "quotaDelay", "lowBalance", "spendSpike", "budget", "lowCredits", "resetExpiry"];
     public double? DeepSeekLowBalanceLine { get; init; }
     public double? DeepSeekSpikeLimit { get; init; }
+    public double? DeepSeekLowBalanceLineUSD { get; init; }
+    public double? DeepSeekSpikeLimitUSD { get; init; }
     /// Days ahead that a Codex banked reset counts as expiring; null is Core's default (three days).
     public int? CodexResetExpiryDays { get; init; }
     public bool? PositionChosen { get; init; }
@@ -146,7 +150,7 @@ internal sealed record DesktopPreferences
     internal static readonly string[] DelegationRecords = ["turn", "timed", "keep"];
     internal static readonly int[] DelegationRecordsHours = [2, 6, 12, 24, 48, 72, 168];
     internal static readonly string[] DelegationSandboxes = ["read-only", "workspace-write", "workspace-write-network", "danger-full-access"];
-    internal static readonly int[] DelegationConcurrency = [1, 2, 3, 4];
+    internal static readonly int[] DelegationConcurrency = [1, 2, 3, 4, 0];
     internal static readonly int[] DelegationQuotaFloors = [0, 10, 20];
     internal const int DelegationInstructionsLimit = 4000;
     /// A model slug: letters, digits and the punctuation Codex uses in them.
@@ -242,6 +246,7 @@ internal sealed record DesktopPreferences
 
     internal static string SettingsPage(string destination) => destination switch
     {
+        "history" => "tasks",
         "collapsed" or "collapsedBar" or "expandedPanel" => "layout",
         "appearance.position" or "showExpand" or "collapseExpand" => "position",
         _ => destination
@@ -258,7 +263,7 @@ internal sealed record DesktopPreferences
         && Position is "center" or "topLeft" or "bottomLeft" or "topRight" or "bottomRight"
         && (IslandPlacement == null || IslandPlacement.IsValid)
         && DisplayMode is "automatic" or "notch" or "floating"
-        && DisplaySelection is "automatic" or "primary" or "specified"
+        && DisplaySelection is "automatic" or "primary" or "specified" or "followPointer"
         && ValidWindow(DisplayID) && ValidWindow(DisplayName)
         && (DisplaySelection != "specified" || DisplayID is not ("" or "0") || DisplayName.Length > 0)
         && Appearances.Contains(IslandAppearance)
@@ -287,6 +292,8 @@ internal sealed record DesktopPreferences
         && DeepSeekRingPeriod is "day" or "week" && DeepSeekSpeedSource is "local" or "account"
         && ValidAmount(DeepSeekDailyBudget) && ValidAmount(DeepSeekWeeklyBudget)
         && ValidAmount(DeepSeekLowBalanceLine) && ValidAmount(DeepSeekSpikeLimit)
+        && ValidAmount(DeepSeekDailyBudgetUSD) && ValidAmount(DeepSeekWeeklyBudgetUSD)
+        && ValidAmount(DeepSeekLowBalanceLineUSD) && ValidAmount(DeepSeekSpikeLimitUSD)
         && WarningKinds is { Length: <= 8 } && WarningKinds.Distinct().Count() == WarningKinds.Length
         && WarningKinds.All(WarningChoices.Contains) && CodexResetExpiryDays is null or (>= 1 and <= 30)
         && LastSettingsPane is { Length: > 0 and <= 64 } && !LastSettingsPane.Any(char.IsControl)
@@ -318,6 +325,17 @@ internal sealed record DesktopPreferences
     private static bool ValidPath(string? value) => value != null && Encoding.UTF8.GetByteCount(value) <= 32768
         && !value.Any(char.IsControl) && (value.Length == 0 || Path.IsPathFullyQualified(value));
     private static bool ValidAmount(double? value) => value == null || double.IsFinite(value.Value) && value.Value > 0;
+    internal (double? Daily, double? Weekly) DeepSeekBudgets(bool usd) => usd
+        ? (DeepSeekDailyBudgetUSD, DeepSeekWeeklyBudgetUSD) : (DeepSeekDailyBudget, DeepSeekWeeklyBudget);
+    internal DesktopPreferences WithDeepSeekBudgets(bool usd, double? daily, double? weekly) => usd
+        ? this with { DeepSeekDailyBudgetUSD = daily, DeepSeekWeeklyBudgetUSD = weekly }
+        : this with { DeepSeekDailyBudget = daily, DeepSeekWeeklyBudget = weekly };
+    internal double? DeepSeekLine(bool usd, bool low) => usd
+        ? low ? DeepSeekLowBalanceLineUSD : DeepSeekSpikeLimitUSD
+        : low ? DeepSeekLowBalanceLine : DeepSeekSpikeLimit;
+    internal DesktopPreferences WithDeepSeekLine(bool usd, bool low, double? value) => usd
+        ? low ? this with { DeepSeekLowBalanceLineUSD = value } : this with { DeepSeekSpikeLimitUSD = value }
+        : low ? this with { DeepSeekLowBalanceLine = value } : this with { DeepSeekSpikeLimit = value };
     // Any module can fill a ring; the engine ignores one it can't draw.
     private static bool ValidRing(string? value) => value is "" or "none" || value != null && ValidProviderId(value);
     private static bool ValidWindow(string? value) => value != null && Encoding.UTF8.GetByteCount(value) <= 1024 && !value.Any(char.IsControl);
@@ -400,9 +418,11 @@ internal sealed record DesktopPreferences
             sshHostsOff = SshHostsOff,
             taskAlertSound = TaskAlertSound,
             deepseekSettings = new { mode = DeepSeekMode, daily = DeepSeekDailyBudget, weekly = DeepSeekWeeklyBudget,
+                dailyUSD = DeepSeekDailyBudgetUSD, weeklyUSD = DeepSeekWeeklyBudgetUSD,
                 ringPeriod = DeepSeekRingPeriod, speedSource = DeepSeekSpeedSource, showsTurnCost = DeepSeekShowsTurnCost, balanceSource = DeepSeekBalanceSource },
             // Reminders follow the active bar. Its component order stays local.
             reminderSettings = new { warnings, lowLine = DeepSeekLowBalanceLine, spikeLine = DeepSeekSpikeLimit, resetDays = CodexResetExpiryDays,
+                lowLineUSD = DeepSeekLowBalanceLineUSD, spikeLineUSD = DeepSeekSpikeLimitUSD,
                 warningsOnBar = TaskbarMode ? taskbar == null || taskbar.Leading.Contains("warnings") || taskbar.Trailing.Contains("warnings")
                     : WarningsOnBar(CompactBarConfiguration ?? CompactLayout) },
             expandedPanel = new { layout = ExpandedPanelLayout, options = ExpandedPanelOptions, deepseekDetailed = DeepSeekPanelStyle != "simple" },

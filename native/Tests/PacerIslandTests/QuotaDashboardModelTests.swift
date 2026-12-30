@@ -210,7 +210,7 @@ final class QuotaDashboardModelTests: XCTestCase {
         XCTAssertEqual(model.selectedProvider, .claude)
     }
 
-    func testCodexResetsExpiringInsideTheLeadTimeWarnAndOpenHistory() throws {
+    func testCodexResetsExpiringInsideTheLeadTimeWarnAndOpenQuota() throws {
         let (model, defaults) = try fixture()
         let reset = QuotaResetSummary(availableCount: 3, credits: [
             QuotaResetCredit(id: "synthetic-a", status: "available", expiresAt: now.addingTimeInterval(7_200), grantedAt: now),
@@ -237,8 +237,12 @@ final class QuotaDashboardModelTests: XCTestCase {
         var destinations: [SettingsDestination?] = []
         model.onSettings = { destinations.append($0) }
         model.openResetExpiries()
-        XCTAssertEqual(destinations, [.page(.history)])
-        XCTAssertTrue(model.takeResetExpiryRequest()); XCTAssertFalse(model.takeResetExpiryRequest())
+        XCTAssertEqual(destinations, [.page(.quota)])
+        let state = HistoryPageState(pane: .quota, provider: .claude)
+        state.consumeResetRequest(model)
+        XCTAssertEqual(state.quotaProvider, .codex)
+        XCTAssertTrue(state.resetDetails)
+        XCTAssertFalse(model.takeResetExpiryRequest())
     }
 
     func testResetCapsuleTakesTurnsBesideOtherDialsInTheBarsRhythm() async throws {

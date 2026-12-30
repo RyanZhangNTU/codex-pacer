@@ -8,5 +8,6 @@ const stored = key => {
 };
 const token = stored('userToken');
 if (typeof token !== 'string' || token.length < 8 || token.length > 16384) return null;
-const alert = stored('__appKit_userInfo')?.balanceAlert?.CNY;
-return { token, alertBound: alert?.enabled && alert.alertBound != null ? String(alert.alertBound) : null };
+const alerts = stored('__appKit_userInfo')?.balanceAlert;
+const bound = (alert) => alert?.enabled && alert.alertBound != null ? String(alert.alertBound) : null;
+return { token, alertBound: bound(alerts?.CNY), alertBoundUSD: bound(alerts?.USD) };

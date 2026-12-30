@@ -337,6 +337,9 @@ public enum DemoScenario {
     /// A week of uneven spending with peak-hour work on weekdays.
     public static func deepseekUsage(at now: Date, calendar: Calendar = .current) -> DeepSeekLocalUsage {
         var ledger = DeepSeekSpendLedger()
+        func dollars(_ amount: Double) -> Double {
+            DeepSeekCurrency.usd.estimate(nanoCNY: Int((amount * 1e9).rounded()), model: "deepseek-v4-pro") ?? 0
+        }
         let hours: [(Int, Double)] = [(9, 0.9), (10, 2.4), (11, 1.6), (14, 1.1), (15, 2.8), (16, 1.9), (17, 0.7), (20, 1.4), (21, 2.2), (22, 0.8)]
         for offset in 0...7 {
             guard let day = calendar.date(byAdding: .day, value: -offset, to: calendar.startOfDay(for: now)) else { continue }
@@ -345,13 +348,14 @@ public enum DemoScenario {
                 guard let at = calendar.date(bySettingHour: hour, minute: 20, second: 0, of: day), at < now else { continue }
                 // Today's morning belongs to the demo task, the afternoon to a second one.
                 let task = offset > 0 ? nil : hour < 12 ? demoDeepSeekSession : hour < 17 ? demoDeepSeekSecondSession : nil
-                ledger.record(id: "demo:\(offset):\(hour)", at: at, cost: cost * scale, task: task)
+                ledger.record(id: "demo:\(offset):\(hour)", at: at, cost: cost * scale, costUSD: dollars(cost * scale), task: task)
             }
         }
         for span in 0..<12 {
             let at = now.addingTimeInterval(-Double(span * 600 + 180))
             guard calendar.isDate(at, inSameDayAs: now) else { continue }
-            ledger.record(id: "demo:recent:\(span)", at: at, cost: [0.32, 0.18, 0.4, 0.22][span % 4], task: demoDeepSeekSession)
+            let cost = [0.32, 0.18, 0.4, 0.22][span % 4]
+            ledger.record(id: "demo:recent:\(span)", at: at, cost: cost, costUSD: dollars(cost), task: demoDeepSeekSession)
         }
         return DeepSeekLocalUsage(ledger: ledger, provider: "deepseek-account",
             parents: ["00000000-0000-4000-8000-0000000000a1": demoDeepSeekSession, "00000000-0000-4000-8000-0000000000a2": demoDeepSeekSession],

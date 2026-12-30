@@ -29,6 +29,18 @@ final class NativeAccountReadTests: XCTestCase {
                        salt.fingerprint(source: .web, identity: digest))
     }
 
+    func testDollarWalletCombinesGrantsAndUsesOnlyItsOwnAlert() throws {
+        for line: String? in [nil, "2.50"] {
+            let read = NativeAccountRead(deepSeekToken: "fixture-token", alertBound: "10", alertBoundUSD: line)
+            reply(read, #"{"data":{"biz_data":{"normal_wallets":[{"currency":"USD","balance":"8.25"}],"bonus_wallets":[{"currency":"USD","balance":0.15}]}}}"#)
+            let balance = try XCTUnwrap(read.step.wallet).balance(at: now)
+            XCTAssertEqual(balance.currency, .usd)
+            XCTAssertEqual(balance.total, 8.4, accuracy: 1e-9)
+            XCTAssertEqual(balance.granted, 0.15)
+            XCTAssertEqual(balance.alertBound, line == nil ? nil : 2.5)
+        }
+    }
+
     func testWalletReadsThroughTheQuotaTransportAndNeverFollowsALoginRedirect() async throws {
         let reader = NativeAccountRead(deepSeekToken: "fixture-token", alertBound: nil)
         let result = try await reader.read { request in

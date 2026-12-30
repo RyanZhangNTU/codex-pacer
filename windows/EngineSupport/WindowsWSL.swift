@@ -53,14 +53,40 @@ struct WindowsWSLProfile: Codable, Equatable, Sendable {
     }
 }
 
+// A clock sample belongs to the probe, never to a profile or its resume token.
+struct WindowsWSLProbe: Decodable {
+    var profile: WindowsWSLProfile
+    private let clockMS: Int?
+    private enum CodingKeys: String, CodingKey { case clockMS }
+    init(from decoder: any Decoder) throws {
+        profile = try WindowsWSLProfile(from: decoder)
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        clockMS = try? values.decode(Int.self, forKey: .clockMS)
+    }
+    func offset(start: Date, end: Date, known: Int = 0) -> Int {
+        guard let clockMS, (1...253_402_300_799_999).contains(clockMS) else { return 0 }
+        let first = Int(start.timeIntervalSince1970 * 1000), last = Int(end.timeIntervalSince1970 * 1000)
+        let span = (min(first, last) - 5_000)...(last + 5_000)
+        if span.contains(clockMS) { return 0 }
+        return span.contains(clockMS + known) ? known : last - clockMS
+    }
+}
+
 final class WindowsWSLRegistry: @unchecked Sendable {
-    fileprivate struct Route: Hashable, Sendable {
+    struct Route: Hashable, Sendable {
         let source: String
         let provider: AgentProvider
+    }
+    struct Helper: Sendable {
+        let id = UUID()
+        let route: Route
+        let offset: Int
+        let ended: @Sendable () async -> Void
     }
     struct Snapshot: Sendable {
         let profiles: [WindowsWSLProfile]
         let active: Set<String>
+        let clockOffsets: [String: Int]
         fileprivate let awaitingProbe: Set<Route>
 
         func permits(_ profile: WindowsWSLProfile, for provider: AgentProvider) -> Bool {
@@ -77,21 +103,29 @@ final class WindowsWSLRegistry: @unchecked Sendable {
     private var active: Set<String> = []
     private var installed: [String]?
     private var probeAfter: [String: Date] = [:]
-    private var helpers: [Route: UUID] = [:]
+    private var clockOffsets: [String: Int] = [:]
+    private var helpers: [Route: Helper] = [:]
     private var awaitingProbe: Set<Route> = []
     var installations: [String]? { lock.lock(); defer { lock.unlock() }; return installed }
-    func begin() -> UInt64 { lock.lock(); defer { lock.unlock() }; revision &+= 1; return revision }
+    func begin() -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        // A cancelled probe must not supersede the one started on wake.
+        if !Task.isCancelled { revision &+= 1 }
+        return revision
+    }
     @discardableResult func accept(_ verified: [WindowsWSLProfile], retaining cached: [WindowsWSLProfile] = [],
-                                  installed: Set<String>, ticket: UInt64) -> Bool {
+                                  installed: Set<String>, clockOffsets: [String: Int] = [:], ticket: UInt64) -> Bool {
         lock.lock(); defer { lock.unlock() }; guard revision == ticket else { return false }
         profiles.removeAll { !installed.contains($0.distro.lowercased()) }
         let verified = verified.filter(\.valid)
         for value in verified {
-            profiles.removeAll { $0.distro.caseInsensitiveCompare(value.distro) == .orderedSame }
-            profiles.append(value)
+            if let index = profiles.firstIndex(where: { $0.distro.caseInsensitiveCompare(value.distro) == .orderedSame }) {
+                profiles[index] = value
+            } else { profiles.append(value) }
         }
         let refreshed = Set(verified.map(\.id))
         active = refreshed.union(cached.map(\.id))
+        self.clockOffsets = clockOffsets.filter { active.contains($0.key) }
         awaitingProbe = awaitingProbe.filter { active.contains($0.source) && !refreshed.contains($0.source) }
         helpers = helpers.filter { active.contains($0.key.source) }
         return true
@@ -100,6 +134,7 @@ final class WindowsWSLRegistry: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard ticket == nil || ticket == revision else { return }
         revision &+= 1; active = []; helpers.removeAll(); awaitingProbe.removeAll(); probeAfter.removeAll()
+        clockOffsets.removeAll()
     }
     @discardableResult func rememberInstalled(_ values: [String], ticket: UInt64) -> Bool {
         lock.lock(); defer { lock.unlock() }; guard revision == ticket else { return false }
@@ -121,18 +156,25 @@ final class WindowsWSLRegistry: @unchecked Sendable {
         probeAfter = probeAfter.filter { values.contains($0.key) }
         active.formIntersection(profiles.filter { values.contains($0.distro.lowercased()) }.map(\.id))
     }
-    func beginHelper(_ profile: WindowsWSLProfile, provider: AgentProvider) -> UUID? {
+    func beginHelper(_ profile: WindowsWSLProfile, provider: AgentProvider, ended: @escaping @Sendable () async -> Void) -> UUID? {
         lock.lock(); defer { lock.unlock() }
         let route = Route(source: profile.id, provider: provider)
         guard active.contains(profile.id), !awaitingProbe.contains(route), matches(profile, provider: provider) else { return nil }
-        let id = UUID()
-        helpers[route] = id
-        return id
+        let helper = Helper(route: route, offset: clockOffsets[route.source] ?? 0, ended: ended)
+        helpers[route] = helper
+        return helper.id
+    }
+    func takeClockRestarts() -> [Helper] {
+        lock.lock(); defer { lock.unlock() }
+        let changed = helpers.values.filter { $0.offset != (clockOffsets[$0.route.source] ?? 0) }
+        // The probe just verified the route. Late EOF must not block it or its replacement.
+        for helper in changed { helpers[helper.route] = nil }
+        return changed
     }
     func endHelper(_ profile: WindowsWSLProfile, provider: AgentProvider, id: UUID) -> Bool {
         lock.lock(); defer { lock.unlock() }
         let route = Route(source: profile.id, provider: provider)
-        guard helpers[route] == id else { return false }
+        guard helpers[route]?.id == id else { return false }
         helpers[route] = nil
         guard active.contains(profile.id), matches(profile, provider: provider), awaitingProbe.insert(route).inserted else { return false }
         revision &+= 1
@@ -145,7 +187,7 @@ final class WindowsWSLRegistry: @unchecked Sendable {
     }
     func snapshot() -> Snapshot {
         lock.lock(); defer { lock.unlock() }
-        return Snapshot(profiles: profiles, active: active, awaitingProbe: awaitingProbe)
+        return Snapshot(profiles: profiles, active: active, clockOffsets: clockOffsets, awaitingProbe: awaitingProbe)
     }
     func profile(id: String, provider: AgentProvider) -> WindowsWSLProfile? {
         lock.lock(); defer { lock.unlock() }
@@ -208,10 +250,10 @@ struct WindowsWSLServices: Sendable {
         if let data = await capture(executable, ["--list", "--quiet"], 4, 65536), let values = Self.distributions(data) { return values }
         return registrationPresence() == 0 ? [] : nil
     }
-    @discardableResult func discover(checkInstalled: Bool = true, monitoring: Bool = true, forceProfiles: Bool = true,
+    @discardableResult func discover(checkInstalled: Bool = true, monitoring: Bool = true, forceProfiles: Bool = true, recheckClocks: Bool = true,
                                      providers: Set<AgentProvider> = WindowsWSLProfile.providers, at now: Date = Date()) async -> WindowsWSLAvailability? {
-        guard !Task.isCancelled else { return nil }
         let ticket = registry.begin()
+        guard !Task.isCancelled else { return nil }
         var installed = registry.installations
         if checkInstalled || installed == nil { installed = await installedDistributions() }
         guard !Task.isCancelled else { return nil }
@@ -232,25 +274,36 @@ struct WindowsWSLServices: Sendable {
         if names.isEmpty { return .unavailable }
         registry.noteRunning(runningNames, ticket: ticket)
         let previous = registry.snapshot()
+        var offsets = previous.clockOffsets
         var verified: [WindowsWSLProfile] = [], cached: [WindowsWSLProfile] = []
         for distro in (installed ?? []).filter({ runningNames.contains($0.lowercased()) }).prefix(8) {
             guard !Task.isCancelled else { return nil }
             let existing = previous.profiles.first { $0.distro.caseInsensitiveCompare(distro) == .orderedSame && previous.active.contains($0.id) }
             let complete = existing.map { previous.covers($0, providers: providers) } == true
-            if (!forceProfiles && complete) || !registry.dueForProbe(distro, at: now, force: forceProfiles, ticket: ticket) {
+            let known = previous.clockOffsets.isEmpty ? 0 : existing.flatMap { previous.clockOffsets[$0.id] } ?? 0
+            let force = forceProfiles || (recheckClocks && known != 0)
+            if (!force && complete) || !registry.dueForProbe(distro, at: now, force: force, ticket: ticket) {
                 if let existing { cached.append(existing) }
                 continue
             }
             let args = ["--distribution", distro, "--exec", "/usr/bin/python3", "-I", "-c", script]
-            if let data = await capture(executable, args, 5, 16384), var profile = try? JSONDecoder().decode(WindowsWSLProfile.self, from: data) {
-                profile.distro = distro
-                if profile.valid { verified.append(profile); continue }
+            let start = Date()
+            let data = await capture(executable, args, 5, 16384)
+            let end = Date()
+            if let data, var probe = try? JSONDecoder().decode(WindowsWSLProbe.self, from: data) {
+                probe.profile.distro = distro
+                if probe.profile.valid {
+                    let offset = probe.offset(start: start, end: end, known: known)
+                    if offset != 0 || !offsets.isEmpty { offsets[probe.profile.id] = offset == 0 ? nil : offset }
+                    verified.append(probe.profile)
+                    continue
+                }
             }
             // A failed probe leaves the disconnected route blocked. A sibling can keep streaming.
             if let existing { cached.append(existing) }
         }
         guard !Task.isCancelled else { return nil }
-        return registry.accept(verified, retaining: cached, installed: names, ticket: ticket) ? .available : nil
+        return registry.accept(verified, retaining: cached, installed: names, clockOffsets: offsets, ticket: ticket) ? .available : nil
     }
     func launcher(base: any HelperProcessLauncher = WindowsHelperProcessLauncher(),
                   disconnected: Disconnect? = nil) -> any HelperProcessLauncher {
@@ -280,7 +333,7 @@ private struct WindowsWSLHelperLauncher: HelperProcessLauncher {
               let profile = services.registry.profile(id: request.arguments[2], provider: provider),
               let invocation = WindowsWSLInvocation(profile: profile, provider: provider, command: request.arguments[3]) else { throw CodexClientError.invalidResponse }
         let wrapped = ChildProcessRequest(executable: services.executable, arguments: invocation.arguments, environment: WindowsWSLInvocation.environment(request.environment))
-        let id = disconnected.flatMap { _ in services.registry.beginHelper(profile, provider: provider) }
+        let id = disconnected.flatMap { _ in services.registry.beginHelper(profile, provider: provider, ended: ended) }
         guard disconnected == nil || id != nil else { throw CodexClientError.disconnected }
         do {
             return try services.start(wrapped, invocation.input, { bytes in

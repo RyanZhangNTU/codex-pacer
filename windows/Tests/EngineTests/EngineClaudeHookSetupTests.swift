@@ -24,6 +24,7 @@ final class EngineClaudeHookSetupTests: XCTestCase {
             lock.lock(); values.append(value); lock.unlock()
         }
         var state: EngineClaudeHookSetup.State? { lock.lock(); defer { lock.unlock() }; return values.last?.claudeSetup?.state }
+        var runLimit: Int? { lock.lock(); defer { lock.unlock() }; return values.last?.codexDelegation?.limit }
     }
     private func command(_ method: String, _ params: [String: Any] = [:]) throws -> Data {
         try JSONSerialization.data(withJSONObject: ["protocolVersion": 1, "id": "synthetic-setup", "method": method, "params": params])
@@ -60,12 +61,21 @@ final class EngineClaudeHookSetupTests: XCTestCase {
         XCTAssertTrue(ready)
         await runtime.stop()
     }
+    func testDelegationLimitDefaultsAndNoLimit() throws {
+        for (raw, expected) in [("0", 0), ("-1", 3), ("null", 3)] {
+            let data = Data(#"{"protocolVersion":1,"id":"fixture","method":"configure","params":{"codexDelegation":{"maxConcurrent":\#(raw)}}}"#.utf8)
+            let pair = try XCTUnwrap(try EngineCommand.decode(data).params?.codexDelegation)
+            XCTAssertEqual(pair.settings(codex: nil).maxConcurrent, expected, raw)
+        }
+    }
+
     func testDelegationExportsOnlyAnExplicitCodexHome() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("pacer"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let frames = Frames()
         let runtime = EngineRuntime(demo: false, dismissalStore: nil, claudeHookServices: .init { _, _ in .init(.ready) },
-            installationDetection: { .init(codexInstalled: false, claudeInstalled: true, deepseekInstalled: false) }, output: { _ in })
+            installationDetection: { .init(codexInstalled: false, claudeInstalled: true, deepseekInstalled: false) }, output: { frames.append($0) })
         let path = EngineCodexSourceReport.path(root)
         func settings() throws -> ClaudeCodexDelegation.Settings {
             try JSONDecoder().decode(ClaudeCodexDelegation.Settings.self, from: Data(contentsOf: ClaudeCodexDelegation.configURL(home: root)))
@@ -77,6 +87,13 @@ final class EngineClaudeHookSetupTests: XCTestCase {
         XCTAssertNil(try settings().codexHome)
         _ = await runtime.receive(try command("configure", ["codexHome": path]))
         XCTAssertEqual(try settings().codexHome, path)
+        XCTAssertEqual(try settings().maxConcurrent, 3)
+        for (limit, expected) in [(0, 0), (5, 3), (4, 4)] {
+            _ = await runtime.receive(try command("configure", ["codexDelegation": ["enabled": true, "maxConcurrent": limit] as [String: Any]]))
+            XCTAssertEqual(try settings().maxConcurrent, expected)
+            await runtime.refresh(discover: false)
+            XCTAssertEqual(frames.runLimit, expected)
+        }
         for provider in ["claude", "codex"] {
             _ = await runtime.receive(try command("configure", ["enabledProviders": [provider]]))
             XCTAssertFalse(ClaudeCodexDelegation.isOn(home: root))

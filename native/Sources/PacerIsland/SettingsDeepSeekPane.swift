@@ -3,12 +3,19 @@ import AppKit
 import PacerCore
 import SwiftUI
 
+extension DeepSeekCurrency {
+    func amountKey(_ key: String) -> String { self == .usd ? key + "USD" : key }
+}
+
 /// Balance or budget mode and the budgets. Amounts of zero or less are off;
 /// in balance mode they are kept but do not count.
 struct DeepSeekBudgetSettings: Equatable {
     var budgetMode: Bool
     var daily: Double?
     var weekly: Double?
+    var currency: DeepSeekCurrency = .cny
+    var lowLine: Double?
+    var spikeLimit: Double?
     var active: DeepSeekBudgets { budgetMode ? DeepSeekBudgets(daily: daily, weekly: weekly) : DeepSeekBudgets() }
     var isEmpty: Bool { active.isEmpty }
     /// Switching to budgets with no amount fills in the suggestion; earlier amounts come back as they were.
@@ -23,16 +30,20 @@ struct DeepSeekBudgetSettings: Equatable {
         let value = defaults.double(forKey: key)
         return value.isFinite && value > 0 ? value : nil
     }
-    static func load(from defaults: UserDefaults = .standard) -> Self {
-        let budgets = DeepSeekBudgets(daily: amount(IslandModel.deepseekDailyBudgetKey, in: defaults),
-            weekly: amount(IslandModel.deepseekWeeklyBudgetKey, in: defaults))
-        return Self(budgetMode: defaults.string(forKey: IslandModel.deepseekModeKey) == "budget", daily: budgets.daily, weekly: budgets.weekly)
+    static func load(from defaults: UserDefaults = .standard, currency: DeepSeekCurrency = .cny) -> Self {
+        func saved(_ key: String) -> Double? { amount(currency.amountKey(key), in: defaults) }
+        return Self(budgetMode: defaults.string(forKey: IslandModel.deepseekModeKey) == "budget",
+            daily: saved(IslandModel.deepseekDailyBudgetKey), weekly: saved(IslandModel.deepseekWeeklyBudgetKey), currency: currency,
+            lowLine: IslandModel.deepseekLowLine(in: defaults, currency: currency), spikeLimit: saved(IslandModel.deepseekSpikeLimitKey))
     }
     func save(to defaults: UserDefaults) {
         let budgets = DeepSeekBudgets(daily: daily, weekly: weekly)
-        for (key, value) in [(IslandModel.deepseekDailyBudgetKey, budgets.daily), (IslandModel.deepseekWeeklyBudgetKey, budgets.weekly)] {
+        for (base, value) in [(IslandModel.deepseekDailyBudgetKey, budgets.daily), (IslandModel.deepseekWeeklyBudgetKey, budgets.weekly),
+                              (IslandModel.deepseekLowBalanceKey, lowLine), (IslandModel.deepseekSpikeLimitKey, spikeLimit)] {
+            let key = currency.amountKey(base)
             if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
         }
+        if currency == .cny { defaults.removeObject(forKey: IslandModel.legacyDeepSeekLowBalanceKey) }
         defaults.set(budgetMode ? "budget" : "balance", forKey: IslandModel.deepseekModeKey)
     }
 }
@@ -51,7 +62,7 @@ struct SettingsDeepSeekSections: View {
     @Binding var speedSource: String
     let hasQuotaRing: Bool
     let openCollapsedBar: () -> Void
-    let openHistory: () -> Void
+    let openQuota: () -> Void
     @Binding var home: String
     let homeIssue: String?
     let commitHome: () -> Void
@@ -70,12 +81,12 @@ struct SettingsDeepSeekSections: View {
             if connection.keyEditor { keyEditor }
             if let balance = model.deepseekWallet.balance {
                 CardRow(title: L10n.text("provider.usage")) {
-                    Text(DeepSeekDayDial.amount(balance.total)).font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit()
+                    Text(DeepSeekDialPresentation.amount(balance.total, currency: balance.currency)).font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit()
                     if let days = model.deepseekWallet.runwayDays {
                         Text(days >= 365 ? L10n.text("deepseek.runway_year") : L10n.text("deepseek.runway_short", max(1, Int(days.rounded(.down)))))
                             .font(.system(size: 12)).foregroundStyle(.secondary)
                     }
-                    Button(L10n.text("main.quota.trend"), action: openHistory).buttonStyle(.link).font(.system(size: 12.5))
+                    Button(L10n.text("main.quota.trend"), action: openQuota).buttonStyle(.link).font(.system(size: 12.5))
                 }
             }
         }
@@ -106,24 +117,24 @@ struct SettingsDeepSeekSections: View {
 
     /// The dial's mode and budgets, then the prices the estimates use.
     private var usageSettingsCard: some View {
-        let average = model.deepseekWallet.averageDaily.flatMap { $0 >= 0.01 ? $0 : nil }
+        let average = budgets.currency.budgetAverage(model.deepseekWallet.averageDaily)
         return MainCard(title: L10n.text("provider.usage_settings"),
                         footer: L10n.text(budgets.budgetMode ? "main.deepseek.budget_note" : "main.deepseek.balance_note")) {
             CardRow(title: L10n.text("deepseek.mode")) {
                 MainSegmented(options: [(false, L10n.text("deepseek.mode.balance")), (true, L10n.text("deepseek.mode.budget"))],
                     selection: Binding(get: { budgets.budgetMode }, set: {
-                        budgets.setBudgetMode($0, suggestion: DeepSeekBudgets.suggested(averageDaily: average))
+                        budgets.setBudgetMode($0, suggestion: DeepSeekBudgets.suggested(averageDaily: average, currency: budgets.currency))
                     }), label: L10n.text("deepseek.mode"))
             }
             if budgets.budgetMode {
                 // The recent average beside each field shows where the filled-in amounts came from.
                 CardRow(title: L10n.text("deepseek.budget.daily")) {
                     budgetField($budgets.daily, label: L10n.text("deepseek.budget.daily"),
-                        reference: average.map { L10n.text("deepseek.budget.average_day", DeepSeekWallet.compactSpend($0)) })
+                        reference: average.map { L10n.text("deepseek.budget.average_day", DeepSeekWallet.compactSpend($0, currency: budgets.currency)) })
                 }
                 CardRow(title: L10n.text("deepseek.budget.weekly")) {
                     budgetField($budgets.weekly, label: L10n.text("deepseek.budget.weekly"),
-                        reference: average.map { L10n.text("deepseek.budget.average_week", DeepSeekWallet.compactSpend($0 * 7)) })
+                        reference: average.map { L10n.text("deepseek.budget.average_week", DeepSeekWallet.compactSpend($0 * 7, currency: budgets.currency)) })
                 }
                 CardRow(title: L10n.text("layout.quota_component")) {
                     Button(L10n.text(hasQuotaRing ? "deepseek.ring_hint.change" : "deepseek.ring_hint.choose"), action: openCollapsedBar)
@@ -131,7 +142,7 @@ struct SettingsDeepSeekSections: View {
                 }
             }
             DeepSeekPeakTimeline(now: model.now).padding(.vertical, 4)
-            CardRow(title: L10n.text("main.deepseek.estimate"), info: L10n.text("deepseek.pricing_note")) {
+            CardRow(title: L10n.text("main.deepseek.estimate"), info: L10n.text("deepseek.pricing_note", budgets.currency.searchPriceText)) {
                 Link(L10n.text("deepseek.price_list"), destination: IslandModel.deepseekPricingURL).font(.system(size: 12.5))
             }
         }
@@ -140,9 +151,9 @@ struct SettingsDeepSeekSections: View {
     private func budgetField(_ value: Binding<Double?>, label: String, reference: String?) -> some View {
         HStack(spacing: 4) {
             if let reference { Text(reference).font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.trailing, 6) }
-            Text("¥").foregroundStyle(.secondary)
-            TextField(label, value: value, format: .number.precision(.fractionLength(0...2)), prompt: Text(L10n.text("deepseek.budget.off")))
-                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 72).labelsHidden()
+            Text(budgets.currency.symbol).foregroundStyle(.secondary)
+            TextField(label, value: value, format: DeepSeekAmountFormat(), prompt: Text(L10n.text("deepseek.budget.off")))
+                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 72).labelsHidden().id(budgets.currency)
         }
         .font(.system(size: 12.5))
     }

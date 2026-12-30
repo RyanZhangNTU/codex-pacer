@@ -90,8 +90,11 @@ internal static class ReminderSettingsChecks
             Check(peer?.GetAutomationControlType() == AutomationControlType.Group && peer.GetChildren() is not { Count: > 0 } && peer.GetName().Contains("DeepSeek"), "The warning slot exposes one summary without duplicate glyph names");
             Toggle(lowSwitch); await Until(() => !session.Current.WarningKinds.Contains("lowBalance") && lowSwitch.IsEnabled);
             Check(engine.LatestSnapshot!.Wallet?.Alert == null, "Turning a warning off changes the live header");
-            low.Text = "2.5"; Enter(window, low); spike.Text = "7.25"; Enter(window, spike);
-            await Until(() => session.Current.DeepSeekLowBalanceLine == 2.5 && session.Current.DeepSeekSpikeLimit == 7.25 && spike.IsEnabled);
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ro-RO");
+            low.Text = "2,5"; Enter(window, low); spike.Text = "7.25"; Enter(window, spike);
+            await Until(() => session.Current.DeepSeekLowBalanceLine == 2.5 && session.Current.DeepSeekSpikeLimit != null && spike.IsEnabled);
+            Check(session.Current.DeepSeekSpikeLimit == 7.25, "A decimal point must not inflate the spike threshold in a comma locale");
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(language);
             int before = configurations; spike.Text = "NaN"; Enter(window, spike); await Pump();
             Check(configurations == before && Find<TextBlock>(window, "settings.reminders.amount.issue").Visibility == Visibility.Visible, "Invalid money input does not reach the engine");
             spike.Text = ""; Enter(window, spike); await Until(() => session.Current.DeepSeekSpikeLimit == null && spike.IsEnabled);
@@ -150,6 +153,25 @@ internal static class ReminderSettingsChecks
         }
         finally { window.AllowClose = true; window.Close(); island.StopPresentation(); island.AllowClose = true; island.Close(); CultureInfo.CurrentCulture = oldCulture; }
     }
+    internal static async Task Dollars(SettingsWindow window, PreferencesSession session, EngineClient engine, Func<bool, Task> switchWallet)
+    {
+        await window.NavigateAsync("notifications"); await Pump();
+        var low = Find<TextBox>(window, "settings.reminders.lowLine");
+        var spike = Find<TextBox>(window, "settings.reminders.spikeLine");
+        Check(low.Text == "" && spike.Text == "" && low.Tag is string placeholder && placeholder.EndsWith(" 3", StringComparison.Ordinal) &&
+            Equals(spike.Tag, engine.LatestSnapshot?.Wallet?.Reminders?.SpikePlaceholder) &&
+            AutomationProperties.GetHelpText(low).Contains("$2") && AutomationProperties.GetHelpText(spike).Contains("$1") &&
+            new[] { low, spike }.All(field => ((StackPanel)field.Parent).Children.OfType<TextBlock>().Any(t => t.Text == "$")),
+            "Blank dollar lines use the platform alert, automatic spike and dollar help");
+        low.Text = "90"; Enter(window, low); await Until(() => session.Current.DeepSeekLowBalanceLineUSD == 90 && low.IsEnabled);
+        Check(engine.LatestSnapshot?.Wallet?.Alert is { Kind: "lowBalance", Label: "$" }, "The dollar line drives the warning");
+        spike.Text = "1.50"; Enter(window, spike); await Until(() => session.Current.DeepSeekSpikeLimitUSD == 1.5 && spike.IsEnabled);
+        low.Text = "999"; spike.Text = "777";
+        await switchWallet(false);
+        Check(low.Text == "8" && spike.Text == "6" && session.Current is { DeepSeekLowBalanceLine: 8, DeepSeekSpikeLimit: 6,
+            DeepSeekLowBalanceLineUSD: 90, DeepSeekSpikeLimitUSD: 1.5 }, "Unsaved reminder text stays out of the other wallet");
+    }
+
     private static async Task CheckWarningHeaders(UiText ui, bool dark)
     {
         await using var engine = new EngineClient();

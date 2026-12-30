@@ -66,7 +66,14 @@ internal static class DeepSeekSettingsChecks
                 "First switching to budgets must use the shared Core suggestion");
             Check(engine.LatestSnapshot!.Wallet!.Solo!.Budgets.Count == 2 && Descendants(island).OfType<DeepSeekBudgetDial>().Any(), "Saved amounts must drive the actual solo budget face");
             Check(HasBarClocks() && island.CompactQuotas(false).All(q => q.Ring.RingCount == 0), "The original automatic DeepSeek-only layout retains its clock even with budgets; a budget ring requires an explicit choice");
-            daily.Text = "12.50"; Enter(window, daily); await Until(() => session.Current.DeepSeekDailyBudget == 12.5 && daily.IsEnabled);
+            var originalCulture = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ro-RO");
+                daily.Text = "12.50"; Enter(window, daily); await Until(() => session.Current.DeepSeekDailyBudget != suggestion.SuggestedDaily && daily.IsEnabled);
+                Check(session.Current.DeepSeekDailyBudget == 12.5 && daily.Text == "12,5", "A decimal point in a comma locale must not multiply the budget by 100");
+            }
+            finally { CultureInfo.CurrentCulture = originalCulture; }
             weekly.Text = "75"; Enter(window, weekly); await Until(() => session.Current.DeepSeekWeeklyBudget == 75 && weekly.IsEnabled);
             Check(session.Current.DeepSeekDailyBudget == 12.5, "A weekly edit must preserve the independently acknowledged daily amount");
             int beforeInvalid = configurations; daily.Text = "NaN"; Enter(window, daily); await Pump();
@@ -160,6 +167,35 @@ internal static class DeepSeekSettingsChecks
         finally { window.AllowClose = true; window.Close(); island.StopPresentation(); island.AllowClose = true; island.Close(); CultureInfo.CurrentUICulture = previous;
             foreach (string entry in Directory.EnumerateFiles(root)) File.Delete(entry); Directory.Delete(root); }
     }
+    internal static async Task Dollars(SettingsWindow window, PreferencesSession session, EngineClient engine, Func<bool, Task> switchWallet)
+    {
+        var daily = Find<TextBox>(window, "settings.deepseek.budget.daily");
+        var weekly = Find<TextBox>(window, "settings.deepseek.budget.weekly");
+        var prices = Find<Button>(window, "settings.deepseek.pricing");
+        var suggestion = engine.LatestSnapshot!.Wallet!.Settings!;
+        Check(AutomationProperties.GetHelpText(prices).Contains("$0.75") && !AutomationProperties.GetHelpText(prices).Contains("%@"),
+            "The price note includes the search price for the active wallet");
+        Select(Find<RadioButton>(window, "settings.deepseek.mode.budget"));
+        await Until(() => session.Current.DeepSeekMode == "budget" && daily.IsEnabled);
+        Check(session.Current.DeepSeekBudgets(true) == (suggestion.SuggestedDaily, suggestion.SuggestedWeekly) &&
+            session.Current.DeepSeekBudgets(false) == (12, 48), "First dollar budgets use Core suggestions despite saved yuan budgets");
+        daily.Text = "3.50"; Enter(window, daily); await Until(() => session.Current.DeepSeekDailyBudgetUSD == 3.5 && daily.IsEnabled);
+        weekly.Text = "48"; Enter(window, weekly); await Until(() => session.Current.DeepSeekWeeklyBudgetUSD == 48 && weekly.IsEnabled);
+        Check(engine.LatestSnapshot?.Wallet?.Solo?.Budgets.Count == 2 &&
+            new[] { daily, weekly }.All(field => ((StackPanel)field.Parent).Children.OfType<TextBlock>().Any(t => t.Text == "$")),
+            "Both budget rows and the engine use dollars");
+        daily.Text = "999";
+        await switchWallet(false);
+        Check(daily.Text == "12" && weekly.Text == "48" && AutomationProperties.GetHelpText(prices).Contains("¥5"),
+            "A currency change discards a draft and restores the yuan fields and price");
+        weekly.Text = "777";
+        await switchWallet(true);
+        Check(daily.Text == 3.5.ToString("0.##", CultureInfo.CurrentCulture) && weekly.Text == "48" &&
+            session.Current.DeepSeekBudgets(false) == (12, 48), "Switching back also reloads equal saved amounts");
+        Select(Find<RadioButton>(window, "settings.deepseek.mode.balance"));
+        await Until(() => session.Current.DeepSeekMode == "balance" && daily.IsEnabled);
+    }
+
     private static void Enter(Window window, TextBox field) => field.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window), Environment.TickCount, Key.Enter) { RoutedEvent = Keyboard.KeyDownEvent });
     private static void Select(RadioButton value) => ((ISelectionItemProvider)new RadioButtonAutomationPeer(value).GetPattern(PatternInterface.SelectionItem)).Select();
     private static void Toggle(CheckBox value) => ((IToggleProvider)new CheckBoxAutomationPeer(value).GetPattern(PatternInterface.Toggle)).Toggle();

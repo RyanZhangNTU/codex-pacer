@@ -31,12 +31,13 @@ extension DeepSeekBalanceServices {
         let memory = DemoKey()
         let fingerprints = DeepSeekHistoryCredential(loadSalt: { Data(repeating: 0xa5, count: 32) }, saveSalt: { _ in })
         return .init(readKey: { memory.read() }, saveKey: { memory.save($0) }, removeKey: { memory.remove() },
-            readAPI: { _ in .init(total: 86.4, granted: 6.4, capturedAt: now(), source: .apiKey) },
+            readAPI: { _ in .init(total: 86.4, granted: 6.4, capturedAt: now(), source: .apiKey, currency: EngineWalletSource.demoCurrency) },
             fingerprint: { fingerprints.fingerprint(source: $0, identity: $1) },
             readWeb: { _ in
                 guard memory.isSignedIn(), let value = EngineWalletSource.demo(at: now()).balance else { throw DeepSeekBalanceError.signedOut }
                 return .init(total: value.total, granted: value.granted, available: value.available, tokenEstimation: value.tokenEstimation,
-                    alertBound: value.alertBound, capturedAt: value.capturedAt, source: value.source, sessionFingerprint: String(repeating: "0", count: 64))
+                    alertBound: value.alertBound, capturedAt: value.capturedAt, source: value.source,
+                    sessionFingerprint: String(repeating: "0", count: 64), currency: value.currency)
             },
             webSessionChanged: { memory.setSignedIn($0) }, detect: { _, _ in .account },
             loadHistory: { EngineWalletSource.demo(at: now()).history })

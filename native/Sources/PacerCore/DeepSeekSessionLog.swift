@@ -30,7 +30,8 @@ enum DeepSeekLogEvent: Equatable, Sendable {
     case stepStart(turn: Int, step: Int)
     case response(Response)
     case toolCall(turn: Int, call: String, kind: ToolKind)
-    case toolResult(call: String)
+    case serverSearch
+    case toolResult(call: String, isError: Bool = false)
     case progressCall(turn: Int, step: Int, call: String, percent: Int?)
     case progressAccepted(turn: Int, step: Int, call: String)
     case nestedProgress(rootCall: String, percent: Int)
@@ -41,8 +42,7 @@ enum DeepSeekLogEvent: Equatable, Sendable {
     case approvalDecided(id: String)
     case turnEnd(turn: Int, outcome: Outcome)
 
-    /// A search or fetch call is billed per call; `name` is kept only for its price.
-    enum ToolKind: Equatable, Sendable { case other, program, question, search(String) }
+    enum ToolKind: Equatable, Sendable { case other, program, question, search(queries: Int) }
     enum Outcome: Equatable, Sendable { case completed, failed, interrupted }
 }
 
@@ -50,6 +50,7 @@ struct DeepSeekLogRecord: Equatable, Sendable {
     let seq: Int?
     let at: Date
     let event: DeepSeekLogEvent
+    var toolName: String?
 }
 
 enum DeepSeekSessionLog {
@@ -66,9 +67,10 @@ enum DeepSeekSessionLog {
     }
 
     static let maximumLineBytes = 4 << 20
+    static let serverSearch = "web/deepseek-search-llm-request"
     /// Large bodies that carry no lifecycle evidence are skipped before parsing.
     private static let wanted: Set<String> = ["session", "session/title", "model/selection", "request/context", "request/header", "turn/start", "step/start",
-        "assistant/message", "tool/call", "tool/result", "tool/ptc-dispatch", "tool/ptc-dispatch-start",
+        "assistant/message", "tool/call", "tool/result", serverSearch, "tool/ptc-dispatch", "tool/ptc-dispatch-start",
         "job/registered", "job/settled", "approval/asked", "approval/decided", "turn/end"]
     private static let progressName = Data(CodexProgressEvidence.qualified.utf8)
     // Both the bare receipt and the current reply start with it.
@@ -76,6 +78,7 @@ enum DeepSeekSessionLog {
     private static let questionNames: Set<String> = ["ask_user_question", "ask_user", "question"]
     /// Every question tool name contains one of these, wherever its field sits.
     private static let questionHints = [Data("question".utf8), Data("ask_user".utf8)]
+    private static let failure = Data(#""isError":true"#.utf8)
 
     static func identifier(_ value: Any?) -> String? {
         guard let raw = value as? String, !raw.isEmpty, raw.utf8.count <= 128,
@@ -100,6 +103,10 @@ enum DeepSeekSessionLog {
     /// text-bearing stream. A truncated line can still yield a light response.
     static func parse(_ line: Data, truncated: Bool = false, light: Bool = false) -> DeepSeekLogRecord? {
         guard let type = type(of: line), wanted.contains(type) else { return nil }
+        if type == serverSearch {
+            guard let head = envelope(line, before: #","data":"#) else { return nil }
+            return DeepSeekLogRecord(seq: head.seq, at: head.at, event: .serverSearch)
+        }
         if type == "tool/result" {
             return (!truncated ? progressResult(line, nested: false) : nil) ?? lightToolResult(line)
         }
@@ -115,7 +122,7 @@ enum DeepSeekSessionLog {
         if type == "session" {
             guard object["version"] as? Int == 4, let session = sessionID(object["id"]),
                   let created = milliseconds(object["createdAt"]) else { return nil }
-            let cwd = (object["cwd"] as? String).flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0).lastPathComponent : nil }
+            let cwd = (object["cwd"] as? String).flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true).lastPathComponent : nil }
             return DeepSeekLogRecord(seq: nil, at: created, event: .header(.init(session: session, createdAt: created,
                 project: cwd.map { String($0.prefix(240)) }, parent: sessionID(object["parentSession"]))))
         }
@@ -144,8 +151,10 @@ enum DeepSeekSessionLog {
             }
             let name = (data["name"] as? String ?? "").lowercased()
             let kind: DeepSeekLogEvent.ToolKind = questionNames.contains(name) ? .question
-                : name == "run_code" ? .program : DeepSeekPricing.searchTools.contains(name) ? .search(name) : .other
-            return record(.toolCall(turn: turn, call: call, kind: kind))
+                : name == "run_code" ? .program : DeepSeekPricing.searchTools.contains(name) ? .search(queries: queries(data["arguments"])) : .other
+            var item = record(.toolCall(turn: turn, call: call, kind: kind))
+            item.toolName = HistoryMetadata.identifier(name)
+            return item
         case "approval/asked":
             return identifier(data["id"]).map { record(.approvalAsked(id: $0, call: identifier(data["callId"]))) }
         case "approval/decided":
@@ -157,6 +166,12 @@ enum DeepSeekSessionLog {
             return record(.turnEnd(turn: turn, outcome: outcome))
         default: return nil
         }
+    }
+
+    /// How many queries a search call sends, never their text.
+    private static func queries(_ arguments: Any?) -> Int {
+        let object = (arguments as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } ?? arguments
+        return max(1, ((object as? [String: Any])?["queries"] as? [Any])?.count ?? 1)
     }
 
     private static func model(_ data: [String: Any]) -> DeepSeekLogEvent? {
@@ -223,7 +238,7 @@ enum DeepSeekSessionLog {
     private static func lightToolResult(_ line: Data) -> DeepSeekLogRecord? {
         guard let head = envelope(line, before: #","message":"#),
               let call = identifier(string(after: #""toolCallId":""#, in: line.prefix(1024), within: 160)) else { return nil }
-        return DeepSeekLogRecord(seq: head.seq, at: head.at, event: .toolResult(call: call))
+        return DeepSeekLogRecord(seq: head.seq, at: head.at, event: .toolResult(call: call, isError: line.range(of: failure, options: .backwards) != nil))
     }
     private static func progressResult(_ line: Data, nested: Bool) -> DeepSeekLogRecord? {
         // A valid progress result contains a tiny, exact acknowledgment. Skip

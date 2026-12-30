@@ -35,7 +35,7 @@ internal sealed partial class SettingsWindow
     private Grid InfoRow(string title, UIElement? trailing, string? info = null, TextBlock? detail = null, string? id = null, double minHeight = 44)
         => InfoRow(ui, title, trailing, info, detail, id, minHeight);
 
-    internal static Grid InfoRow(UiText ui, string title, UIElement? trailing, string? info = null, TextBlock? detail = null, string? id = null, double minHeight = 44)
+    internal static Grid InfoRow(UiText ui, string title, UIElement? trailing, string? info = null, TextBlock? detail = null, string? id = null, double minHeight = 44, Border? infoBox = null)
     {
         var row = new Grid { Margin = new Thickness(14, 0, 14, 0) };
         row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -50,11 +50,11 @@ internal sealed partial class SettingsWindow
         row.Children.Add(text);
         if (trailing is FrameworkElement end) { end.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(end, 1); row.Children.Add(end); }
         else if (trailing != null) { Grid.SetColumn(trailing, 1); row.Children.Add(trailing); }
-        if (info != null)
+        if (info != null || infoBox != null)
         {
-            var box = InfoBox(info); Grid.SetRow(box, 1); Grid.SetColumnSpan(box, 2); row.Children.Add(box);
+            var box = infoBox ?? InfoBox(info!); Grid.SetRow(box, 1); Grid.SetColumnSpan(box, 2); row.Children.Add(box);
             heading.Children.Add(InfoButton(ui, title, box, id));
-            if (trailing != null) AutomationProperties.SetHelpText(trailing, info);
+            if (trailing != null && info != null) AutomationProperties.SetHelpText(trailing, info);
         }
         return row;
     }
@@ -152,7 +152,7 @@ internal sealed partial class SettingsWindow
         }
     }
 
-    private static Border InfoBox(string text)
+    internal static Border InfoBox(string text)
     {
         var body = Label(text, 12); body.TextWrapping = TextWrapping.Wrap; body.LineHeight = 17;
         body.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
@@ -163,7 +163,7 @@ internal sealed partial class SettingsWindow
 
     /// The ⓘ beside a title; it shows or hides the explanation under the row.
     private Button InfoButton(string title, UIElement box, string? id) => InfoButton(ui, title, box, id);
-    private static Button InfoButton(UiText ui, string title, UIElement box, string? id)
+    internal static Button InfoButton(UiText ui, string title, UIElement box, string? id)
     {
         var glyph = new IconGlyph { Symbol = "info.circle", Width = 14, Height = 14 };
         glyph.SetResourceReference(IconGlyph.InkProperty, "SettingsSecondary");
@@ -236,7 +236,7 @@ internal sealed partial class SettingsWindow
     }
 
     /// A service's quota in one line: what is left in each window and a link to
-    /// its trend on History, or the error with Retry.
+    /// its trend on Quota, or the error with Retry.
     private Grid ProviderQuotaRow(string provider)
     {
         var end = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -244,7 +244,7 @@ internal sealed partial class SettingsWindow
         Identify(summary, "settings." + provider + ".quota", ""); end.Children.Add(summary);
         var trend = new Button { Content = ui.Text("main.quota.trend"), Style = (Style)FindResource("SettingsLink"), FontSize = 12.5, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         Identify(trend, "settings." + provider + ".quota_trend", ui.Text("main.quota.trend"));
-        trend.Click += async (_, _) => { historyProvider = provider; await NavigateAsync("history"); };
+        trend.Click += async (_, _) => await OpenQuotaAsync(provider);
         end.Children.Add(trend);
         var retry = new Button { Content = ui.Text("connections.retry"), Margin = new Thickness(8, 0, 0, 0), Visibility = Visibility.Collapsed };
         Identify(retry, "settings." + provider + ".quota_retry", ui.Text("connections.retry"));

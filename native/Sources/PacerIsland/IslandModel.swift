@@ -86,6 +86,7 @@ final class IslandModel: ObservableObject {
     @Published var activities: [SessionActivity] = [] {
         didSet {
             activityState.replaceActivities(activities, at: now)
+            if historyRecorder != nil { historyHostTitles.note(activities) }
             if latestFirstOutputLatency != activityState.latestFirstOutput?.seconds {
                 latestFirstOutputLatency = activityState.latestFirstOutput?.seconds
             }
@@ -247,7 +248,11 @@ final class IslandModel: ObservableObject {
     var harnessCreditsAttention = HarnessCreditsNoticePolicy()
     var resetExpiryAttention = ResetExpiryNoticePolicy()
     /// Successive balance readings, for what the account was charged beyond this Mac.
-    var deepseekHistory = DeepSeekBalanceHistory()
+    var deepseekHistory = DeepSeekBalanceHistory() {
+        didSet {
+            if oldValue.currency != deepseekHistory.currency { historyRecorder?.setDeepSeekCurrency(deepseekCurrency) }
+        }
+    }
     /// Spend-spike notices stay quiet until this moment after "Not for an hour".
     var deepseekSpikeSnoozedUntil = Date.distantPast
     var deepseekFailureCount = 0
@@ -266,7 +271,11 @@ final class IslandModel: ObservableObject {
     var deepseekBalanceStarting = false
     @Published var deepseekStreamStatuses: [String: RuntimeStreamStatus] = [:]
     @Published var deepseekUsage = DeepSeekLocalUsage()
-    @Published var deepseekBalance: DeepSeekBalance?
+    @Published var deepseekBalance: DeepSeekBalance? {
+        didSet {
+            if oldValue?.currency != deepseekBalance?.currency { historyRecorder?.setDeepSeekCurrency(deepseekCurrency) }
+        }
+    }
     @Published var deepseekBalanceError: DeepSeekBalanceError?
     @Published var deepseekRefreshing = false
     @Published private(set) var selectedProvider: AgentProvider = .codex
@@ -373,6 +382,7 @@ final class IslandModel: ObservableObject {
             sourceNames: streamStatuses.compactMapValues(\.sourceName), showsDeepSeekTurnCost: showsDeepSeekTurnCost,
             progressRingProviders: progressRingProviders, pageSize: panelOptions.pageSize,
             showsDelegationRows: true)
+        options.deepseekCurrency = deepseekCurrency
         options.showContextLevel = panelOptions.showContextLevel
         options.hiddenTurnCredits = hiddenTurnCredits
         return options
@@ -1469,6 +1479,7 @@ final class IslandModel: ObservableObject {
     /// Whether the pointer is where the last alert was; the window controller knows.
     var pointerInAlertArea: () -> Bool = { false }
     var permitsMenuBarAlert: () -> Bool = { true }
+    var onWillPresentAlert: (() -> Void)?
     var onAlertAnnouncement: ((String) -> Void)?
     var holdsDemoAlert: Bool { demo && DemoAlert(arguments: demoArguments) != nil && demoArguments?.contains("--demo-alert-hold") == true }
     private var hidesWhenAttached = false
@@ -1639,11 +1650,11 @@ final class IslandModel: ObservableObject {
     func openSettings(for provider: AgentProvider) {
         onSettings?(.page(SettingsPane(provider: provider)))
     }
-    /// The panel's reset capsule asks History to open on Codex with the deadlines showing.
+    /// The panel's reset capsule asks Quota to open on Codex with the deadlines showing.
     private(set) var opensResetExpiries = false
     func openResetExpiries() {
         opensResetExpiries = true
-        onSettings?(.page(.history))
+        onSettings?(.page(.quota))
     }
     /// History takes the request once, when it appears.
     func takeResetExpiryRequest() -> Bool { defer { opensResetExpiries = false }; return opensResetExpiries }
@@ -1896,6 +1907,73 @@ final class IslandModel: ObservableObject {
     private var appliedCodexSSH: Bool?
     private var durableAccountScope: String?
     private var lastRemoteDiscovery = Date.distantPast
+    var statsDisplay: (metric: HistoryMetric, grouping: HistoryTokenGrouping, axis: HistorySpeedAxis)?
+    // Only the real app installs a recorder. Demo, tests and diagnostics stay isolated.
+    var historyRecorder: HistoryRecorder? {
+        didSet { historyRecorder?.setDeepSeekCurrency(deepseekCurrency) }
+    }
+    var historyImportSources: HistoryImportSources {
+        var homes: [AgentProvider: [URL]] = [:]
+        var cycles: [AgentProvider: QuotaCycleHistory] = [:]
+        if isModuleEnabled(.codex) {
+            homes[.codex] = [home]
+            cycles[.codex] = codexHistory
+        }
+        if isModuleEnabled(.claude) {
+            homes[.claude] = [claudeHome]
+            cycles[.claude] = claudeHistory
+        }
+        if isModuleEnabled(.deepseek) { homes[.deepseek] = [deepseekHome] }
+        for definition in localHarnesses.definitions where isModuleEnabled(definition.descriptor.id) {
+            homes[definition.descriptor.id] = [localHarnessHome(definition)]
+            cycles[definition.descriptor.id] = localQuota[definition.descriptor.id]?.history
+        }
+        return HistoryImportSources(homes: homes, antigravityCLI: antigravityCLIHome, files: MacFileSystem(), currentCycles: cycles) {
+            ClaudeApplicationResolver.remoteMirrorSessionIDs(claudeHome: $0)
+                .union(ClaudeApplicationResolver.desktopCloudSessionIDs())
+        }
+    }
+    private let historyHostTitles = HistoryHostTitles()
+    var historyLookup: HistoryDetailLookup? {
+        guard let historyRecorder else { return nil }
+        var homes: [AgentProvider: URL] = [.codex: home, .claude: claudeHome, .deepseek: deepseekHome]
+        for definition in localHarnesses.definitions { homes[definition.descriptor.id] = localHarnessHome(definition) }
+        return HistoryDetailLookup(recorder: historyRecorder, homes: homes, antigravityCLI: antigravityCLIHome,
+                                   files: MacFileSystem(), hostTitles: historyHostTitles)
+    }
+    private var remoteHistoryFactory: RemoteHistoryFactory?
+    var remoteHistory: RemoteHistoryFactory? {
+        guard let historyRecorder, !stopped, !sleeping, !demo else { return nil }
+        if let remoteHistoryFactory { return remoteHistoryFactory }
+        let factory = RemoteHistoryFactory(recorder: historyRecorder, providers: Set(enabledProviders))
+        remoteHistoryFactory = factory
+        return factory
+    }
+    private var historySources: [AgentProvider: (Int, HistorySource)] = [:]
+    func historySource(_ provider: AgentProvider) -> HistorySource? {
+        guard let historyRecorder, !stopped, !sleeping, !demo, isModuleEnabled(provider) else { return nil }
+        let version = sourceGeneration(for: provider)
+        if let existing = historySources[provider], existing.0 == version { return existing.1 }
+        let root = provider == .codex ? home : provider == .claude ? claudeHome : localHarnessHome(provider) ?? deepseekHome
+        let source = historyRecorder.bind(provider, home: root)
+        historySources[provider] = (version, source)
+        readBackHistory()
+        return source
+    }
+    private func retireHistory(_ provider: AgentProvider, _ pause: HistoryPause) {
+        if historySources.removeValue(forKey: provider) != nil { historyRecorder?.invalidate(provider, pause) }
+    }
+    /// How long new readers have to find what is running before the logs of the time without them are read.
+    var historyReadBackDelay = Duration.seconds(20)
+    private var historyReadBackTask: Task<Void, Never>?
+    private func readBackHistory() {
+        historyReadBackTask?.cancel()
+        historyReadBackTask = Task { [weak self, historyReadBackDelay] in
+            try? await Task.sleep(for: historyReadBackDelay)
+            guard !Task.isCancelled, let self, !self.sleeping, !self.stopped else { return }
+            self.historyRecorder?.readBack(self.historyImportSources)
+        }
+    }
     private let historyStore: QuotaHistoryStore
     private let localHistoryStores: [AgentProvider: QuotaHistoryStore]
     private var localQuotaCoordinators: [AgentProvider: any LocalHarnessQuotaCoordinator] = [:]
@@ -2039,7 +2117,9 @@ final class IslandModel: ObservableObject {
     }
     /// A client-side removal/replacement retires only its owned collector/setup.
     func reconcileClaudeRemoteTargets(_ discovered: [RemoteActivityTarget]) {
-        if discovered != discoveredClaudeTargets { discoveredClaudeTargets = discovered }
+        if discovered != discoveredClaudeTargets || discovered.map(\.historyRoute) != discoveredClaudeTargets.map(\.historyRoute) {
+            discoveredClaudeTargets = discovered
+        }
         let targets = monitorsSSH ? sshMonitoring.monitored(discovered) : []
         for previous in claudeRemoteTargets where !targets.contains(previous) {
             cancelCodexRemoteProgress(targetID: previous.id)
@@ -2053,7 +2133,9 @@ final class IslandModel: ObservableObject {
             claudeRemoteCheckedAt.removeValue(forKey: previous.id)
             claudeStreamStatuses.removeValue(forKey: previous.id)
         }
-        if claudeRemoteTargets != targets { claudeRemoteTargets = targets }
+        if claudeRemoteTargets != targets || claudeRemoteTargets.map(\.historyRoute) != targets.map(\.historyRoute) {
+            claudeRemoteTargets = targets
+        }
         if codexDelegationLedger.remote.contains(where: { !targets.contains($0.target) }) {
             codexDelegationLedger.remote.removeAll { !targets.contains($0.target) }
             combineActivities()
@@ -2160,6 +2242,7 @@ final class IslandModel: ObservableObject {
     private var rateExpiryWork: DispatchWorkItem?
     private var rateExpiryAt: Date?
     private var codexRunningExpiry: Date?
+    private var codexShowsAppAccess = false
     private var localActivityDirty = false
     private var localActivityNeedsDiscovery = false
     private(set) var watchedLogURLs: [URL] = []
@@ -2199,6 +2282,10 @@ final class IslandModel: ObservableObject {
     var displayMode: IslandDisplayMode { .load(from: defaults) }
     var islandPosition: IslandPosition { .load(from: defaults) }
     var activityRefreshPolicy: ActivityRefreshPolicy { visiblyExpanded ? .expanded : .collapsed }
+    /// An app access reminder goes away only through the log, so read it sooner meanwhile.
+    var codexLogInterval: TimeInterval {
+        (codexShowsAppAccess ? ActivityRefreshPolicy.expanded : activityRefreshPolicy).interval
+    }
     /// Why an open panel cannot be seen. It then refreshes at the collapsed cadence.
     enum VisibilityBlocker: Hashable { case displaySleep, screenLock, inactiveSession, occluded }
     private(set) var visibilityBlockers: Set<VisibilityBlocker> = []
@@ -2221,7 +2308,7 @@ final class IslandModel: ObservableObject {
         durablePanelInView.set(visiblyExpanded)
         if visiblyExpanded { for provider in localQuotaCoordinators.keys { refreshLocalQuota(provider, force: false) } }
         if !demo, !sleeping, !stopped {
-            logWatcher.update(watchedLogURLs, interval: activityRefreshPolicy.interval, flushPending: visiblyExpanded)
+            logWatcher.update(watchedLogURLs, interval: codexLogInterval, flushPending: visiblyExpanded)
             let generation = sourceGeneration
             launchOwnedWork(.init(.presentation, identifier: "activity-policy")) { [weak self] ticket in
                 guard let self else { return }
@@ -2239,6 +2326,7 @@ final class IslandModel: ObservableObject {
     var showInFullscreen: Bool { defaults.bool(forKey: "showInFullscreen") }
     var hideProjects: Bool { defaults.bool(forKey: "hideProjects") }
     var displayID: Int { defaults.integer(forKey: "displayID") }
+    var followsPointer: Bool { DisplayIdentity.choice(in: defaults) == DisplayIdentity.followPointer }
     var taskGroups: [ActivityTaskGroup] { activityState.taskGroups() }
     func taskGroup(for activity: SessionActivity) -> ActivityTaskGroup? { taskGroups.first { $0.primary.id == activity.canonicalized().id } }
     var overview: ActivityOverview { activityState.overview(at: now) }
@@ -2297,6 +2385,8 @@ final class IslandModel: ObservableObject {
         let retrying = Set(sshMonitoring.offIDs).subtracting(next.offIDs)
         sshMonitoring = next
         defaults.set(next.offIDs, forKey: SSHHostMonitoring.defaultsKey)
+        // What a machine did while it was switched off stays out of History.
+        if monitored { remoteHistory?.forget(id) }
         let selectedCodex = codexRemoteTargets
         for target in previousCodex where !selectedCodex.contains(target) {
             cancelCodexRemoteProgress(targetID: target.id)
@@ -2499,7 +2589,7 @@ final class IslandModel: ObservableObject {
             .codexQuota: { await quota?.stop() }, .claudeQuota: { await claudeQuota?.stop() },
             .localQuota: { [localHistoryStores] in for store in localHistoryStores.values { await store.flush() } },
             .cloud: { await cloud?.suspend() }, .balance: { await balance?.stop() }
-        ], activity: [{ await hookCancellation?.value }] +
+        ], activity: [{ [historyRecorder] in await historyRecorder?.flush() }, { await hookCancellation?.value }] +
             activityAdapters.cleanup(.sleep, deadline: deadline, detached: harnesses), deadline: deadline)
     }
     func resumeAfterSleep() async {
@@ -2775,6 +2865,10 @@ final class IslandModel: ObservableObject {
         if localQuota[provider] != shown { localQuota[provider] = shown; now = Date() }
         else { redrawClock() }
         if shown.error == nil { resolveCompactPeriod(provider, snapshot: providerQuota(provider)) }
+        // As for Codex and Claude: an account that can't be read keeps its last reading.
+        if !showingRetainedQuota.contains(provider), !state.refreshing, state.error == nil || state.snapshot == nil {
+            historySource(provider)?.quota(state.snapshot)
+        }
         present(notices)
         onLayoutChange?()
     }
@@ -2831,6 +2925,7 @@ final class IslandModel: ObservableObject {
     @discardableResult
     func applyCodexQuota(_ state: CodexQuotaState, clock: () -> Date = Date.init) -> [IslandNotice] {
         let successful = state.successCount > (codexQuotaState?.successCount ?? 0)
+        if successful || state.snapshot == nil { historySource(.codex)?.quota(state.snapshot) }
         codexQuotaState = state
         var changed = false
         if codexQuota != state.snapshot { codexQuota = state.snapshot; changed = true }
@@ -2986,6 +3081,7 @@ final class IslandModel: ObservableObject {
     @discardableResult
     func applyClaudeQuota(_ state: ClaudeQuotaState, clock: () -> Date = Date.init) -> [IslandNotice] {
         let successful = state.successCount > (claudeQuotaState?.successCount ?? 0)
+        if successful || state.snapshot == nil { historySource(.claude)?.quota(state.snapshot) }
         claudeQuotaState = state
         var changed = false
         if claudeQuota != state.snapshot { claudeQuota = state.snapshot; changed = true }
@@ -3032,7 +3128,8 @@ final class IslandModel: ObservableObject {
             guard generation == self.claudeGeneration, !self.stopped else { return }
             // Local collection starts immediately; SSH route lookups cannot
             // hold up local lifecycle or quota presentation.
-            await self.claudeMonitor.start(home: sourceHome, remoteTargets: self.claudeRemoteTargets, refreshPolicy: self.activityRefreshPolicy) { [weak self] values, statuses, requests, performance, delegation, revision in
+            await self.claudeMonitor.start(home: sourceHome, history: self.historySource(.claude), remoteHistory: self.remoteHistory,
+                remoteTargets: self.claudeRemoteTargets, refreshPolicy: self.activityRefreshPolicy) { [weak self] values, statuses, requests, performance, delegation, revision in
                 guard let model = self else { return }
                 let excluded = await model.claudeMonitor.excludedLocalActivityIDs()
                 await MainActor.run {
@@ -3192,8 +3289,9 @@ final class IslandModel: ObservableObject {
         let generation = sourceGeneration
         let sourceHome = home
         let agentStates = localSubagentStates(remoteActivities)
+        let recorder = historySource(.codex)
         launchOwnedWork(.init(.activity, provider: .codex)) { [weak self, reader] workTicket in
-            let result = await reader.read(home: sourceHome, phaseAwareRate: true, metricsOnly: onlyMetrics, subagentStates: agentStates)
+            let result = await reader.read(home: sourceHome, phaseAwareRate: true, metricsOnly: onlyMetrics, subagentStates: agentStates, history: recorder)
             let expiry = await reader.nextRunningExpiry
             guard let self else { return }
             defer {
@@ -3207,7 +3305,7 @@ final class IslandModel: ObservableObject {
             // the watches follow what the reader follows, not the kind of read asked for.
             if !onlyMetrics || Set(result.watchURLs) != Set(self.watchedLogURLs) {
                 self.watchedLogURLs = result.watchURLs
-                self.logWatcher.update(result.watchURLs, interval: self.activityRefreshPolicy.interval)
+                self.logWatcher.update(result.watchURLs, interval: self.codexLogInterval)
             }
             self.codexRunningExpiry = expiry
             self.receiveLocalUpdate(result.activities, requests: result.requests, excludedIDs: result.excludedIDs)
@@ -3217,6 +3315,11 @@ final class IslandModel: ObservableObject {
 
     func receiveLocalUpdate(_ values: [SessionActivity], requests: [PendingAttentionRequest], excludedIDs: Set<String> = []) {
         now = Date(); excludedCodexActivityIDs = excludedIDs
+        let showsAppAccess = requests.contains(where: \.isCodexAppAccess)
+        if showsAppAccess != codexShowsAppAccess {
+            codexShowsAppAccess = showsAppAccess
+            logWatcher.update(watchedLogURLs, interval: codexLogInterval)
+        }
         activityState.replaceHarness(.codex, with: .init(activities: values, requests: requests))
         refilterEmbeddedSessions()
     }
@@ -3231,7 +3334,8 @@ final class IslandModel: ObservableObject {
         launchOwnedWork(.init(.remote, provider: .codex)) { [weak self] workTicket in
             guard let self else { return }
             defer { if generation == self.sourceGeneration { self.ownedWork.finish(workTicket) } }
-            await self.realtimeMonitor.startAsync(home: sourceHome, includeSSH: self.monitorsSSH, sshMonitoring: self.sshMonitoring,
+            await self.realtimeMonitor.startAsync(home: sourceHome, remoteHistory: self.remoteHistory,
+                includeSSH: self.monitorsSSH, sshMonitoring: self.sshMonitoring,
                 refreshPolicy: self.activityRefreshPolicy) { [weak self] snapshot in
                 // The monitor publishes serially. Keep that order on the UI
                 // queue so a later empty snapshot cannot overtake an ending.
@@ -3415,6 +3519,7 @@ final class IslandModel: ObservableObject {
                 await monitor.updateRemoteProgress(self.isModuleEnabled(provider) && self.showsHarnessProgress(provider))
                 guard self.lifecycle.owns(ticket) else { return }
             }
+            await monitor.record(in: self.historySource(provider), remote: self.remoteHistory)
             await monitor.start(home: home, policy: policy) { [weak self] snapshot in
                 await self?.receiveLocalHarness(provider, snapshot: snapshot, home: home, version: version)
             }
@@ -3507,7 +3612,13 @@ final class IslandModel: ObservableObject {
         PacerAccent.current = PacerAccent(defaults: defaults)
         // Light Liquid Glass turns the whole island light before it redraws.
         syncTone()
-        enabledProviders = configuredProviders
+        // An active import holds the homes selected when it started, even if
+        // General has closed. Stop before disabling one of them.
+        let nextProviders = configuredProviders
+        if enabledProviders.contains(where: { !nextProviders.contains($0) }) {
+            historyRecorder?.stopImport()
+        }
+        enabledProviders = nextProviders
         syncCodexProgressSwitch()
         syncCodexHooks()
         syncDeepSeekProgressSwitch()
@@ -3532,6 +3643,7 @@ final class IslandModel: ObservableObject {
         if appliedCodexSSH != monitorsSSH {
             let changed = appliedCodexSSH != nil
             appliedCodexSSH = monitorsSSH
+            if changed && monitorsSSH { remoteHistory?.forget(nil) }
             if changed && !plan.changedProviders.contains(.codex) {
                 cancelOwnedWork(.init(.remote, provider: .codex))
                 refreshRemote()
@@ -3578,7 +3690,7 @@ final class IslandModel: ObservableObject {
                 .codexQuota: { await previous?.stop() },
                 .realtime: { if current { await stop?() } },
                 .reader: { if current { await reader.reset() } }
-            ], deadline: deadline)
+            ], activity: [{ [historyRecorder = self.historyRecorder] in await historyRecorder?.flush() }], deadline: deadline)
             guard generation == self.sourceGeneration, !self.sleeping, !self.stopped, !Task.isCancelled else { return }
             self.refreshCodexQuota()
             self.activityAdapters[.codex]?.start()
@@ -3616,7 +3728,7 @@ final class IslandModel: ObservableObject {
             let stop = self.stopActivity(.claude, deadline: deadline)
             await ApplicationLifecycleCoordinator.cleanup([
                 .claudeQuota: { await previous?.stop() }, .claudeActivity: { if current { await stop?() } }
-            ], deadline: deadline)
+            ], activity: [{ [historyRecorder = self.historyRecorder] in await historyRecorder?.flush() }], deadline: deadline)
             guard generation == self.claudeGeneration, !self.sleeping, !self.stopped, !Task.isCancelled else { return }
             self.refreshClaudeQuota(); self.activityAdapters[.claude]?.start()
         }
@@ -3651,6 +3763,7 @@ final class IslandModel: ObservableObject {
         stopCodexHookWatch()
         codexHookGeneration += 1
         let hookCoordinator = codexHookRequestedTarget.map { _ in codexHookCoordinator }
+        historyRecorder?.stopImport()
         observations.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0); DistributedNotificationCenter.default().removeObserver($0) }
         networkChanges = nil
         performLifecycle(plan)
@@ -3669,13 +3782,14 @@ final class IslandModel: ObservableObject {
             .localQuota: { [localHistoryStores] in for store in localHistoryStores.values { await store.flush() } },
             .cloud: { await cloud?.stop() }, .remoteSetup: { await setup.shutdown() }, .balance: { await balance?.stop() },
             .harnesses: { for task in localProgress { await task.value } }
-        ], activity: [{ await hookCoordinator?.shutdown() }] +
+        ], activity: [{ [historyRecorder] in await historyRecorder?.flush() },
+                      { [historyRecorder] in await historyRecorder?.finishImportOnQuit() }, { await hookCoordinator?.shutdown() }] +
             activityAdapters.cleanup(.shutdown, deadline: deadline, detached: harnesses), deadline: deadline)
         if !completed { OwnedProcessTermination.terminateAll() }
     }
 
     private func invalidateWork(invalidateSource: Bool = true) {
-        codexRunningExpiry = nil
+        codexRunningExpiry = nil; codexShowsAppAccess = false
         rateExpiryWork?.cancel(); rateExpiryWork = nil; rateExpiryAt = nil
         if invalidateSource { lifecycle.invalidateSources([.codex]) }
         codexQuotaCoordinator?.invalidateSource(); refreshTask?.cancel()
@@ -3755,6 +3869,17 @@ final class IslandModel: ObservableObject {
             deepseekRunning: running.contains { $0.provider == .deepseek })))
     }
     private func performLifecycle(_ plan: ApplicationLifecycleCoordinator.Plan) {
+        if plan.actions.contains(.suspendSources) || plan.actions.contains(.stopSources) {
+            remoteHistoryFactory?.stop()
+            remoteHistoryFactory = nil
+            let pause: HistoryPause = plan.actions.contains(.suspendSources) ? .sleep : .quit
+            for provider in Array(historySources.keys) { retireHistory(provider, pause) }
+        } else if !plan.changedProviders.isEmpty {
+            remoteHistoryFactory?.update(providers: Set(enabledProviders), resetting: plan.changedProviders)
+            if !plan.changedProviders.isDisjoint(with: [.codex, .claude]), remoteHistoryFactory != nil {
+                Task { [claudeMonitor] in await claudeMonitor.updateRemoteHistory() }
+            }
+        }
         if plan.changedProviders.contains(where: { harnessAccounts[$0] != nil }) {
             for provider in plan.changedProviders where harnessAccounts[provider] != nil && !isModuleEnabled(provider) {
                 harnessCreditsAttention.reset(provider)
@@ -3776,9 +3901,13 @@ final class IslandModel: ObservableObject {
             case .clock: scheduleClock()
             case .displayExpiry: scheduleRateExpiry()
             case .pruneActivities: pruneCompletions()
-            case .pruneHistory: pruneQuotaHistory(at: now)
-            case .resetSource(let provider): activityAdapters[provider]?.reset()
-            case .updateActivityPolicy: logWatcher.update(watchedLogURLs, interval: activityRefreshPolicy.interval)
+            case .pruneHistory:
+                pruneQuotaHistory(at: now)
+                historyRecorder?.maintenance()
+            case .resetSource(let provider):
+                retireHistory(provider, .off)
+                activityAdapters[provider]?.reset()
+            case .updateActivityPolicy: logWatcher.update(watchedLogURLs, interval: codexLogInterval)
             case .cloud: syncClaudeCloudMonitor()
             case .balanceBinding: applyDeepSeekBalanceSource()
             case .refilter: refilterEmbeddedSessions()
@@ -3811,7 +3940,7 @@ final class IslandModel: ObservableObject {
         if demoArguments?.contains("--demo-antigravity") == true {
             localQuota[.antigravity] = DemoScenario.antigravityQuota(at: now)
         }
-        makeDeepSeekDemo()
+        makeDeepSeekDemo(currency: demoArguments?.contains("--demo-usd") == true ? .usd : .cny)
         configureHarnessAccounts()
         guard demoArguments != nil else { return }
         setDemoStage(demoArguments?.contains("--demo-cloud") == true ? .tool : .thinking)

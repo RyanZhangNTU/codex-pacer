@@ -24,6 +24,8 @@ internal static class PreferencesCodec
         ["deepSeekWeeklyBudget"] = "deepseekWeeklyBudget", ["deepSeekRingPeriod"] = "deepseekRingPeriod",
         ["deepSeekSpeedSource"] = "deepseekSpeedSource", ["deepSeekShowsTurnCost"] = "deepseekShowsTurnCost",
         ["deepSeekLowBalanceLine"] = "deepseekLowBalanceLine", ["deepSeekSpikeLimit"] = "deepseekSpikeLimit",
+        ["deepSeekDailyBudgetUSD"] = "deepseekDailyBudgetUSD", ["deepSeekWeeklyBudgetUSD"] = "deepseekWeeklyBudgetUSD",
+        ["deepSeekLowBalanceLineUSD"] = "deepseekLowBalanceLineUSD", ["deepSeekSpikeLimitUSD"] = "deepseekSpikeLimitUSD",
         ["deepSeekProgressRing"] = "deepseekProgressRing",
         // Settings → Collaboration keeps each pair's choices under its own keys, as on the Mac.
         ["codexDelegation"] = DelegationPair + "enabled", ["codexDelegationTrigger"] = DelegationPair + "trigger",
@@ -64,6 +66,8 @@ internal static class PreferencesCodec
         foreach (string key in new[] { "islandHideMode", "settingsLayoutTab" })
             if (root[key] != null && (root[key] is not JsonValue choice || !choice.TryGetValue<string>(out _))) root.Remove(key);
         if (root["taskbarMode"] is not JsonValue taskbar || !taskbar.TryGetValue<bool>(out _)) root.Remove("taskbarMode");
+        string concurrencyKey = version == 1 ? "codexDelegationConcurrency" : DelegationPair + "concurrency";
+        if (root[concurrencyKey] is not JsonValue concurrency || !concurrency.TryGetValue<int>(out _)) root.Remove(concurrencyKey);
         DesktopPreferences value;
         if (version == 1)
         {
@@ -189,7 +193,7 @@ internal static class PreferencesCodec
         CodexDelegationInstructions = DesktopPreferences.CleanDelegationInstructions(value.CodexDelegationInstructions),
         CodexDelegationConcurrency = DesktopPreferences.DelegationConcurrency.Contains(value.CodexDelegationConcurrency) ? value.CodexDelegationConcurrency : 3,
         CodexDelegationQuotaFloor = DesktopPreferences.DelegationQuotaFloors.Contains(value.CodexDelegationQuotaFloor) ? value.CodexDelegationQuotaFloor : 0,
-        DisplaySelection = value.DisplaySelection is "primary" or "specified" ? value.DisplaySelection : "automatic",
+        DisplaySelection = value.DisplaySelection is "primary" or "specified" or "followPointer" ? value.DisplaySelection : "automatic",
         Language = value.Language is "en" or "zh-Hans" ? value.Language : "system",
         AppTheme = value.AppTheme is "light" or "dark" ? value.AppTheme : "auto",
         AccentColor = DesktopPreferences.ValidAccent(value.AccentColor) ? value.AccentColor : "multicolor",
@@ -216,7 +220,7 @@ internal static class PreferencesCodec
         CompactMetric = value.CompactMetric is "pace" ? "pace" : "remaining",
         LastSettingsPane = ReadPane(DesktopPreferences.SettingsPage(value.LastSettingsPane))
     };
-    private static string ReadPane(string pane) => pane is "overview" or "history" or "general" or "appearance" or "layout" or "position"
+    private static string ReadPane(string pane) => pane is "overview" or "tasks" or "stats" or "quota" or "general" or "appearance" or "layout" or "position"
         or "notifications" or "codex" or "claude" or "deepseek" or "modules" or "collaboration" or "remote"
         or "about" or "support" or "reminders" or "connections" or "help" or "whatsNew" || DesktopPreferences.IsStoredHarnessPane(pane) ? pane : "overview";
 
@@ -242,8 +246,14 @@ internal static class PreferencesCodec
             if (property.Value == null) root.Remove(key); else root[key] = property.Value.DeepClone();
         }
         foreach (string key in EarlierDelegationKeys) root.Remove(key);
-        if (NamedDisplayFallback(root)) root.Remove("displaySelection");
-        if (value.DisplaySelection == "specified")
+        if (NamedDisplayFallback(root) || !preserveMainDisplay) root.Remove("displaySelection");
+        if (value.DisplaySelection == "followPointer" && !preserveMainDisplay)
+        {
+            // Older versions read a missing ID as Main Display and keep the mode on unrelated edits.
+            root.Remove("displayID");
+            root["displaySelection"] = value.DisplaySelection;
+        }
+        else if (value.DisplaySelection == "specified")
         {
             if (!MainDisplay(value.DisplayID)) root["displayID"] = value.DisplayID;
             else
@@ -300,7 +310,7 @@ internal static class PreferencesCodec
     }
     private static string MainDisplayMode(JsonObject root, string displayID)
     {
-        if (root["displaySelection"] is JsonValue saved && saved.TryGetValue<string>(out var alias) && alias is "automatic" or "primary") return alias;
+        if (root["displaySelection"] is JsonValue saved && saved.TryGetValue<string>(out var alias) && alias is "automatic" or "primary" or "followPointer") return alias;
         return displayID.Length == 0 ? "automatic" : "primary";
     }
 }

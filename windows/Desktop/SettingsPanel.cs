@@ -32,6 +32,7 @@ internal sealed partial class SettingsWindow
     private TextBlock? panelInspectorTitle, panelInspectorDetail;
     private Button? panelInspectorToggle, panelInfoButton;
     private PanelRowPreview? panelPreview;
+    private IconGlyph? panelCostIcon;
     private Point? panelDragStart;
     private string? panelDragBlock;
 
@@ -40,11 +41,12 @@ internal sealed partial class SettingsWindow
         panelEditor = null; panelAutomatic = null; panelRestore = null; panelProjection = null;
         panelTiles.Clear(); panelInspectorPanels.Clear(); panelSegments.Clear(); panelSwitches.Clear(); panelChips.Clear();
         panelInspectorIcon = panelNotice = null; panelInspectorTitle = panelInspectorDetail = null;
-        panelInspectorToggle = panelInfoButton = null; panelPreview = null;
+        panelInspectorToggle = panelInfoButton = null; panelPreview = null; panelCostIcon = null;
         panelDragStart = null; panelDragBlock = null;
     }
 
-    private static bool HasDeepSeekBudget(DesktopPreferences p) => p.DeepSeekMode == "budget" && (p.DeepSeekDailyBudget != null || p.DeepSeekWeeklyBudget != null);
+    private bool HasDeepSeekBudget(DesktopPreferences p) => p.DeepSeekMode == "budget"
+        && p.DeepSeekBudgets(engine?.LatestSnapshot?.Wallet?.UsesUSD == true) is not (null, null);
     private string[] PanelProviders(DesktopPreferences preferences)
     {
         var snapshot = engine?.LatestSnapshot;
@@ -304,6 +306,7 @@ internal sealed partial class SettingsWindow
             var chip = new CheckBox { Style = (Style)FindResource("SettingsFieldChip"), Margin = new Thickness(0, 0, 6, 6) };
             var content = new StackPanel { Orientation = Orientation.Horizontal };
             var glyph = new IconGlyph { Symbol = symbol, Width = 12, Height = 12, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            if (field == "cost") panelCostIcon = glyph;
             glyph.SetBinding(IconGlyph.InkProperty, new System.Windows.Data.Binding(nameof(Foreground)) { Source = chip }); content.Children.Add(glyph);
             var text = new TextBlock { Text = ui.Text("panel.chip." + field), FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
             text.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding(nameof(Foreground)) { Source = chip });
@@ -431,7 +434,9 @@ internal sealed partial class SettingsWindow
             chip.IsEnabled = usable && !session.RequiresRestart;
             AutomationProperties.SetHelpText(chip, usable ? "" : ui.Text("main.panel.row_style_help"));
         }
-        panelPreview?.Update(options);
+        var wallet = engine?.LatestSnapshot?.Wallet;
+        panelPreview?.Update(options, wallet?.CurrencySymbol ?? EngineWallet.DefaultSymbol);
+        if (panelCostIcon != null) panelCostIcon.Symbol = wallet?.UsesUSD == true ? "dollarsign.circle" : "yensign.circle";
         foreach (string provider in QuotaWindowModules().Concat(CreditModules()))
         {
             if (CreditModules().Contains(provider)) Pick(provider + ".center", preferences.Credits(provider).Center);

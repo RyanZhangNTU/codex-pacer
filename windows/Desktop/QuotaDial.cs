@@ -296,7 +296,7 @@ internal sealed class QuotaDial : FrameworkElement
             if (presentation.ConnectTitle == null) WalletSubtitle(drawing, subtitle, top + dash.Height + 5 * k, Side * 0.72);
             return;
         }
-        var currency = Text("¥", 10 * k, PacerPalette.Secondary, true);
+        var currency = Text(wallet.CurrencySymbol, 10 * k, PacerPalette.Secondary, true);
         var whole = Text(wallet.Whole, 21 * k, WalletInk(presentation.BalanceTone), true);
         var cents = Text(wallet.Cents, 9 * k, PacerPalette.Secondary, true);
         double width = currency.WidthIncludingTrailingWhitespace + whole.WidthIncludingTrailingWhitespace + cents.WidthIncludingTrailingWhitespace;

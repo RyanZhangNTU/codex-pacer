@@ -83,10 +83,7 @@ struct SettingsPositionPane: View {
                     .buttonStyle(.main).disabled(!model.canResetIslandPlacement)
             }
         case .display:
-            CardPicker(title: title, selection: $displayID,
-                       options: [(0, L10n.text("settings.main_display"))] + NSScreen.screens.map { screen in
-                           ((screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue ?? 0, screen.localizedName)
-                       })
+            CardPicker(title: title, selection: $displayID, options: Self.displayOptions)
         case .memory:
             CardToggle(title: title, info: L10n.text("appearance.position_per_display_info"),
                        isOn: $positionPerDisplay)
@@ -99,6 +96,11 @@ struct SettingsPositionPane: View {
         case .menuBarWarning:
             MenuBarVisibilityWarning()
         }
+    }
+
+    static var displayOptions: [(Int, String)] {
+        [(0, L10n.text("settings.main_display")), (DisplayIdentity.followPointer, L10n.text("settings.follow_pointer"))]
+            + NSScreen.screens.map { (DisplayIdentity.number($0), $0.localizedName) }
     }
 
     /// While each display keeps its own place, the card names the display

@@ -9,7 +9,10 @@ struct ClaudeActivityReader {
         var sanitized: Bool; var historicalEnd: UInt64?; var liveAfter: Date?
         var registered = false; var registrationEndedAt: Double?
         var context = ClaudeTranscriptContext(); var discardingOversize = false
+        /// `fragment` still holds complete lines, left by the last read's line budget.
+        var holdsLines = false
     }
+    var projectsHistory = false
     private let files: any PlatformFileSystem
     private let clock: @Sendable () -> Date
     private var cursors: [URL: Cursor] = [:]
@@ -20,6 +23,8 @@ struct ClaudeActivityReader {
     private var subagentMetaStamps: [URL: Date] = [:]
     static let initialReadBudget = 512 * 1024
     static let appendReadBudget = 128 * 1024
+    /// The most one append, or one line of it, may hold. A screenshot or a long tool result takes
+    /// more than 1 MiB on one line, and the next reply names that line as its parent.
     static let maximumLiveBacklog = 8 * 1024 * 1024
     static let maximumDirectoryWatches = 99
     private var discoveryDirectories: [URL] = []
@@ -256,7 +261,7 @@ struct ClaudeActivityReader {
             // transcript merely to seek to EOF and read zero bytes.
             let size = metadata.size, firstRead = !cursor.hasRead
             if cursor.hasRead, cursor.identity == metadata.identity, cursor.created == metadata.created,
-               cursor.offset == size, !cursor.fragment.contains(10) { continue }
+               cursor.offset == size, !cursor.holdsLines { continue }
             let reset = firstRead || cursor.identity != metadata.identity || cursor.created != metadata.created || cursor.offset > size
             if reset {
                 if !firstRead {
@@ -279,13 +284,16 @@ struct ClaudeActivityReader {
             if gap {
                 cursor.offset = size - UInt64(budget); cursor.fragment.removeAll()
                 cursor.context = ClaudeTranscriptContext(); cursor.discardingOversize = false
-                if let row = discontinuity(cursor) { records.append(row) }
+                // The first read of an older log skips only what came before this reader.
+                if let row = discontinuity(cursor) { emit([row], historical: firstRead && cursor.liveAfter == nil) }
             }
             do {
                 var fragmentStart = cursor.offset - UInt64(cursor.fragment.count)
                 let bytes = try files.read(url, offset: cursor.offset, maximumBytes: budget)
                 fileReads += 1; bytesRead += bytes.count; cursor.hasRead = true
                 cursor.offset += UInt64(bytes.count); cursor.fragment.append(bytes)
+                // A long line arrives over many reads: only new bytes can end it.
+                let complete = cursor.holdsLines || bytes.contains(10)
                 if gap, let end = cursor.fragment.firstIndex(of: 10) {
                     fragmentStart += UInt64(cursor.fragment.distance(from: cursor.fragment.startIndex, to: end) + 1)
                     cursor.fragment.removeSubrange(...end)
@@ -297,12 +305,12 @@ struct ClaudeActivityReader {
                     } else { fragmentStart += UInt64(cursor.fragment.count); cursor.fragment.removeAll() }
                 }
                 var lines = 0
-                while let end = cursor.fragment.firstIndex(of: 10), lines < 512 {
+                while complete, let end = cursor.fragment.firstIndex(of: 10), lines < 512 {
                     var historical = cursor.historicalEnd.map { fragmentStart < $0 } ?? false
                     let consumed = cursor.fragment.distance(from: cursor.fragment.startIndex, to: end) + 1
                     let line = cursor.fragment.prefix(upTo: end); cursor.fragment.removeSubrange(...end); lines += 1
                     fragmentStart += UInt64(consumed)
-                    if line.count > ClaudeActivityRecord.maximumBytes {
+                    if line.count > Self.maximumLiveBacklog {
                         cursor.context = ClaudeTranscriptContext()
                         if let row = discontinuity(cursor) { records.append(row) }; continue
                     }
@@ -324,12 +332,12 @@ struct ClaudeActivityReader {
                             let failuresOnly = cursor.context.stopHookFailuresOnly(parsed)
                             if prompt == nil, cursor.context.awaitedParent != nil {
                                 let owned = ClaudeActivityRecord.transcript(parsed, sessionID: cursor.session, parentID: cursor.parent,
-                                    promptID: ClaudeTranscriptContext.pendingOwner, stopHookFailuresOnly: failuresOnly)
+                                    promptID: ClaudeTranscriptContext.pendingOwner, stopHookFailuresOnly: failuresOnly, history: projectsHistory)
                                 sanitized = ClaudeTranscriptContext.unowned(owned)
                                 cursor.context.deferLast(owned, historical: historical)
                             } else {
                                 sanitized = ClaudeActivityRecord.transcript(parsed, sessionID: cursor.session, parentID: cursor.parent, promptID: prompt,
-                                    stopHookFailuresOnly: failuresOnly)
+                                    stopHookFailuresOnly: failuresOnly, history: projectsHistory)
                                     + ClaudeActivityRecord.costCheckpoint(parsed, sessionID: cursor.session, parentID: cursor.parent,
                                         latestTimestamp: cursor.context.latestTimestamp, fileEndedAt: fragmentStart == size ? metadata.modified : nil,
                                         registered: cursor.registered,
@@ -341,12 +349,13 @@ struct ClaudeActivityReader {
                     // A late parent proves the owner of descendants read before it.
                     for release in cursor.context.takeReleased() { emit(release.rows, historical: release.historical) }
                 }
-                if cursor.fragment.contains(10) || cursor.offset < size { caughtUp = false; if cursor.sanitized { ownedBacklog = true } }
+                cursor.holdsLines = complete && cursor.fragment.contains(10)
+                if cursor.holdsLines || cursor.offset < size { caughtUp = false; if cursor.sanitized { ownedBacklog = true } }
                 if cursor.offset >= (cursor.historicalEnd ?? UInt64.max),
                    cursor.fragment.isEmpty || cursor.offset - UInt64(cursor.fragment.count) >= (cursor.historicalEnd ?? UInt64.max) {
                     cursor.historicalEnd = nil; cursor.liveAfter = nil
                 }
-                if cursor.fragment.count > ClaudeActivityRecord.maximumBytes {
+                if cursor.fragment.count > Self.maximumLiveBacklog {
                     cursor.fragment.removeAll(); cursor.context = ClaudeTranscriptContext(); cursor.discardingOversize = true
                     if let row = discontinuity(cursor) { records.append(row) }
                 }

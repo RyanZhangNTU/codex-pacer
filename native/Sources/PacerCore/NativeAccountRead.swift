@@ -10,16 +10,17 @@ public final class NativeAccountRead {
     public struct Wallet: Encodable, Sendable {
         public let state = "ok"
         public let sessionFingerprint: String
-        let normal, bonus: [String]
+        let normal, bonus, normalUSD, bonusUSD: [String]
         let otherCurrency: Bool
         let estimation: String?
-        let alertEnabled: Bool
-        let alertBound: String?
+        let alertEnabled, alertEnabledUSD: Bool
+        let alertBound, alertBoundUSD: String?
 
         public func balance(at now: Date) throws -> DeepSeekBalance {
             try DeepSeekBalance.web(["state": state, "sessionFingerprint": sessionFingerprint,
                 "normal": normal, "bonus": bonus, "otherCurrency": otherCurrency, "estimation": estimation as Any,
-                "alertEnabled": alertEnabled, "alertBound": alertBound as Any], at: now)
+                "alertEnabled": alertEnabled, "alertBound": alertBound as Any,
+                "normalUSD": normalUSD, "bonusUSD": bonusUSD, "alertEnabledUSD": alertEnabledUSD, "alertBoundUSD": alertBoundUSD as Any], at: now)
         }
     }
 
@@ -42,7 +43,7 @@ public final class NativeAccountRead {
     public let origin: URL
     private let token: String?
     private let selectedAccount: String?
-    private let alert: String?
+    private let alert, alertUSD: String?
     private let china: Bool
     private let now: Date
     private var workBuddyHeaders: [String: String] = [:]
@@ -54,9 +55,9 @@ public final class NativeAccountRead {
     private var resource: Resource
     public private(set) var step: Step
 
-    public init(deepSeekToken: String, alertBound: String?, now: Date = Date()) {
+    public init(deepSeekToken: String, alertBound: String?, alertBoundUSD: String? = nil, now: Date = Date()) {
         origin = DeepSeekWebScripts.origin
-        token = deepSeekToken; alert = alertBound; self.now = now
+        token = deepSeekToken; alert = alertBound; alertUSD = alertBoundUSD; self.now = now
         selectedAccount = nil; china = false; resource = .wallet
         guard (8...16384).contains(deepSeekToken.utf8.count),
               deepSeekToken.utf8.allSatisfy({ (33...126).contains($0) }) else {
@@ -69,7 +70,7 @@ public final class NativeAccountRead {
     public init(workBuddyChina: Bool, selectedAccount: String?, userAgent: String?, now: Date = Date()) {
         china = workBuddyChina; self.selectedAccount = selectedAccount; self.now = now
         origin = WorkBuddyHarness.accountCredits(workBuddyChina ? .china : .international).sites[0].url
-        token = nil; alert = nil; resource = .accounts
+        token = nil; alert = nil; alertUSD = nil; resource = .accounts
         // WorkBuddy binds the session cookies to the browser's exact User-Agent.
         guard let userAgent, (1...512).contains(userAgent.utf8.count),
               userAgent.utf8.allSatisfy({ (0x20...0x7E).contains($0) }),
@@ -178,13 +179,15 @@ public final class NativeAccountRead {
                 if let n = value as? NSNumber, n === NSNumber(value: true) || n === NSNumber(value: false) { return nil }
                 return DeepSeekBalance.amount(value).map { String($0) }
             }
-            func cny(_ list: [[String: Any]]) -> [String] {
-                list.filter { $0["currency"] as? String == "CNY" }.compactMap { money($0["balance"]) }
+            func amounts(_ list: [[String: Any]], _ currency: String) -> [String] {
+                list.filter { $0["currency"] as? String == currency }.compactMap { money($0["balance"]) }
             }
             let fingerprint = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
-            let wallet = Wallet(sessionFingerprint: fingerprint, normal: cny(normal), bonus: cny(bonus),
-                otherCurrency: (normal + bonus).compactMap { $0["currency"] as? String }.contains { !$0.isEmpty && $0 != "CNY" },
-                estimation: money(data["total_available_token_estimation"]), alertEnabled: alert != nil, alertBound: alert)
+            let wallet = Wallet(sessionFingerprint: fingerprint, normal: amounts(normal, "CNY"), bonus: amounts(bonus, "CNY"),
+                normalUSD: amounts(normal, "USD"), bonusUSD: amounts(bonus, "USD"),
+                otherCurrency: (normal + bonus).compactMap { $0["currency"] as? String }.contains { !$0.isEmpty && $0 != "CNY" && $0 != "USD" },
+                estimation: money(data["total_available_token_estimation"]), alertEnabled: alert != nil, alertEnabledUSD: alertUSD != nil,
+                alertBound: alert, alertBoundUSD: alertUSD)
             step = .init(state: .ready, wallet: wallet)
         case .accounts:
             let list = payload["accounts"] as? [[String: Any]] ?? []

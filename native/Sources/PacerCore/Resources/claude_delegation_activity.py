@@ -102,7 +102,7 @@ class DelegationActivity:
         self.awaiting = {}
         self.session_stamps = {}
         self.rescan = False
-        self.home = self.tail = None
+        self.home = self.tail = self.identity = self.again = None
         self.threads = set()
         self.headers = {}
         self.arrivals = {}
@@ -225,8 +225,22 @@ class DelegationActivity:
             self.wire = rows
             self.next_paths = 0
 
+    def set_history(self, enabled):
+        global history_enabled
+        # A new recorder on the same pipe also needs a handshake.
+        if not history_enabled and not enabled: return
+        history_enabled = enabled
+        self.again = None
+        self.identity = history_root(self.home)
+        self.emit(dict(kind='delegationHistory',version=1,root=self.identity,at=int(time.time()*1000)))
+        if self.identity:self.emit(dict(kind='delegationThreads',threads=sorted(self.threads)))
+
     def set_home(self, selected):
-        if self.home == selected: return
+        identity=history_root(selected)
+        if self.home == selected and self.identity == identity: return
+        self.identity=identity
+        self.again=None
+        if history_enabled:self.emit(dict(kind='delegationHistory',version=1,root=identity,at=int(time.time()*1000)))
         if self.tail: self.tail.close()
         if self.home:
             for path in list(self.dirs):
@@ -237,6 +251,15 @@ class DelegationActivity:
         self.tail = RequestLogTailer(selected, self.publish_rollout, lambda _:True, lambda p:owned_file(selected,p), self.seed_header) if selected else None
         self.set_threads(set())
 
+    def catch_up(self, request, since):
+        def whose(chain):
+            runs = {tid for _,row,_ in self.cache.values() for tid in [row.get('thread')]+row['childThreads'] if tid}
+            return True if any(head['payload'].get(key) in runs for head in chain for key in ('id','parent_thread_id')) else None
+        if self.identity:
+            # Like the live reader, this one follows no links.
+            folders = [f for f in (self.home/'sessions', self.home/'archived_sessions') if owned_directory(f)]
+            self.again = RolloutCatchUp('delegationCatchUp', request, since, folders, lambda p:owned_file(self.home,p), whose)
+
     @staticmethod
     def seed_header(handle, tid):
         meta = matching_meta(handle,tid)
@@ -246,10 +269,9 @@ class DelegationActivity:
 
     def publish_rollout(self, frame):
         for row in frame['sessions']:
-            # Smaller frames leave space for bounded model/usage metadata.
-            for i in range(0,len(row['records']),128):
-                self.emit(dict(kind='delegationActivity', thread=row['threadId'], reset=row['reset'] and i==0,
-                               partial=row['partial'] and i==0, prelude=max(0,row['preludeCount']-i), records=row['records'][i:i+128]))
+            row['thread']=row.pop('threadId')
+            row['prelude']=row.pop('preludeCount')
+            self.emit(dict(row,kind='delegationActivity'))
 
     def set_threads(self, threads):
         if threads != self.threads:
@@ -404,8 +426,14 @@ class DelegationActivity:
             self.locate(now,interval)
             active=any(v[1]['status']=='running' for v in self.cache.values())
             self.next_paths=now+(2 if active and (self.fd<0 or not self.threads or self.pending_header) else 30)
+        if self.tail and history_enabled and self.tail.due is not None and now>=self.tail.due and history_root(self.home)!=self.identity:
+            self.set_home(None);self.next_paths=now
         if self.tail:self.tail.read(now,interval)
+        # Only the ledger knows which logs belong to runs.
+        ready=self.again and (self.again.begun or self.scan is None and not self.verify)
+        if ready and not self.again.step(time.monotonic()+.1,self.emit):self.again=ready=None
         due=[now+.1 if self.scan is not None or self.verify else self.next_scan,self.next_paths,self.next_files]
+        if ready:due.append(now)
         if self.tail:
             due.append(self.tail.next_poll)
             if self.tail.due is not None:due.append(self.tail.due)

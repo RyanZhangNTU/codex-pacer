@@ -187,7 +187,7 @@ extension IslandModel {
             budgetDial: deepseekShowsBudgetDial)
     }
 
-    /// The History pane draws the cycle chart itself; it reads only the text here. Labeling
+    /// The Quota pane draws the cycle chart itself; it reads only the text here. Labeling
     /// every chart point on each redraw only decided whether the placeholder shows, which
     /// the pane shows only without a cycle.
     func quotaHistoryPresentation(_ provider: AgentProvider) -> QuotaHistoryPresentation {

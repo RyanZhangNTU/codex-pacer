@@ -88,9 +88,16 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     public internal(set) var subagentDisplay: SubagentDisplay?
     private(set) var titleWasExplicitlyCleared = false
     public var project: String
+    /// The folder it works in, without the placeholders used until it is known.
+    package var folderName: String? {
+        project.isEmpty || project == provider.displayName || project == "Claude Code" || project == L10n.text("activity.local_task")
+            || provider == .claude && project == sourceHost ? nil : project
+    }
     /// A public provider label for collectors that do not read task titles.
     public private(set) var observedSessionLabel: String?
     public private(set) var threadID: String?
+    /// The name History knows the task by, where `threadID` is not the service's own.
+    package var historyThread: String?
     public private(set) var navigationDirectory: URL?
     public private(set) var desktopSessionID: String?
     /// Another app launched this session through a provider SDK/ACP adapter.
@@ -160,6 +167,10 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     private var cloudReplyRate: OutputEstimate?
     mutating func setCloudReplyRate(_ rate: OutputEstimate?) { cloudReplyRate = rate }
     public private(set) var phase: ActivityPhase = .unknown
+    /// The speed of a Codex turn or of Claude's latest reply, if known.
+    package internal(set) var speedMode: HistorySpeed = .unspecified
+    // Thread settings apply to future turns. The running turn keeps its snapshot.
+    var nextSpeedMode: HistorySpeed = .unspecified
     public private(set) var turnID: String?
     /// Start of a request that spans multiple physical turns.
     var continuedRequestStart: Date?
@@ -193,8 +204,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     /// `/review` works in. A Codex for Claude review run works in such a
     /// sub-thread too; there it is the run itself, so it is not one.
     public var isInternalReview: Bool { autoReviewThread || (reviewSubthread && codexOrigin?.delegated != true) }
-    private var autoReviewThread = false
-    private var reviewSubthread = false
+    private(set) var autoReviewThread = false
+    private(set) var reviewSubthread = false
     /// The sub-thread a Codex for Claude review run works in.
     public var isCodexReviewRun: Bool { reviewSubthread && codexOrigin?.delegated == true }
     struct CodexApprovalReviewer: Equatable, Sendable {
@@ -210,7 +221,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         codexApprovalReviewer?.kind == .auto && codexApprovalReviewer?.turn == turnID
     }
     enum Charge: Equatable, Sendable {
-        case estimatedYuan(total: Double, peak: Double)
+        case estimated(total: Double, peak: Double, usd: Double, peakUSD: Double)
         case credits(Double)
     }
     private struct TurnCharge: Equatable, Sendable {
@@ -226,18 +237,26 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     /// DeepSeek's estimated cost of the current turn in CNY, from local token
     /// counts and the published price list; the platform bill is authoritative.
     public var turnCost: Double? {
-        guard case .estimatedYuan(let total, _)? = turnCharge else { return nil }
+        guard case .estimated(let total, _, _, _)? = turnCharge else { return nil }
         return total
     }
     /// The part of `turnCost` billed at the doubled peak price.
     public var turnPeakCost: Double? {
-        guard case .estimatedYuan(_, let peak)? = turnCharge else { return nil }
+        guard case .estimated(_, let peak, _, _)? = turnCharge else { return nil }
         return peak
     }
-    mutating func setTurnCost(_ value: Double, peak: Double = 0, turnID: String) {
+    public var turnCostUSD: Double? {
+        guard case .estimated(_, _, let usd, _)? = turnCharge else { return nil }
+        return usd
+    }
+    public var turnPeakCostUSD: Double? {
+        guard case .estimated(_, _, _, let peak)? = turnCharge else { return nil }
+        return peak
+    }
+    mutating func setTurnCost(_ value: Double, peak: Double = 0, usd: Double = 0, peakUSD: Double = 0, turnID: String) {
         guard provider == .deepseek, value.isFinite, value >= 0, self.turnID == turnID else { return }
         let peakCost = peak.isFinite ? min(value, max(0, peak)) : 0
-        reportedCharge = TurnCharge(turnID: turnID, amount: .estimatedYuan(total: value, peak: peakCost))
+        reportedCharge = TurnCharge(turnID: turnID, amount: .estimated(total: value, peak: peakCost, usd: usd, peakUSD: peakUSD))
     }
     mutating func setTurnCredits(_ value: Double, turnID: String) {
         guard (0...1_000_000).contains(value), self.turnID == turnID else { return }
@@ -371,6 +390,14 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     // token_count and legacy tool results can omit identity. A child rollout can
     // contain copied ancestor turns, including when the reader attaches mid-file.
     private var ownsRolloutSegment = false
+    var ownsHistorySegment: Bool {
+        !ignoringInheritedHistory && !isIgnoredCodexSession &&
+            (!isInternalReview || historyAccountingOnly) && (parentThreadID == nil || ownsRolloutSegment)
+    }
+    // An auto-review seen in the ordinary read may consume quota. It never
+    // creates a task, watch or alert of its own.
+    var historyAccountingOnly: Bool { isInternalReview && modelName?.lowercased().hasPrefix("codex-auto-review") == true }
+    var historyContinues: Bool { continuedRequestStart != nil }
     mutating func updateParent(_ value: String?) {
         guard let value, let id = provider.validatedSessionID(value), id != threadID else { return }
         parentThreadID = id
@@ -467,6 +494,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         }
         if sameTurn || bothUnattached {
             if modelName == nil { modelName = other.modelName }
+            if speedMode == .unspecified { speedMode = other.speedMode }
             let ownEffortAt = reasoningEffortReportedAt ?? .distantPast
             let otherEffortAt = other.reasoningEffortReportedAt ?? .distantPast
             if modelName != nil, modelName == other.modelName, other.reasoningEffortReported,
@@ -869,7 +897,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             reviewSubthread = reviewSubthread || rawSubagent as? String == "review" || subagent?["review"] != nil
             autoReviewThread = autoReviewThread || ["guardian", "auto_review", "autoreview"].contains(role ?? "") ||
                 ["guardian_review", "auto_review", "autoreview"].contains(threadSource ?? "")
-            if let cwd = payload["cwd"] as? String { project = URL(fileURLWithPath: cwd).lastPathComponent }
+            if let cwd = payload["cwd"] as? String, !cwd.isEmpty { project = URL(fileURLWithPath: cwd, isDirectory: true).lastPathComponent }
+            else if let leaf = HistoryMetadata.project(payload["project"] as? String) { project = leaf }
             return
         }
         guard !isIgnoredCodexSession else { return }
@@ -885,6 +914,14 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         if parentThreadID != nil, let thread = payload["thread_id"] as? String, thread.lowercased() == threadID,
            outer == "token_usage_record" || outer == "turn_context" || outer == "event_msg" {
             ownsRolloutSegment = true
+        }
+        if let speed = HistorySpeed.codexSettings(outer, payload, thread: threadID) { nextSpeedMode = speed }
+        // A remote reader sends the start of a running turn with its speed and the next turn's.
+        defer {
+            if payload["_service_tier"] != nil || payload["_next_service_tier"] != nil, let turnID, payload["turn_id"] as? String == turnID {
+                speedMode = HistorySpeed(codexTier: payload["_service_tier"])
+                nextSpeedMode = HistorySpeed(codexTier: payload["_next_service_tier"])
+            }
         }
         if !isInternalReview, parentThreadID == nil || (turnID != nil && ownsRolloutSegment),
            let timestamp = value["timestamp"] as? String,
@@ -1028,6 +1065,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         let previous = currentProgress
         let goal = codexGoal
         let sameTurn = id != nil && id == turnID
+        if !sameTurn { speedMode = nextSpeedMode }
         let continues = !sameTurn && id != nil && verifiedRoot != nil && verifiedRoot == codexRootTurnID && !codexGoalExpired(at: date) &&
             [.running, .waitingForInput].contains(phase)
         let root = verifiedRoot ?? (sameTurn ? codexRootTurnID : id)
@@ -1104,6 +1142,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
 
     /// Retain provenance while rejecting lifecycle/rate assumptions across a gap.
     mutating func markDiscontinuity() {
+        speedMode = .unspecified; nextSpeedMode = .unspecified
         ownsRolloutSegment = false
         logTurnStart = nil
         phase = .unknown
@@ -1143,6 +1182,20 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
                 startedAt = nil
             }
         }
+    }
+
+    /// A Computer Use call can be many MiB beyond its turn context on attach.
+    /// Bind only a fresh call on the open hook turn, without inferring a reviewer.
+    mutating func recoverAppAccessTurn(_ value: [String: Any], hook: CodexHookState.Thread) {
+        guard turnID == nil, phase == .running, acceptsLogAttention, parentThreadID == nil, !isCodexDelegation,
+              let turn = hook.openTurn, !retiredTurns.contains(turn),
+              value["type"] as? String == "response_item", let payload = value["payload"] as? [String: Any],
+              CodexLogAttention.isComputerUse(payload), CodexProgressEvidence.identifier(payload["call_id"]) != nil,
+              payload["turn_id"].map({ $0 as? String == turn }) ?? true,
+              payload["thread_id"].map({ ($0 as? String)?.lowercased() == threadID }) ?? true,
+              let stamp = value["timestamp"] as? String, let at = Self.parseDate(stamp),
+              at == lastObserved, at >= hook.lastAt else { return }
+        identifyTurn(turn)
     }
 
     /// An explicit ending can survive when the read window skips its turn anchor.
@@ -1298,7 +1351,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             // turns, not the model of the active one; they still mark a review.
             let configured = event["modelScope"] as? String == "threadConfiguration"
             if !configured { updateModel(in: event, effort: "reasoningEffort", at: date) }
-            if let cwd = event["cwd"] as? String { project = URL(fileURLWithPath: cwd).lastPathComponent }
+            if let cwd = event["cwd"] as? String { project = URL(fileURLWithPath: cwd, isDirectory: true).lastPathComponent }
+            else if let leaf = HistoryMetadata.project(event["project"] as? String) { project = leaf }
             let source = (event["source"] as? String ?? "").lowercased().replacingOccurrences(of: "_", with: "")
             if provider == .codex {
                 let model = configured ? event["model"] as? String : modelName
@@ -1343,7 +1397,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             }
             // Idle status alone cannot prove that a particular turn completed.
             if status == "active", let flags = event["flags"] as? [String],
-               flags.contains("waitingOnApproval") || flags.contains("waitingOnUserInput"), turnID != nil {
+               flags.contains("waitingOnApproval") || flags.contains("waitingOnUserInput"),
+               turnID != nil || (liveStatusOnly && hasLiveEvidence && liveTurnStarted) {
                 phase = .waitingForInput; phaseChangedAt = date
                 waitingForApproval = flags.contains("waitingOnApproval")
                 generationRate.setWaiting(true, at: date)

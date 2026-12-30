@@ -51,6 +51,50 @@ final class ActivityTaskPresentationTests: XCTestCase {
         XCTAssertEqual(row.effort, ModelDisplay.effortLabel(activity.reasoningEffort!))
     }
 
+    func testARowShowsTheSpeedOfItsTurn() {
+        let thread = "019a0000-0000-7000-8000-000000000066", format = ISO8601DateFormatter()
+        func event(_ sec: Double, _ type: String, _ fields: [String: Any] = [:]) -> [String: Any] {
+            ["type": "event_msg", "timestamp": format.string(from: now.addingTimeInterval(sec)), "payload": fields.merging(["type": type]) { $1 }]
+        }
+        func settings(_ sec: Double, _ tier: String) -> [String: Any] {
+            event(sec, "thread_settings_applied", ["thread_id": thread, "thread_settings": ["service_tier": tier]])
+        }
+        func speed(_ activity: SessionActivity) -> HistorySpeed { ActivityTaskRowPresentation(activity: activity, unread: false, at: now).speedMode }
+        var log = SessionActivity(id: thread, sessionID: thread)
+        log.consume(settings(-9, "priority"))
+        XCTAssertEqual(speed(log), .unspecified)
+        log.consume(event(-8, "task_started", ["turn_id": "one"]))
+        log.consume(settings(-7, "ultrafast"))
+        XCTAssertEqual(speed(log), .fast, "A change waits for the next turn")
+        // A hook knows the turn but not its speed.
+        var hook = SessionActivity(id: thread, sessionID: thread)
+        hook.consume(event(-8, "task_started", ["turn_id": "one"]))
+        hook.mergeDisplayMetadata(from: log)
+        XCTAssertEqual(speed(hook), .fast)
+        hook.consume(event(-6, "task_started", ["turn_id": "two"]))
+        hook.mergeDisplayMetadata(from: log)
+        XCTAssertEqual(speed(hook), .unspecified, "Another turn's speed says nothing about this one")
+        log.consume(event(-6, "task_started", ["turn_id": "two"]))
+        XCTAssertEqual(speed(log), .ultrafast)
+
+        // Over SSH a running turn starts with its speed and the next turn's.
+        var remote = SessionActivity(id: thread, sessionID: thread)
+        remote.consume(event(-5, "task_started", ["turn_id": "three", "_service_tier": "fast", "_next_service_tier": "default"]))
+        XCTAssertEqual(speed(remote), .fast)
+        remote.consume(event(-4, "task_started", ["turn_id": "four"]))
+        XCTAssertEqual(speed(remote), .standard)
+
+        // Until its log is read, a run given to Codex goes by what was asked for.
+        var run = SessionActivity(id: thread, sessionID: thread)
+        run.codexDelegation = CodexDelegationLink(parentID: "parent", label: "Run", mode: .task, write: false, worktree: false, status: .running,
+                                                  started: now, directory: URL(fileURLWithPath: "/tmp/run"))
+        XCTAssertEqual(speed(run), .unspecified)
+        run.codexDelegation?.fast = true
+        XCTAssertEqual(speed(run), .fast)
+        let row = ActivityTaskRowPresentation(activity: run, unread: false, at: now)
+        XCTAssertTrue(row.delegationDetail.contains { $0.value.hasSuffix(L10n.text("delegation.detail.fast")) })
+    }
+
     func testChildAttentionUpdatesFamilyStatusAndHeaderWithoutChangingTaskCount() throws {
         let activities = DemoScenario.subagentTasks(stage: .tool, at: now)
         let child = activities[1]

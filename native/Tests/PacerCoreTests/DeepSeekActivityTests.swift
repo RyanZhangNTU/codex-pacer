@@ -75,6 +75,120 @@ final class DeepSeekActivityTests: XCTestCase {
         XCTAssertNil(DeepSeekSessionLog.parse(Data(#"{"type":"session","version":5,"id":"session-11111111-2222-4333-8444-555555555555","createdAt":1793066400000}"#.utf8)))
     }
 
+    func testServerSearchReadsOnlyTheEnvelope() throws {
+        let raw = line("web/deepseek-search-llm-request", seq: 12, at: 3, ["query": "PRIVATE_QUERY"])
+        let expected = DeepSeekLogRecord(seq: 12, at: peak.addingTimeInterval(3), event: .serverSearch)
+        for light in [false, true] {
+            XCTAssertEqual(DeepSeekSessionLog.parse(raw, light: light), expected)
+            // Even an unreadable body cannot affect the count.
+            XCTAssertEqual(DeepSeekSessionLog.parse(Data(raw.dropLast(5)), truncated: true, light: light), expected)
+            let arguments = ["queries": ["PRIVATE", "PRIVATE", "PRIVATE"]]
+            let call = line("tool/call", seq: 13, at: 4, ["turn": 1, "callId": "q", "name": "web_search", "arguments": arguments])
+            let record = try XCTUnwrap(DeepSeekSessionLog.parse(call, light: light))
+            XCTAssertEqual(record.event, .toolCall(turn: 1, call: "q", kind: .search(queries: 3)))
+            XCTAssertFalse(String(describing: record).contains("PRIVATE"))
+        }
+    }
+
+    func testParallelServerSearchesCostTheirQueriesAtBillingStart() throws {
+        let start = Date(timeIntervalSince1970: 1_793_462_400)
+        var searches = DeepSeekPricing.Searches()
+        searches.start("early", queries: 1)
+        searches.serverRequest()
+        XCTAssertNil(searches.finish("early", isError: false, at: start.addingTimeInterval(-1)))
+        searches.start("a", queries: 1)
+        searches.serverRequest()
+        searches.start("b", queries: 3)
+        for _ in 0..<3 { searches.serverRequest() }
+        let b = try XCTUnwrap(searches.finish("b", isError: false, at: start))
+        let a = try XCTUnwrap(searches.finish("a", isError: false, at: start))
+        XCTAssertEqual(b.cny, 0.015, accuracy: 1e-12)
+        XCTAssertEqual(a.cny, 0.005, accuracy: 1e-12)
+        XCTAssertEqual(a.usd + b.usd, 0.003, accuracy: 1e-12)
+        XCTAssertNil(searches.finish("a", isError: false, at: start))
+    }
+
+    // Record 10 lands exactly at noon in Beijing on 18 November.
+    private let searchBase = Date(timeIntervalSince1970: 1_794_974_390)
+    private var searchLog: [Data] {
+        let offset = searchBase.timeIntervalSince(peak)
+        func call(_ seq: Int, _ id: String, _ name: String = "web_search", arguments: Any = ["queries": ["PRIVATE"]]) -> Data {
+            line("tool/call", seq: seq, at: offset + Double(seq), ["turn": 1, "step": 1, "callId": id, "name": name, "arguments": arguments])
+        }
+        func server(_ seq: Int) -> Data {
+            line("web/deepseek-search-llm-request", seq: seq, at: offset + Double(seq), ["query": "PRIVATE_QUERY"])
+        }
+        func result(_ seq: Int, _ id: String, error: Bool = false) -> Data {
+            line("tool/result", seq: seq, at: offset + Double(seq), ["turn": 1, "step": 1,
+                "message": ["role": "tool", "toolCallId": id, "content": String(repeating: "PRIVATE", count: 640),
+                            "isError": error] as KeyValuePairs<String, Any>])
+        }
+        let three = ["queries": ["PRIVATE_A", "PRIVATE_B", "PRIVATE_C"]]
+        return [header, line("turn/start", seq: 1, at: offset + 1, ["turn": 1]),
+                call(2, "earlier", arguments: ["queries": ["PRIVATE_A", "PRIVATE_B"]]), server(3), server(4), result(5, "earlier"),
+                call(6, "atNoon"), server(7), result(10, "atNoon"),
+                call(11, "left"), call(12, "right"), server(13), server(14), result(15, "right"), result(16, "left"),
+                call(17, "one", "search"), call(18, "three", arguments: json(three)), result(19, "three"), result(20, "one"),
+                call(21, "failed"), result(22, "failed", error: true),
+                call(23, "page", "web_fetch"), result(24, "page"), call(25, "alias", "fetch"), result(26, "alias"),
+                call(27, "fallback", arguments: "{}"), result(28, "fallback"), call(29, "unfinished"),
+                line("model/selection", seq: 30, at: offset + 30, ["provider": "openrouter", "model": "deepseek-flash"]),
+                call(31, "thirdParty"), result(32, "thirdParty"),
+                line("turn/end", seq: 33, at: offset + 33, ["turn": 1, "reason": ["kind": "completed"]])]
+    }
+
+    func testSearchChargesOnlySuccessfulResultsAndReplaysOnce() throws {
+        var state = DeepSeekActivityState()
+        let log = searchLog, now = searchBase.addingTimeInterval(40)
+        feed(&state, Array(log.prefix(5)), now: now)
+        XCTAssertTrue(state.ledger.isEmpty)
+        feed(&state, Array(log.dropFirst(5)), now: now)
+        let ledger = state.ledger
+        XCTAssertEqual(ledger.earliestEntryAt, searchBase.addingTimeInterval(5))
+        var expected = DeepSeekSpendLedger()
+        let billed: [(String, Double, Double)] = [("earlier", 5, 2), ("three", 19, 3), ("one", 20, 1), ("fallback", 28, 1)]
+        for (id, second, count) in billed {
+            expected.record(id: session + ":tool:" + id, at: searchBase.addingTimeInterval(second),
+                            cost: count * 0.005, costUSD: count * 0.00075, task: session, turnID: "1.1")
+        }
+        XCTAssertEqual(ledger, expected)
+        XCTAssertEqual(try XCTUnwrap(state.activities.first?.turnCost), 0.035, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(state.activities.first?.turnCostUSD), 0.00525, accuracy: 1e-12)
+        feed(&state, log, attaching: true, now: now)
+        XCTAssertEqual(state.ledger, ledger)
+    }
+
+    func testHistoryImportsSearchResultsAcrossCheckpoints() throws {
+        let home = FileManager.default.temporaryDirectory, now = searchBase.addingTimeInterval(40)
+        let key = HistoryKey(secret: Data(repeating: 7, count: 32))
+        var file = HistoryImportFile(provider: .deepseek, home: home, url: home.appendingPathComponent(DeepSeekSessionReader.logName),
+            info: .init(identity: "log", size: 1, modified: now, created: peak, isRegularFile: true), id: "log", thread: session,
+            parent: nil, checkpoint: .init(identity: "log", size: 1, modified: now))
+        var parts = [HistoryDay]()
+        for _ in 0..<2 {
+            file.checkpoint.cursor = nil
+            for row in searchLog {
+                let parser = HistoryImportParser(file: file, key: key, floor: peak.historyMS, until: now.historyMS)
+                parser.consume(row)
+                let saved = try JSONEncoder().encode(parser.resume)
+                XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("PRIVATE"))
+                XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("unfinished"))
+                file.checkpoint.cursor = try JSONDecoder().decode(HistoryImportCursor.self, from: saved)
+                for (day, part) in parser.days {
+                    let data = try HistoryShard.encode(part, base: day)
+                    parts.append(try HistoryShard.decode(data, base: day))
+                }
+            }
+        }
+        let tools = try XCTUnwrap(HistoryDay.joinedSegments(parts).first?.tools.values)
+        XCTAssertEqual(tools.count, 12)
+        XCTAssertEqual(tools.filter { $0.end == nil }.map(\.name), ["web_search"])
+        let billed = tools.filter { $0.costNanoCNY != nil }.sorted { ($0.end ?? 0) < ($1.end ?? 0) }
+        XCTAssertEqual(billed.map(\.costNanoCNY), [10_000_000, 15_000_000, 5_000_000, 5_000_000])
+        XCTAssertEqual(billed.map(\.start), [2, 18, 17, 27].map { searchBase.historyMS + $0 * 1000 })
+        XCTAssertEqual(billed.map(\.end), [5, 19, 20, 28].map { searchBase.historyMS + $0 * 1000 })
+    }
+
     func testTurnRunsThroughToolsAndSettlesSpeedLatencyAndCost() throws {
         var state = DeepSeekActivityState()
         feed(&state, [header, line("model/selection", seq: 1, at: 0, ["provider": "deepseek-account", "model": "deepseek-flash", "reasoningEffort": "low"]),
@@ -101,6 +215,13 @@ final class DeepSeekActivityTests: XCTestCase {
         let expected = (2000 * 1.0 + 8000 * 0.02 + 300 * 4.0) * 2 / 1_000_000
         XCTAssertEqual(value.turnCost ?? 0, expected, accuracy: 1e-9)
         XCTAssertEqual(state.ledger.total(in: DateInterval(start: peak, duration: 3600)).peak, expected, accuracy: 1e-9)
+        let usd = state.ledger.priced(in: .usd)
+        let interval = DateInterval(start: peak, duration: 3600)
+        XCTAssertEqual(usd.total(in: interval).peak, 0.001008, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(usd.tasks(in: interval).first?.total), 0.001008, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(value.turnCostUSD), 0.001008, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(value.turnPeakCostUSD), 0.001008, accuracy: 1e-9)
+        XCTAssertEqual(state.ledger.total(in: interval).total, expected, accuracy: 1e-9)
         XCTAssertEqual(state.latestProvider?.name, "deepseek-account")
         XCTAssertNil(state.performanceUpdates.first?.firstTokenLatency, "Only a turn's first response reports latency")
     }
@@ -326,12 +447,32 @@ final class DeepSeekActivityTests: XCTestCase {
         XCTAssertTrue(DeepSeekPricing.isPeak(at: peak.addingTimeInterval(-18 * 86_400)), "The Friday after the holiday is a working day")
         XCTAssertFalse(DeepSeekPricing.isPeak(at: peak.addingTimeInterval(-17 * 86_400)), "A make-up Saturday is treated as a weekend")
         let searchStart = Date(timeIntervalSince1970: 1_793_462_400) // 2026-11-01 00:00 in Beijing.
-        XCTAssertNil(DeepSeekPricing.toolCost("web_search", at: searchStart.addingTimeInterval(-1)), "Search is free until November")
-        XCTAssertEqual(DeepSeekPricing.toolCost("web_search", at: searchStart) ?? 0, 0.005, accuracy: 1e-9)
-        XCTAssertNil(DeepSeekPricing.toolCost("bash", at: searchStart))
+        for server in [false, true] {
+            XCTAssertNil(DeepSeekPricing.searchCost(1, serverSide: server, at: searchStart.addingTimeInterval(-1)), "Search is free until November")
+            let cost = try XCTUnwrap(DeepSeekPricing.searchCost(3, serverSide: server, at: searchStart))
+            XCTAssertEqual(cost.cny, 0.015, accuracy: 1e-12); XCTAssertEqual(cost.usd, 0.00225, accuracy: 1e-12)
+        }
+        XCTAssertEqual(DeepSeekPricing.searchTools, ["web_search", "search"], "Page fetches are not charged")
+        let mixed = try XCTUnwrap(DeepSeekUsage(input: 900_000, cacheRead: 1_000_000, cacheWrite: 100_000, output: 1_000_000))
+        for (model, price) in [("deepseek-flash", 0.753), ("deepseek-v4-pro", 2.662)] {
+            for (date, factor) in [(peak, 2.0), (peak.addingTimeInterval(9000), 1.0)] {
+                let cost = DeepSeekPricing.cost(model: model, usage: mixed, at: date, currency: .usd)
+                XCTAssertEqual(try XCTUnwrap(cost), price * factor, accuracy: 1e-9)
+            }
+        }
         XCTAssertTrue(DeepSeekPricing.isOfficial(provider: "deepseek-account"))
         XCTAssertTrue(DeepSeekPricing.isOfficial(provider: nil), "A log without a provider is Harness's own default")
         XCTAssertFalse(DeepSeekPricing.isOfficial(provider: "openrouter"))
+    }
+
+    func test2027HolidayPricing() throws {
+        let holiday = try XCTUnwrap(SessionActivity.parseDate("2027-02-12T10:00:00+08:00"))
+        let makeUpSunday = try XCTUnwrap(SessionActivity.parseDate("2027-02-14T10:00:00+08:00"))
+        let monday = try XCTUnwrap(SessionActivity.parseDate("2027-02-15T10:00:00+08:00"))
+        XCTAssertFalse(DeepSeekPricing.isPeak(at: holiday))
+        XCTAssertFalse(DeepSeekPricing.isPeak(at: makeUpSunday))
+        XCTAssertTrue(DeepSeekPricing.isPeak(at: monday))
+        XCTAssertEqual(DeepSeekPricing.holidays.filter { $0.hasPrefix("2027-") }.count, 18)
     }
 
     func testHolidayCalendarCoversTheCurrentBeijingYear() {
@@ -470,6 +611,59 @@ final class DeepSeekActivityTests: XCTestCase {
         let ending = reader.read(home: home, discover: false, now: now.addingTimeInterval(3))
         XCTAssertEqual(ending.lines.count, 2)
         XCTAssertFalse(ending.lines.contains(where: \.attaching))
+    }
+
+    func testHistoryImportUsesTimestampedHarnessFrames() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = home.appendingPathComponent("sessions/work/session-" + session)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(DeepSeekSessionReader.logName)
+        try (opening + closing).write(to: file)
+        let now = peak.addingTimeInterval(86400)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { now })
+        let input = HistoryImportSources(homes: [.deepseek: [home]], files: HistoryImportTestFiles())
+        let result = try await recorder.startImport(input)
+        XCTAssertEqual(result.requests, 1)
+        let days = await recorder.records(in: .init(start: peak.addingTimeInterval(-86400), end: now))
+        let task = try XCTUnwrap(HistoryDay.joinedSegments(days).first)
+        XCTAssertEqual(task.marks.last?.state, .completed)
+        XCTAssertEqual(task.project, "fixture-project")
+        XCTAssertEqual(task.requests.values.first?.timing, .unavailable)
+    }
+
+    func testMonitorRebindsHistoryWithoutReplayingTheOpenSession() async throws {
+        struct NoEvents: ActivityFileEvents {
+            func watch(_ url: URL, isDirectory: Bool, changed: @escaping @Sendable (ActivityFileEvent) -> Void) -> (any ActivityFileWatch)? { nil }
+        }
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = home.appendingPathComponent("sessions/work/session-" + session)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(DeepSeekSessionReader.logName)
+        try opening.write(to: file)
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [peak] in peak })
+        let monitor = DeepSeekActivityMonitor(files: TestFileSystem(), fileEvents: NoEvents(),
+            liveSessions: { Set($0.keys) }, clock: { [peak] in peak.addingTimeInterval(3) })
+        await monitor.start(home: home, history: recorder.bind(.deepseek, home: home)) { rows, _, _, _, _ in
+            XCTAssertEqual(rows.first?.phase, .running)
+        }
+        recorder.invalidate(.deepseek)
+        let writer = try FileHandle(forWritingTo: file)
+        try writer.seekToEnd(); try writer.write(contentsOf: closing); try writer.close()
+        await monitor.start(home: home, history: recorder.bind(.deepseek, home: home)) { [key] rows, _, _, _, _ in
+            XCTAssertEqual(rows.map(\.id), [key])
+            XCTAssertEqual(rows.first?.isHistoricalCompletion, false)
+        }
+        await monitor.refresh()
+        await monitor.refresh()
+        await monitor.shutdown()
+        let days = await recorder.records(in: .init(start: peak, duration: 60))
+        let segments = HistoryDay.joinedSegments(days)
+        XCTAssertEqual(segments.count, 1)
+        XCTAssertEqual(segments.first?.requests.count, 1)
+        XCTAssertEqual(segments.first?.marks.last?.state, .completed)
     }
 
     func testReaderAttachesExistingLogAndReadsLaterFramesLive() throws {

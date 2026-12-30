@@ -79,7 +79,7 @@ final class DeepSeekWebBalanceReader: NSObject, WKNavigationDelegate {
     func credential() async throws -> MacAccountCredential? {
         let value = try await evaluate(DeepSeekWebScripts.accountCredentialScript)
         guard let fields = value as? [String: Any], let token = fields["token"] as? String else { return nil }
-        return MacAccountCredential(token: token, alertBound: fields["alertBound"] as? String)
+        return MacAccountCredential(token: token, alertBound: fields["alertBound"] as? String, alertBoundUSD: fields["alertBoundUSD"] as? String)
     }
 
     private func evaluate(_ script: String) async throws -> Any? {

@@ -207,6 +207,9 @@ struct WhatsNewItemRow: View {
             }
         case .openExpandedPanel, .openCollapsedBar, .openAppearance, .openModules, .openCollaboration, .openCollapseExpand, .openNotifications, nil:
             if let destination = item.settingsDestination { pageLink(destination) }
+        case .openOverview, .openStats, .openQuota:
+            // These pages hold no settings, so the link carries the page's name.
+            if let destination = item.settingsDestination { pageLink(destination, label: destination.title) }
         case .codexHooksSetup:
             EmptyView()
         }
@@ -252,6 +255,9 @@ extension WhatsNew.Item.Control {
         case .openModules: .page(.modules)
         case .openCollaboration: .page(.collaboration)
         case .openCollapseExpand: .page(.position)
+        case .openOverview: .page(.overview)
+        case .openStats: .page(.stats)
+        case .openQuota: .page(.quota)
         case .openAtLogin, .showEmbeddedSessions, .showAppButtons, .codexHooksSetup: nil
         }
     }

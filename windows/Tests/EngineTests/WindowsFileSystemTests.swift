@@ -95,6 +95,25 @@ final class WindowsFileSystemTests: XCTestCase {
         XCTAssertEqual(try files.entries(in: root).map(\.lastPathComponent), ["state.json"])
     }
 
+    func testListingSurvivesAFileHeldWithoutSharing() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-held-port-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = WindowsFileSystem()
+        XCTAssertThrowsError(try files.entries(in: root)) { XCTAssertEqual(($0 as? CocoaError)?.code, .fileReadNoSuchFile) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("folder"), withIntermediateDirectories: true)
+        for name in ["held.jsonl", "other.jsonl", "hidden.jsonl", ".dotted"] {
+            try Data(name.utf8).write(to: root.appendingPathComponent(name))
+        }
+        XCTAssertTrue(SetFileAttributesW(WindowsFiles.wide(root.appendingPathComponent("hidden.jsonl")), DWORD(FILE_ATTRIBUTE_HIDDEN)))
+        let handle = CreateFileW(WindowsFiles.wide(root.appendingPathComponent("held.jsonl")), DWORD(GENERIC_WRITE), 0, nil,
+                                 DWORD(OPEN_EXISTING), DWORD(FILE_ATTRIBUTE_NORMAL), nil)
+        guard let handle, handle != INVALID_HANDLE_VALUE else { return XCTFail("Cannot hold the log") }
+        defer { CloseHandle(handle) }
+        let entries = try files.entries(in: root)
+        XCTAssertEqual(entries.map(\.lastPathComponent).sorted(), ["folder", "held.jsonl", "other.jsonl"])
+        XCTAssertEqual(files.metadata(try XCTUnwrap(entries.first { $0.lastPathComponent == "held.jsonl" }))?.size, 10)
+    }
+
     func testAtomicReplacementPreservesOldFileWhenRenameIsDenied() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-atomic-port-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

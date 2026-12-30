@@ -25,5 +25,22 @@ internal static class DeepSeekIdentityReplyChecks
         payload.Remove("sessionFingerprint");
         if (Parse() is not { State: "ok", SessionFingerprint: null })
             throw new InvalidOperationException("Legacy numeric replies must still parse; Core requires identity before publishing a web balance");
+        payload["sessionFingerprint"] = identity;
+        payload["normalUSD"] = new[] { "12.30", "NaN", "-1", "1e9", new string('0', 65) };
+        payload["bonusUSD"] = new[] { "0.15" };
+        payload["alertEnabledUSD"] = true;
+        payload["alertBoundUSD"] = "2.50";
+        var reply = JsonSerializer.SerializeToElement(Parse());
+        if (reply.GetProperty("normalUSD").GetArrayLength() != 1 || reply.GetProperty("normalUSD")[0].GetString() != "12.3"
+            || reply.GetProperty("bonusUSD")[0].GetString() != "0.15" || !reply.GetProperty("alertEnabledUSD").GetBoolean()
+            || reply.GetProperty("alertBoundUSD").GetString() != "2.5" || reply.GetProperty("normal")[0].GetString() != "90")
+            throw new InvalidOperationException("Both wallets and the dollar alert must reach the engine under their original keys");
+        payload["alertEnabledUSD"] = "true"; payload["alertBoundUSD"] = "Infinity";
+        if (Parse() is not { State: "ok", AlertEnabledUSD: false, AlertBoundUSD: null })
+            throw new InvalidOperationException("Only a boolean and a bounded amount can set the dollar alert");
+        payload["normalUSD"] = new string[65];
+        if (Parse().State != "invalid") throw new InvalidOperationException("The dollar wallet exceeded the list limit");
+        payload["normalUSD"] = Array.Empty<string>(); payload["bonusUSD"] = "10";
+        if (Parse().State != "invalid") throw new InvalidOperationException("A scalar dollar bonus was accepted");
     }
 }
