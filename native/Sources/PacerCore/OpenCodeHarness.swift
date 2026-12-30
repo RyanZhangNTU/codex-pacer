@@ -84,8 +84,15 @@ actor OpenCodeMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
     private var stepLimits: [String: StepLimit] = [:]
     private var witnessedTurns = Set<String>()
     private var databaseStamp: [String: PlatformFileMetadata?]?
+    private var history: HistorySource?
+    private var historySignatures = Set<String>()
 
     init(io: LocalHarnessIO) { self.io = io }
+
+    func record(in history: HistorySource?, remote: RemoteHistoryFactory?) async {
+        self.history = history
+        historySignatures = []
+    }
 
     func observeQuota(_ observer: @escaping @Sendable (LocalQuotaFactory?) async -> Void) {
         quotaObserver = observer
@@ -165,6 +172,7 @@ actor OpenCodeMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             let activity = project(snapshot, now: now)
             lastSuccess = now
             lastObservation = activity
+            if history != nil, dbChanged || force { recordHistory(home: home, now: now) }
             await publishActivity(activity, to: publish)
         case .incompatible:
             await publishActivity(HarnessActivity(status: .incompatible), to: publish)
@@ -409,5 +417,126 @@ actor OpenCodeMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             variant = ModelDisplay.sanitizedEffort(assistant.variant)
         }
         return (id.map { ModelDisplay.name($0, provider: .opencode) }, variant)
+    }
+
+    // MARK: - History (Statistics and Tasks)
+
+    private struct HistoryTurn {
+        var id: String
+        let start: Int64
+        var messages: [OpenCodeStore.HistoryMessage] = []
+        var end: Int64?
+        var state: HistoryState?
+    }
+
+    /// Projects OpenCode's own user/assistant/idle rows into History's shared
+    /// observations. Turn IDs are user message IDs; each assistant message is
+    /// one request, tools keep their call IDs. No prompt or output content is
+    /// carried across. Repeated snapshots are idempotent in HistoryRecorder,
+    /// and signatures avoid enqueueing unchanged rows every half second.
+    private func recordHistory(home: URL, now: Date) {
+        guard let history else { return }
+        let floor = Int64(history.since)
+        guard let sessions = OpenCodeStore(url: home.appendingPathComponent(OpenCodeHarness.definition.dataFile)).readHistory(floor: floor, now: now) else { return }
+        var batch = HistoryBatch()
+        func append(_ signature: String, _ row: HistoryObservation) {
+            guard historySignatures.insert(signature).inserted else { return }
+            batch.rows.append(row)
+        }
+
+        for session in sessions {
+            var turns: [HistoryTurn] = []
+            var current: HistoryTurn?
+            for message in session.messages {
+                switch message.type {
+                case "user":
+                    if var previous = current {
+                        if previous.end == nil {
+                            previous.end = max(previous.start, message.created)
+                            previous.state = previous.messages.isEmpty ? .interrupted : .completed
+                        }
+                        turns.append(previous)
+                    }
+                    current = HistoryTurn(id: message.id, start: message.created)
+                case "assistant":
+                    if current == nil { current = HistoryTurn(id: "assistant:" + message.id, start: message.created) }
+                    current?.messages.append(message)
+                case "idle":
+                    if var finished = current {
+                        finished.end = max(finished.start, message.updated)
+                        switch message.outcome {
+                        case "failed": finished.state = .failed
+                        case "interrupted": finished.state = .interrupted
+                        case "succeeded": finished.state = .completed
+                        default: finished.state = message.failed ? .failed : .completed
+                        }
+                        turns.append(finished)
+                        current = nil
+                    }
+                default:
+                    break
+                }
+            }
+            if let current { turns.append(current) }
+
+            let project = session.directory.flatMap { URL(fileURLWithPath: $0).lastPathComponent }.flatMap(HistoryMetadata.project)
+            let tools = Dictionary(grouping: session.tools, by: \.messageID)
+            let sessionActive = session.busy.map { busy in session.idle.map { busy > $0 } ?? true } ?? false
+            for turn in turns {
+                let active = turn.end == nil && sessionActive
+                guard turn.end != nil || active, turn.end ?? turn.start >= floor || active else { continue }
+                let latestModel = turn.messages.reversed().compactMap(\.modelID).first
+                let runningAt = max(turn.start, floor)
+                if active || turn.start >= floor {
+                    let signature = "state|\(session.id)|\(turn.id)|running|\(runningAt)"
+                    append(signature, HistoryObservation(thread: session.id, turn: turn.id, parent: session.parentID, project: project,
+                        model: latestModel, started: Int(turn.start), continuation: false, at: Int(runningAt), fact: .state(.running)))
+                }
+                if let end = turn.end, let state = turn.state, end >= floor {
+                    let signature = "state|\(session.id)|\(turn.id)|\(state.rawValue)|\(end)"
+                    append(signature, HistoryObservation(thread: session.id, turn: turn.id, parent: session.parentID, project: project,
+                        model: latestModel, started: Int(turn.start), continuation: false, at: Int(end), fact: .state(state)))
+                }
+
+                for message in turn.messages {
+                    if let input = message.input, let output = message.output {
+                        let produced = output + (message.reasoning ?? 0)
+                        let tokens = HistoryTokens(input: input, read: message.cacheRead ?? 0, write: message.cacheWrite ?? 0,
+                                                   output: produced, reasoning: message.reasoning ?? 0)
+                        let end = message.completedAt ?? message.updated
+                        if tokens.valid, end >= floor {
+                            let start = min(message.startedAt ?? message.created, end)
+                            var request = HistoryRequest(id: message.id, at: Int(end), model: message.modelID ?? latestModel, tokens: tokens,
+                                                         context: tokens.total, capacity: contextReadings[session.id]?.capacity)
+                            if end > start, end - start <= 30 * 60_000 {
+                                request.start = Int(start); request.end = Int(end)
+                                request.timing = message.completedAt == nil ? .observed : .reported
+                                if let first = message.firstTokenAt, first > start, first <= end {
+                                    request.ttft = Int(first - start); request.firstOutput = .reported
+                                }
+                            }
+                            let signature = "request|\(session.id)|\(turn.id)|\(message.id)|\(end)|\(input)|\(produced)|\(message.cacheRead ?? 0)"
+                            append(signature, HistoryObservation(thread: session.id, turn: turn.id, parent: session.parentID, project: project,
+                                model: message.modelID ?? latestModel, started: Int(turn.start), continuation: false, at: Int(end), fact: .request(request)))
+                        }
+                    }
+                    for tool in tools[message.id] ?? [] {
+                        let terminal = tool.endedAt != nil
+                        let rawAt = tool.endedAt ?? tool.startedAt ?? turn.start
+                        if terminal, rawAt < floor { continue }
+                        let at = max(rawAt, floor)
+                        let start = tool.startedAt.flatMap { $0 >= floor ? Int($0) : nil }
+                        let end = tool.endedAt.map { Int($0) }
+                        let signature = "tool|\(session.id)|\(turn.id)|\(tool.id)|\(start ?? -1)|\(end ?? -1)"
+                        let fact: HistoryObservation.Fact = .tool(.init(id: tool.id, name: tool.name, start: start, end: end, mode: .foreground))
+                        append(signature, HistoryObservation(thread: session.id, turn: turn.id, parent: session.parentID, project: project,
+                            model: latestModel, started: Int(turn.start), continuation: false, at: Int(at), fact: fact))
+                    }
+                }
+            }
+        }
+
+        if historySignatures.count > 40_000 { historySignatures.removeAll() }
+        history.submit(batch)
     }
 }

@@ -312,5 +312,162 @@ package struct OpenCodeStore {
                              updated: Self.date(sqlite3_column_int64(statement, 2)))
     }
 
+    // MARK: - Bounded history projection
+
+    /// One session's recent user/assistant/idle rows and tool timestamps for
+    /// Statistics and Tasks history. Message text and tool arguments stay in SQLite.
+    package struct HistorySession: Sendable {
+        let id: String
+        let parentID: String?
+        let directory: String?
+        let busy: Int64?
+        let idle: Int64?
+        let updated: Int64
+        let messages: [HistoryMessage]
+        let tools: [HistoryTool]
+    }
+
+    package struct HistoryMessage: Sendable {
+        let id: String
+        let type: String
+        let created: Int64
+        let updated: Int64
+        let outcome: String?
+        let failed: Bool
+        let modelID: String?
+        let input: Int?
+        let output: Int?
+        let reasoning: Int?
+        let cacheRead: Int?
+        let cacheWrite: Int?
+        let startedAt: Int64?
+        let firstTokenAt: Int64?
+        let completedAt: Int64?
+    }
+
+    package struct HistoryTool: Sendable {
+        let messageID: String
+        let id: String
+        let name: String?
+        let status: String?
+        let startedAt: Int64?
+        let endedAt: Int64?
+    }
+
+    private static let historyMessageColumns: Set<String> = ["id", "session_id", "type", "seq", "time_created", "time_updated", "data"]
+    private static let historyPartColumns: Set<String> = ["message_id", "session_id", "ordinal", "type", "call_id", "time_created", "time_updated", "data"]
+
+    /// Sessions touched at or after `floor` (and anything still running), with
+    /// their recent accounting rows. A stopped reader never brings old usage in.
+    package func readHistory(floor: Int64, now: Date, maximum: Int = 40) -> [HistorySession]? {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 25)
+        guard sqlite3_exec(db, "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF", nil, nil, nil) == SQLITE_OK else { return nil }
+        return withBudget(db) {
+            guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else { return nil }
+            defer { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
+            guard let sessions = columns(db, "session_v2"), let messages = columns(db, "session_message"),
+                  let parts = columns(db, "session_part"), Self.sessionColumns.isSubset(of: sessions),
+                  Self.historyMessageColumns.isSubset(of: messages), Self.historyPartColumns.isSubset(of: parts) else { return nil }
+            let sql = """
+                SELECT id, parent_id, directory, time_busy, time_idle, time_updated, time_created
+                FROM session_v2
+                WHERE time_updated >= ? OR (time_busy IS NOT NULL AND (time_idle IS NULL OR time_busy > time_idle))
+                ORDER BY time_updated DESC
+                LIMIT ?
+                """
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int64(statement, 1, floor)
+            sqlite3_bind_int(statement, 2, Int32(max(1, min(maximum, 40))))
+            var result: [HistorySession] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                guard let id = text(statement, 0), id.utf8.count <= 256 else { continue }
+                let busy = optionalInt(statement, 3), idle = optionalInt(statement, 4)
+                let updated = sqlite3_column_int64(statement, 5)
+                let created = sqlite3_column_int64(statement, 6)
+                // An active turn may have begun before this reader bound.
+                let lower = min(floor, busy ?? floor, updated) - 1_000
+                let bound = max(lower, created - 1_000)
+                guard let rows = historyMessages(db, session: id, since: bound), !rows.isEmpty else { continue }
+                result.append(HistorySession(
+                    id: id, parentID: text(statement, 1), directory: text(statement, 2), busy: busy, idle: idle,
+                    updated: updated, messages: rows, tools: historyTools(db, session: id, since: bound)))
+            }
+            return result
+        }
+    }
+
+    private func historyMessages(_ db: OpaquePointer, session: String, since: Int64) -> [HistoryMessage]? {
+        let sql = """
+            SELECT id, type, time_created, time_updated,
+                   json_extract(data,'$.outcome'), json_type(data,'$.error') IS NOT NULL,
+                   json_extract(data,'$.model.id'),
+                   json_extract(data,'$.tokens.input'), json_extract(data,'$.tokens.output'), json_extract(data,'$.tokens.reasoning'),
+                   json_extract(data,'$.tokens.cache.read'), json_extract(data,'$.tokens.cache.write'),
+                   json_extract(data,'$.time.created'), json_extract(data,'$.time.firstToken'), json_extract(data,'$.time.completed')
+            FROM session_message
+            WHERE session_id = ? AND type IN ('user', 'idle', 'assistant') AND time_created >= ?
+            ORDER BY time_created ASC, seq ASC
+            LIMIT 4096
+            """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, session, -1, OpenCodeStore.transient)
+        sqlite3_bind_int64(statement, 2, since)
+        var rows: [HistoryMessage] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let id = text(statement, 0), let type = text(statement, 1) else { continue }
+            let rawInput = optionalInt(statement, 7), rawOutput = optionalInt(statement, 8), rawReasoning = optionalInt(statement, 9)
+            let rawRead = optionalInt(statement, 10), rawWrite = optionalInt(statement, 11)
+            func token(_ value: Int64?) -> Int? {
+                guard let value, (0...1_000_000_000_000).contains(value) else { return nil }
+                return Int(value)
+            }
+            rows.append(HistoryMessage(
+                id: id, type: type, created: sqlite3_column_int64(statement, 2), updated: sqlite3_column_int64(statement, 3),
+                outcome: text(statement, 4), failed: (optionalInt(statement, 5) ?? 0) != 0, modelID: text(statement, 6),
+                input: token(rawInput), output: token(rawOutput), reasoning: token(rawReasoning),
+                cacheRead: token(rawRead), cacheWrite: token(rawWrite),
+                startedAt: optionalInt(statement, 12), firstTokenAt: optionalInt(statement, 13), completedAt: optionalInt(statement, 14)))
+        }
+        return rows
+    }
+
+    private func historyTools(_ db: OpaquePointer, session: String, since: Int64) -> [HistoryTool] {
+        let sql = """
+            SELECT p.message_id, COALESCE(p.call_id, json_extract(p.data,'$.id'), p.message_id || ':' || p.ordinal),
+                   json_extract(p.data,'$.name'), json_extract(p.data,'$.state.status'),
+                   json_extract(p.data,'$.time.created'), json_extract(p.data,'$.time.completed'),
+                   p.time_created, p.time_updated
+            FROM session_part p
+            WHERE p.session_id = ? AND p.type = 'tool' AND p.time_updated >= ?
+            ORDER BY p.time_updated ASC
+            LIMIT 4096
+            """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, session, -1, OpenCodeStore.transient)
+        sqlite3_bind_int64(statement, 2, since)
+        var rows: [HistoryTool] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let message = text(statement, 0), let id = text(statement, 1), id.utf8.count <= 256 else { continue }
+            let status = text(statement, 3)
+            let start = optionalInt(statement, 4) ?? optionalInt(statement, 6)
+            let terminal = status == "completed" || status == "error"
+            let end = terminal ? (optionalInt(statement, 5) ?? optionalInt(statement, 7)) : nil
+            rows.append(HistoryTool(messageID: message, id: id, name: text(statement, 2), status: status, startedAt: start, endedAt: end))
+        }
+        return rows
+    }
+
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 }

@@ -214,6 +214,15 @@ final class OpenCodeTests: XCTestCase {
         XCTAssertEqual(detail.assistant?.firstToken, Date(timeIntervalSince1970: Double(start + 300) / 1000))
         XCTAssertEqual(detail.assistant?.input, 100)
         XCTAssertEqual(detail.assistant?.cacheRead, 1000)
+
+        let history = try XCTUnwrap(OpenCodeStore(url: fixture.home.appendingPathComponent("opencode.db")).readHistory(floor: start - 1_000, now: now))
+        XCTAssertEqual(history.map(\.id), ["ses_run"])
+        XCTAssertEqual(history.first?.messages.filter { $0.type == "assistant" }.count, 1)
+        XCTAssertEqual(history.first?.messages.first { $0.type == "assistant" }?.output, 50)
+        XCTAssertEqual(history.first?.messages.first { $0.type == "assistant" }?.reasoning, 20)
+        XCTAssertEqual(history.first?.tools.map(\.name), ["report_progress", "shell"])
+        XCTAssertEqual(history.first?.tools.last?.endedAt, nil, "a running tool remains open")
+        XCTAssertEqual(history.first?.tools.first?.endedAt, ms - 400)
     }
 
     func testStoreReportsIncompatibleSchemaInsteadOfEmptyTasks() throws {
