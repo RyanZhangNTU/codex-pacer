@@ -25,7 +25,7 @@ internal static class GuideArt
     };
     internal static string ProviderSymbol(string provider) => provider switch
     {
-        "codex" => "chevron.left.forwardslash.chevron.right", "claude" => "asterisk", "deepseek" => "water.waves", _ => "circle.circle"
+        "codex" => "chevron.left.forwardslash.chevron.right", "claude" => "asterisk", "deepseek" => "water.waves", "opencode" => "chevron.left.forwardslash.chevron.right", _ => "circle.circle"
     };
 
     /// Release highlights name Mac symbols; the nearest drawn glyph stands in.

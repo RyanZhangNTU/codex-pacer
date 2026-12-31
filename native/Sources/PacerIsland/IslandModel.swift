@@ -114,6 +114,7 @@ final class IslandModel: ObservableObject {
                   antigravityCLIHome: antigravityCLIHome,
                   antigravityRemote: installationOverride == nil && !demo ? AntigravityRemoteIO(sshExecutable: URL(fileURLWithPath: "/usr/bin/ssh"),
                       processes: MacHelperProcessLauncher(), sshArguments: { $0.sshArguments() }) : nil,
+                  openCode: installationOverride == nil && !demo ? MacOpenCodeLocalHost() : nil,
                   now: { Date() }))
     /// agy's own data folder. The demo and a supplied installation read none.
     var antigravityCLIHome: URL? {
@@ -419,6 +420,15 @@ final class IslandModel: ObservableObject {
     }
     func providerWindow(_ provider: AgentProvider, period: QuotaDashboardPeriod) -> QuotaWindow? {
         QuotaDashboardPresentation.window(provider: provider, snapshot: providerQuota(provider), period: period)
+    }
+    /// The plan or model group under a provider's ring. Services with several
+    /// independent pools use the chosen group; a single-pool service such as
+    /// OpenCode labels its plan from the bucket itself.
+    func providerQuotaLabel(_ provider: AgentProvider) -> String? {
+        guard let snapshot = fullQuota(provider) else { return nil }
+        if let groups = provider.quotaGroups { return groups.name(selectedGroup(provider, groups)) }
+        guard snapshot.buckets.count == 1 else { return nil }
+        return snapshot.buckets.first?.name
     }
     /// A weekly-only account, such as Codex Pro, has no 5-hour window to choose.
     func providerIsWeeklyOnly(_ provider: AgentProvider) -> Bool {
@@ -1019,7 +1029,7 @@ final class IslandModel: ObservableObject {
                 Task { await monitor.updateRemoteProgress(enabled) }
             }
             if inspectOnly {
-                guard enabled, definition.installsProgressPlugin || definition.progressConnection != nil, localHarnessProgressStatuses[id]?.setup == .configured,
+                guard enabled, definition.installsOwnedPlugin || definition.progressConnection != nil, localHarnessProgressStatuses[id]?.setup == .configured,
                       localHarnessProgressTasks[id] == nil else { continue }
             }
             guard let target = definition.progressTarget(dataHome: localHarnessHome(definition), reporter: executable.path, enabled: enabled) else { continue }
@@ -1037,12 +1047,12 @@ final class IslandModel: ObservableObject {
                 guard let self, self.localHarnessProgressQueues[id]?.finish(ticket) == true else { return }
                 var state = status
                 // A report recorded a moment ago may not be on disk yet.
-                if !definition.installsProgressPlugin, state?.setup == .configured, self.localHarnessProgressStatuses[id]?.reported == true { state?.reported = true }
+                if !definition.installsOwnedPlugin, state?.setup == .configured, self.localHarnessProgressStatuses[id]?.reported == true { state?.reported = true }
                 self.localHarnessProgressStatuses[id] = state
                 self.localHarnessProgressTasks[id] = nil
                 self.updateProgressGuideFloat(id)
                 // A report can land while the installation is finishing.
-                if definition.installsProgressPlugin, let snapshot = self.localHarnessActivities[id],
+                if definition.installsOwnedPlugin, let snapshot = self.localHarnessActivities[id],
                    snapshot.activities.compactMap({ $0.currentProgress?.reportedAt }).max() != reportAt {
                     self.noteLocalHarnessProgress(id, snapshot: snapshot)
                 }
@@ -1241,7 +1251,7 @@ final class IslandModel: ObservableObject {
     /// collapses for good; an app that has just made its folder lets setup continue.
     private func noteLocalHarnessProgress(_ provider: AgentProvider, snapshot: HarnessActivity) {
         guard let definition = localHarnesses.definition(for: provider), let state = localHarnessProgressStatuses[provider] else { return }
-        if definition.installsProgressPlugin {
+        if definition.installsOwnedPlugin {
             if state.setup == .configured, state.connection != .disabled, !state.reported, let added = state.addedAt,
                snapshot.activities.contains(where: { ($0.currentProgress?.reportedAt ?? .distantPast) > added }) {
                 syncLocalHarnessProgress(force: provider, inspectOnly: true)
@@ -1772,6 +1782,10 @@ final class IslandModel: ObservableObject {
     }
     func canOpen(_ activity: SessionActivity) -> Bool {
         guard !activity.isIgnoredCodexSession else { return false }
+        if activity.provider == .opencode {
+            guard activity.sourceHostID == nil, let session = activity.threadID else { return false }
+            return demo || OpenCodeHarness.conversationURL(for: session) != nil
+        }
         if let definition = localHarnesses.definition(for: activity.provider) {
             if definition.conversationScheme == nil { return desktopApplications[activity.provider] != nil }
             return providerDetected(activity.provider) && localHarnessActivities[activity.provider]?.conversationURLs[activity.id] != nil
@@ -2750,7 +2764,8 @@ final class IslandModel: ObservableObject {
     func trackHostApplications(for provider: AgentProvider, now: Date = Date()) {
         // Only Codex can supply a non-Claude activity with an embedded launch.
         // Existing state still needs its usual pruning and publication.
-        guard provider == .codex || provider == .claude || (provider == .antigravity && antigravityCLIHome != nil) ||
+        guard provider == .codex || provider == .claude || provider == .opencode ||
+              (provider == .antigravity && antigravityCLIHome != nil) ||
               hostTracking.hasState(for: provider) else {
             publishHostApplications(layout: false)
             return
@@ -2775,7 +2790,8 @@ final class IslandModel: ObservableObject {
             ownedWork.attach(task, to: owner)
         case .scan(let scan):
             ownedWork.cancel(retryKey)
-            let sourceHome = provider == .codex ? home : provider == .antigravity ? antigravityCLIHome ?? claudeHome : claudeHome
+            let sourceHome = provider == .codex ? home : provider == .opencode ? (localHarnessHome(.opencode) ?? home)
+                : provider == .antigravity ? antigravityCLIHome ?? claudeHome : claudeHome
             let resolve = hostApplicationResolver
             let owner = ownedWork.begin(.init(.hostScan, provider: provider), version: scan.version)
             let task = Task { [weak self] in
@@ -3821,7 +3837,7 @@ final class IslandModel: ObservableObject {
         // Reset deadlines also follow the calendar between quota readings.
         remindResetExpiry()
         for definition in localHarnesses.definitions where progressGuide(definition.descriptor.id)?.waiting == true ||
-            (definition.installsProgressPlugin && localHarnessProgressStatuses[definition.descriptor.id]?.setup == .configured) {
+            (definition.installsOwnedPlugin && localHarnessProgressStatuses[definition.descriptor.id]?.setup == .configured) {
             recheckLocalHarnessProgress(definition.descriptor.id)
         }
     }

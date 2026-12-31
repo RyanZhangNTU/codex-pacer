@@ -406,7 +406,7 @@ actor EngineRuntime {
                   antigravityCLIHome: antigravityCLIHome,
                   antigravityRemote: sshServices.map { services in AntigravityRemoteIO(sshExecutable: services.ssh, processes: services.processes,
                       sshArguments: { WindowsSSHServices.arguments($0) }) },
-                  now: now), registered: localHarnessDefinitions)
+                  openCode: WindowsOpenCodeLocalHost(), now: now), registered: localHarnessDefinitions)
     private typealias ActivityAdapters = HarnessActivityAdapters<@Sendable () async -> Void>
     private lazy var activityAdapters: ActivityAdapters = makeActivityAdapters()
 
@@ -2068,7 +2068,7 @@ actor EngineRuntime {
         let paths = codexProgressPaths, prepare = prepareReporter
         let task = Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
-                let storage: any ClaudeHookStorage = definition.installsProgressPlugin ? WindowsProgressPluginStorage() : WindowsLocalProfileStorage()
+                let storage: any ClaudeHookStorage = definition.installsOwnedPlugin ? WindowsProgressPluginStorage() : WindowsLocalProfileStorage()
                 return await LocalHarnessProgressSetup.sync(ticket, storage: storage,
                     connection: definition.progressConnection, inspectOnly: inspectOnly, reportAt: reportAt, prepare: { home in
                     // WorkBuddy trusts a command by its path, so its reporter keeps one.
@@ -2093,7 +2093,7 @@ actor EngineRuntime {
     /// collapses; an app that has just made its folder lets setup continue.
     private func noteLocalHarnessProgress(_ provider: AgentProvider, snapshot: HarnessActivity) {
         guard let definition = localHarnesses.definition(for: provider), let state = localProgressStatuses[provider] else { return }
-        if definition.installsProgressPlugin {
+        if definition.installsOwnedPlugin {
             if state.setup == .configured, state.connection != .disabled, !state.reported, let added = state.addedAt,
                snapshot.activities.contains(where: { ($0.currentProgress?.reportedAt ?? .distantPast) > added }) {
                 scheduleLocalHarnessProgress(definition, inspectOnly: true)

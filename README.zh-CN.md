@@ -149,6 +149,7 @@ Claude Code、Codex 和 Antigravity 的子代理排在所属任务下面，各�
 | **DeepSeek Harness** | 应用、CLI | 余额、今天每小时的花费、预算、每轮估算花费 |
 | **WorkBuddy** | WorkBuddy 和 WorkBuddy AI | 本月积分、额外积分、到期提醒、每轮积分 |
 | **Antigravity** | 应用、CLI、SSH | 按模型组显示短期和每周额度 |
+| **OpenCode** | 本地 OpenCode V2 任务和子代理 | Go 套餐的 5 小时和每周额度 |
 
 <sub>¹ Windows 上。</sub>
 

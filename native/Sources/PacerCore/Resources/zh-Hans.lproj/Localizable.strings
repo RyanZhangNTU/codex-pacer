@@ -1914,6 +1914,17 @@
 "collab.intro.demo.codex_model" = "Sol 6.2 高";
 
 "module.antigravity.summary" = "查看 Antigravity 的任务、子代理和剩余额度。";
+"module.opencode.summary" = "查看 OpenCode 的任务、子代理、进度和 Go 套餐额度。";
+"welcome.module.opencode_missing" = "未找到 OpenCode";
+"main.search.opencode" = "OpenCode 任务 子代理 子智能体 批准 问题 进度环 模型 额度 速度 文件夹 Go";
+"panel.block.opencode" = "OpenCode Go 额度";
+"panel.block_detail.opencode" = "查看 OpenCode Go 的 5 小时额度和每周额度还剩多少。";
+"opencode.progress_ring_help" = "保持 Pacer 的 OpenCode 插件加载，即可在任务图标周围看到进度，并在 OpenCode 需要你时收到提醒。";
+"activity.opencode_host_missing" = "OpenCode 没有运行在 Pacer 能识别的终端里，也没有安装 OpenCode 桌面端。";
+"opencode.quota.signed_out" = "登录 OpenCode 后即可显示 Go 套餐额度。";
+"opencode.quota.no_plan" = "这个 OpenCode 账号没有生效中的 Go 套餐。";
+"opencode.quota.unavailable" = "Pacer 暂时无法读取你的 OpenCode Go 额度。";
+"opencode.quota.timed_out" = "OpenCode 响应超时。";
 "welcome.module.antigravity_missing" = "未找到 Antigravity";
 "main.search.antigravity" = "谷歌 Google Antigravity 任务 子代理 子智能体 批准 问题 进度环 模型 额度 速度 文件夹";
 "panel.block.antigravity" = "Antigravity 额度";

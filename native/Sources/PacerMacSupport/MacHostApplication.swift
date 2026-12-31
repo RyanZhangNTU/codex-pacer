@@ -20,6 +20,7 @@ public struct MacHostApplication: Equatable, Sendable {
         switch provider {
         case .claude: holders = ClaudeLiveSessionRegistry.holders(sessions: sessions, claudeHome: home)
         case .antigravity: holders = MacAntigravityLocalHost.cliHolders(sessions: sessions, cliHome: home)
+        case .opencode: holders = MacOpenCodeClientRegistry.holders(sessions: sessions, openCodeHome: home)
         default: holders = CodexRolloutOwners.holders(sessions: sessions, home: home)
         }
         return holders.compactMapValues(application(above:))

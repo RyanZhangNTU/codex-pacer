@@ -16,7 +16,7 @@ final class ProgressPromptTests: XCTestCase {
         // Codex (and WorkBuddy on Windows), Claude's plugin tool and DeepSeek describe their tool alike
         // and answer each accepted report with the same nudge for the next one.
         let description = quoted(ProgressPrompt.toolDescription), accepted = quoted(ProgressPrompt.acknowledgement)
-        for name in ["codex_progress_mcp.py", "claude_progress_mcp.py", "deepseek-progress.mjs"] {
+        for name in ["codex_progress_mcp.py", "claude_progress_mcp.py", "deepseek-progress.mjs", "opencode-progress.js"] {
             let source = try resource(name)
             XCTAssertTrue(source.contains(description), name)
             XCTAssertTrue(source.contains(accepted), name)

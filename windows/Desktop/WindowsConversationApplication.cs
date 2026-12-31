@@ -168,6 +168,14 @@ internal sealed class WindowsConversationApplication
         if (!Guid.TryParse(plan.Context, out _)) return false;
         try
         {
+            if (plan.Provider == "opencode")
+            {
+                if (plan.Kind == "host") return plan.Url == null && plan.WebUrl == null && plan.Terminal == null && plan.Pid is > 0 && plan.Started is > 0 && host(plan.Pid.Value, plan.Started.Value);
+                if (plan.Kind != "application" || plan.Pid != null || plan.Started != null || plan.Terminal != null) return false;
+                if (!TryDestination("opencode", plan.Url, plan.WebUrl, out Uri? link, out _) || link == null) return false;
+                // OpenCode Desktop registers the `opencode://session/<id>` handler; launch through Windows so it selects the app the user installed.
+                return await web(link);
+            }
             if (plan.Provider == "antigravity")
             {
                 // A CLI task opens in the terminal running agy.
@@ -333,6 +341,12 @@ internal sealed class WindowsConversationApplication
                     if (!Uri.TryCreate(fallbackValue, UriKind.Absolute, out fallback) || fallback.AbsoluteUri != expected.AbsoluteUri) return false;
                 }
             }
+        }
+        else if (provider == "opencode")
+        {
+            if (candidate.Scheme != "opencode" || candidate.Host != "session" || candidate.Query.Length != 0 || fallbackValue != null) return false;
+            string id = Uri.UnescapeDataString(candidate.AbsolutePath);
+            if (!Regex.IsMatch(id, @"\A/ses[A-Za-z0-9._-]{1,255}\z", RegexOptions.CultureInvariant) || id.Contains("..", StringComparison.Ordinal)) return false;
         }
         else if (provider != "antigravity" && RegisteredApplications.TryGetValue(provider, out var application))
         {

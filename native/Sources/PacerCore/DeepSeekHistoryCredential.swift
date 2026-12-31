@@ -35,6 +35,10 @@ public final class DeepSeekHistoryCredential: Sendable {
         fingerprint(domain: "codex-pacer/antigravity-quota/v1", identity: email, bytes: 32)
     }
 
+    func openCodeScope(workspaceID: String) -> String? {
+        fingerprint(domain: "codex-pacer/opencode-quota/v1", identity: workspaceID, bytes: 32)
+    }
+
     private func fingerprint(domain: String, identity: String, bytes: Int) -> String? {
         guard !identity.isEmpty, identity.utf8.count <= 4096 else { return nil }
         Self.lock.lock(); defer { Self.lock.unlock() }

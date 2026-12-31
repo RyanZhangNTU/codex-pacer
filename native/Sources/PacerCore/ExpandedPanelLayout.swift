@@ -9,6 +9,7 @@ public struct ExpandedPanelLayout: Equatable, Codable, Sendable {
         case tasks, codex, claude, deepseek, deepseekSpend, deepseekWeek, workbuddy
         case workbuddyAI = "workbuddy-ai"
         case antigravity
+        case opencode
         public var id: String { rawValue }
         public var label: String { L10n.text("panel.block." + rawValue) }
         public var detail: String { L10n.text("panel.block_detail." + rawValue) }
@@ -216,6 +217,7 @@ public struct ExpandedPanelOptions: Codable, Equatable, Sendable {
     public var codexPeriods: Periods = .both
     public var claudePeriods: Periods = .both
     public var antigravityPeriods: Periods = .both
+    public var opencodePeriods: Periods = .both
     public var quotaArrange: Arrange = .pair
     /// Pace, reset and forecast beside a service that has a row to itself.
     public var quotaDetails = true
@@ -242,7 +244,7 @@ public struct ExpandedPanelOptions: Codable, Equatable, Sendable {
 
     /// Property names are part of both hosts' saved panel format.
     private static let periodSettings: [AgentProvider: WritableKeyPath<Self, Periods>] = [
-        .codex: \.codexPeriods, .claude: \.claudePeriods, .antigravity: \.antigravityPeriods
+        .codex: \.codexPeriods, .claude: \.claudePeriods, .antigravity: \.antigravityPeriods, .opencode: \.opencodePeriods
     ]
     public func periods(for provider: AgentProvider) -> Periods {
         Self.periodSettings[provider].map { self[keyPath: $0] } ?? .both
@@ -261,7 +263,7 @@ public struct ExpandedPanelOptions: Codable, Equatable, Sendable {
     public func showsBudgetDial(hasBudget: Bool) -> Bool { hasBudget && deepseekDial == .budget }
 
     private enum CodingKeys: String, CodingKey {
-        case version, pageSize, showContextLevel, rowStyle, rowFields, codexPeriods, claudePeriods, antigravityPeriods, quotaArrange, quotaDetails, paceTick,
+        case version, pageSize, showContextLevel, rowStyle, rowFields, codexPeriods, claudePeriods, antigravityPeriods, opencodePeriods, quotaArrange, quotaDetails, paceTick,
              codexResets, deepseekDial, deepseekPeak, spendTasks, spendElsewhere, weekLine, headerActions
     }
 
@@ -283,6 +285,7 @@ public struct ExpandedPanelOptions: Codable, Equatable, Sendable {
         codexPeriods = field(.codexPeriods, defaults.codexPeriods)
         claudePeriods = field(.claudePeriods, defaults.claudePeriods)
         antigravityPeriods = field(.antigravityPeriods, defaults.antigravityPeriods)
+        opencodePeriods = field(.opencodePeriods, defaults.opencodePeriods)
         quotaArrange = field(.quotaArrange, defaults.quotaArrange)
         quotaDetails = field(.quotaDetails, defaults.quotaDetails)
         paceTick = field(.paceTick, defaults.paceTick)
@@ -306,6 +309,7 @@ public struct ExpandedPanelOptions: Codable, Equatable, Sendable {
         try values.encode(codexPeriods, forKey: .codexPeriods)
         try values.encode(claudePeriods, forKey: .claudePeriods)
         if antigravityPeriods != .both { try values.encode(antigravityPeriods, forKey: .antigravityPeriods) }
+        if opencodePeriods != .both { try values.encode(opencodePeriods, forKey: .opencodePeriods) }
         try values.encode(quotaArrange, forKey: .quotaArrange)
         try values.encode(quotaDetails, forKey: .quotaDetails)
         try values.encode(paceTick, forKey: .paceTick)

@@ -146,7 +146,7 @@ public partial class App : Application
         if (providersIndex >= 0)
         {
             if (!demo || providersIndex + 1 >= e.Args.Length) throw new ArgumentException("Provider fixtures require demo mode.");
-            string[] known = ["codex", "claude", "deepseek", "workbuddy", "workbuddy-ai", "antigravity"];
+            string[] known = ["codex", "claude", "deepseek", "workbuddy", "workbuddy-ai", "antigravity", "opencode"];
             string[] providers = e.Args[providersIndex + 1] == "all" ? ["codex", "claude", "deepseek"] : e.Args[providersIndex + 1].Split(',');
             if (providers.Length < 1 || providers.Length > known.Length || providers.Distinct().Count() != providers.Length || providers.Any(value => !known.Contains(value)))
                 throw new ArgumentException("Unknown demo providers.");

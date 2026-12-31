@@ -49,7 +49,7 @@ struct OverviewQuotaCard: View {
     // MARK: Quota windows
 
     private func windows(_ provider: AgentProvider) -> [Reading] {
-        let group = provider.quotaGroups.flatMap { groups in model.fullQuota(provider) == nil ? nil : groups.name(model.selectedGroup(provider, groups)) }
+        let group = model.providerQuotaLabel(provider)
         return [QuotaDashboardPresentation.Period.fiveHour, .weekly].compactMap { period in
             let reading = model.dashboardQuota(provider: provider, period: period)
             guard let window = reading.window, reading.remainingPercent != nil else { return nil }
