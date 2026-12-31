@@ -275,13 +275,15 @@ package struct OpenCodeStore {
 
     private func progress(_ db: OpaquePointer, session: String, turnStart: Int64) -> (percent: Int, at: Date)? {
         let sql = """
-            SELECT json_extract(data,'$.state.input.percent'), time_updated
-            FROM session_part
-            WHERE session_id = ? AND type = 'tool'
-              AND json_extract(data,'$.name') IN ('report_progress', 'pacer_progress', 'pacer_report_progress')
-              AND json_extract(data,'$.state.status') = 'completed'
-              AND time_updated >= ?
-            ORDER BY time_updated DESC
+            SELECT json_extract(p.data,'$.state.input.percent'), p.time_updated
+            FROM session_message m
+            JOIN session_part p ON p.session_id = m.session_id AND p.message_id = m.id
+            WHERE m.session_id = ? AND m.type = 'assistant' AND m.time_created >= ?
+              AND p.type = 'tool'
+              AND json_extract(p.data,'$.name') IN ('report_progress', 'pacer_progress', 'pacer_report_progress')
+              AND json_extract(p.data,'$.state.status') = 'completed'
+              AND p.time_updated >= ?
+            ORDER BY p.time_updated DESC
             LIMIT 1
             """
         var statement: OpaquePointer?
@@ -289,6 +291,7 @@ package struct OpenCodeStore {
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_text(statement, 1, session, -1, OpenCodeStore.transient)
         sqlite3_bind_int64(statement, 2, turnStart - 1_000)
+        sqlite3_bind_int64(statement, 3, turnStart - 1_000)
         guard sqlite3_step(statement) == SQLITE_ROW, sqlite3_column_type(statement, 0) != SQLITE_NULL else { return nil }
         let raw = sqlite3_column_double(statement, 0)
         guard raw.isFinite, raw >= 0, raw <= 100 else { return nil }
